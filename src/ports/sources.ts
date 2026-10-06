@@ -35,6 +35,14 @@ export interface Artifact {
   required?: boolean;
   /** Rows as raw string arrays including the header row, no column assertion (CSV import of user lists). */
   raw?: boolean;
+  /** MS19: a note from resolution the run reports as a warning (e.g. the CCD listing fell back to pinned names). */
+  warning?: string;
+}
+
+/** Who a download request is metered for (`api_usage`, spec-R129; MS19 addition, like the gate's FetchContext). */
+export interface DownloadContext {
+  operationId: string;
+  operationKind: "dataset_import" | "source_query" | "discover";
 }
 
 /** Importable sources (datasets, OSM extract). */
@@ -42,8 +50,18 @@ export interface DatasetAdapter {
   readonly id: SourceId;
   /** Downloader allow-list. */
   readonly hosts: readonly string[];
-  resolve(scope: { states?: string[]; region?: string }, signal: AbortSignal): Promise<Artifact[]>;
-  rows(artifact: Artifact, file: string, signal: AbortSignal): AsyncIterable<Record<string, string> | string[]>;
+  resolve(
+    scope: { states?: string[]; region?: string },
+    signal: AbortSignal,
+    ctx?: DownloadContext,
+  ): Promise<Artifact[]>;
+  /** `ctx` meters follow-up requests (USGS REST pages, MS19). */
+  rows(
+    artifact: Artifact,
+    file: string,
+    signal: AbortSignal,
+    ctx?: DownloadContext,
+  ): AsyncIterable<Record<string, string> | string[]>;
   /** Pure; `null` = filtered. */
   normalise(row: Record<string, string> | string[], artifact: Artifact): NormalisedRecord | null;
   /**
@@ -99,6 +117,8 @@ export interface FetchToCacheOptions {
   signal: AbortSignal;
   /** Stored validators of a previous partial download (`If-Range`); without one no resume is attempted. */
   validator?: { etag?: string; lastModified?: string };
+  /** Metering context: every request is an `api_usage` `download` row (MS19). */
+  ctx?: DownloadContext;
 }
 
 export interface CachedFile {
@@ -110,7 +130,7 @@ export interface CachedFile {
 }
 
 export interface Downloader {
-  head(url: string, signal: AbortSignal): Promise<HeadInfo>;
+  head(url: string, signal: AbortSignal, ctx?: DownloadContext): Promise<HeadInfo>;
   fetchToCache(url: string, opts: FetchToCacheOptions): Promise<CachedFile>;
   /** Deletes a cached file after import unless `datasets.keepDownloads` (MS18 addition; services never touch fs). */
   discard?(path: string): Promise<void>;

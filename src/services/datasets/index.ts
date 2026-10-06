@@ -4,6 +4,7 @@
 // after success) → succeeded. The import run is inserted at start and finalised exactly once in every outcome; a
 // failed or cancelled run marks nothing stale (partial batches stay: upserts are idempotent). One import or
 // re-classification at a time (LOCK_IMPORT, 409). Layer S1: config values are injected (no same-layer import).
+import { createHash } from "node:crypto";
 import { classifyRecord, stateCode } from "../../domain/catalogue/index.js";
 import type { NormalisedRecord, OperationReport, OperationStep, SourceId } from "../../domain/model/index.js";
 import { ServiceError } from "../../domain/model/index.js";
@@ -15,8 +16,10 @@ import type {
   Artifact,
   CachedFile,
   DatasetAdapter,
+  DownloadContext,
   Downloader,
   DownloadFailure,
+  HeadInfo,
   RecordPatch,
   TabularFailure,
 } from "../../ports/sources.js";
@@ -32,6 +35,8 @@ import { RunFinaliser } from "../operations/run-finaliser.js";
 export const UPSERT_BATCH = 10_000;
 export const NOT_A_DATASET_MESSAGE = "Not an importable dataset";
 export const PICK_STATE_MESSAGE = "Pick at least one US state";
+export const UP_TO_DATE_MESSAGE = "Up to date";
+export const UP_TO_DATE_UNCHANGED_MESSAGE = "Up to date (content unchanged)";
 
 export interface DatasetsConfig {
   maxDownloadBytes: number;
@@ -45,6 +50,8 @@ export interface DatasetsDeps {
   downloader: Downloader;
   adapters: ReadonlyMap<SourceId, DatasetAdapter>;
   config: () => DatasetsConfig;
+  /** MS19: one Downloader per adapter (its host allow-list and cache directory); default `downloader`. */
+  downloaderFor?: (adapter: DatasetAdapter) => Downloader;
   redactor?: Redactor;
   logger?: Logger;
 }
@@ -226,9 +233,11 @@ export class DatasetsService {
           step: `${adapter.id} ${st}`,
           outcome: r.status === "succeeded" ? "ok" : r.status === "cancelled" ? "cancelled" : "error",
           message:
-            r.status === "succeeded"
-              ? `${r.rowsUpserted} records, ${r.rowsStale} marked stale${r.rowsRejected ? `, ${r.rowsRejected} skipped` : ""}`
-              : (r.message ?? r.status),
+            r.status === "succeeded" && r.errorKind === "up_to_date"
+              ? (r.message ?? UP_TO_DATE_MESSAGE)
+              : r.status === "succeeded"
+                ? `${r.rowsUpserted} records, ${r.rowsStale} marked stale${r.rowsRejected ? `, ${r.rowsRejected} skipped` : ""}`
+                : (r.message ?? r.status),
         });
         if (r.status !== "succeeded") break;
       }
@@ -270,23 +279,82 @@ export class DatasetsService {
     const { store, clock } = this.deps;
     const sourceId = adapter.id;
     const signal = ctx.signal;
-    const artifacts = await adapter.resolve({ states: [st] }, signal);
+    const dctx: DownloadContext = { operationId: ctx.id, operationKind: "dataset_import" };
+    const downloader = this.#downloader(adapter);
+    const artifacts = await adapter.resolve({ states: [st] }, signal, dctx);
+    for (const a of artifacts) if (a.warning && !warnings.includes(a.warning)) warnings.push(a.warning);
     const recordArts = artifacts.filter((a) => (a.role ?? "records") === "records");
     const joinArts = artifacts.filter((a) => a.role === "join");
     const first = recordArts[0];
     if (!first) throw new ServiceError("internal", `${sourceId}: no artefact to import`);
+    const rest = first.kind === "rest";
+
+    // ---- HEAD every artefact (spec-R235): validators + announced sizes. REST queries have no HEAD (always imported).
+    const heads = new Map<string, HeadInfo>();
+    const scope = { state: st };
+    const last = store.repos.importRuns.lastSucceeded(sourceId, scope);
+    if (!rest) {
+      try {
+        for (const a of artifacts) {
+          try {
+            heads.set(a.url, await downloader.head(a.url, signal, dctx));
+          } catch (e) {
+            // a soft join that cannot even be HEAD-ed is skipped later with its own warning
+            if ((a.role ?? "records") === "records" || a.required) throw e;
+          }
+        }
+      } catch (e) {
+        const f = signal.aborted
+          ? { status: "cancelled" as const, errorKind: "cancelled", message: "Cancelled" }
+          : this.#failure(e);
+        return {
+          state: st,
+          runId: last?.id ?? -1,
+          status: f.status,
+          rowsIn: 0,
+          rowsUpserted: 0,
+          rowsRejected: 0,
+          rowsStale: 0,
+          errorKind: f.errorKind,
+          message: f.message,
+        };
+      }
+      const v = validatorsOf(artifacts, heads);
+      if (
+        last &&
+        v.complete &&
+        last.url === first.url &&
+        last.etag === v.etag &&
+        last.lastModified === v.lastModified &&
+        (v.contentLength === null || last.bytes === v.contentLength)
+      ) {
+        // Up to date by the validators the servers sent: no download, no run (spec-R235, T-DS-02 / T-DS-16 b)
+        return {
+          state: st,
+          runId: last.id,
+          status: "succeeded",
+          rowsIn: 0,
+          rowsUpserted: 0,
+          rowsRejected: 0,
+          rowsStale: 0,
+          errorKind: "up_to_date",
+          message: UP_TO_DATE_MESSAGE,
+        };
+      }
+    }
+    const v = validatorsOf(artifacts, heads);
     const runId = store.repos.importRuns.start({
       operationId: ctx.id,
       sourceId,
-      kind: first.kind === "rest" ? "rest" : "download",
-      scope: { state: st },
+      kind: rest ? "rest" : "download",
+      scope,
       requestHash: null,
       url: first.url,
       fileName: baseName(first.url),
       bytes: null,
       sha256: null,
-      etag: null,
-      lastModified: null,
+      etag: v.etag,
+      lastModified: v.lastModified,
       vintage: null,
       dataTimestamp: null,
       mapping: null,
@@ -326,9 +394,65 @@ export class DatasetsService {
     const extraVintages: string[] = [];
     let bytes = 0;
     try {
-      for (const a of recordArts) {
-        const file = await this.#download(a, confirm, files, signal);
-        bytes += file.bytes;
+      // ---- download every artefact first (records: hard; joins: soft unless required), then the SHA-256 check
+      const recordFiles: (CachedFile & { lastModified?: string })[] = [];
+      for (const a of recordArts)
+        recordFiles.push(await this.#download(a, confirm, files, signal, heads, downloader, dctx, warnings));
+      const joinFiles = new Map<Artifact, CachedFile & { lastModified?: string }>();
+      for (const a of joinArts) {
+        if (!adapter.join) break;
+        try {
+          joinFiles.set(a, await this.#download(a, confirm, files, signal, heads, downloader, dctx, warnings));
+        } catch (e) {
+          if (signal.aborted || a.required) throw e;
+          const f = this.#failure(e);
+          if (f.status === "cancelled") throw e;
+          if (f.status === "needs_confirmation") throw e;
+          const msg = `${baseName(a.url)}: join skipped (${f.message}); the base records are usable`;
+          warnings.push(msg);
+          this.deps.logger?.warn("datasets.join_failed", { sourceId, state: st, message: f.message });
+        }
+      }
+      for (const f of [...recordFiles, ...joinFiles.values()]) bytes += f.bytes;
+      const digest = compositeSha(
+        artifacts.map((a) =>
+          (a.role ?? "records") === "records" ? (files.get(a.url)?.sha256 ?? null) : (joinFiles.get(a)?.sha256 ?? null),
+        ),
+      );
+      if (!rest && last && last.sha256 === digest && last.vintage) {
+        // Up to date (content unchanged): not parsed, nothing marked stale (spec-R235, T-DS-16 c/d)
+        try {
+          store.transaction((tx) => {
+            run.inTransaction(() =>
+              tx.importRuns.finish(
+                runId,
+                {
+                  status: "succeeded",
+                  errorKind: "up_to_date",
+                  errorMessage: UP_TO_DATE_UNCHANGED_MESSAGE,
+                  rowsIn: 0,
+                  rowsUpserted: 0,
+                  rowsRejected: 0,
+                  rowsStale: 0,
+                  vintage: last.vintage,
+                  bytes,
+                  sha256: digest,
+                },
+                clock.nowIso(),
+              ),
+            );
+          }, signal);
+          run.committed();
+        } catch (e) {
+          run.rolledBack();
+          throw e;
+        }
+        res.errorKind = "up_to_date";
+        res.message = UP_TO_DATE_UNCHANGED_MESSAGE;
+        return res;
+      }
+      for (const [i, a] of recordArts.entries()) {
+        const file = recordFiles[i] as CachedFile & { lastModified?: string };
         vintage ??= a.vintage ?? null;
         vintage ??= dateOf(file.lastModified);
         let batch: NormalisedRecord[] = [];
@@ -340,7 +464,7 @@ export class DatasetsService {
           res.rowsUpserted += b.length;
           ctx.progress("rows", { state: st, upserted: res.rowsUpserted });
         };
-        for await (const row of adapter.rows(a, file.path, signal)) {
+        for await (const row of adapter.rows(a, file.path, signal, dctx)) {
           const rec = adapter.normalise(row, a);
           if (rec && rec.state !== undefined && rec.state !== st) continue; // national file: other states are out of scope
           res.rowsIn++;
@@ -357,10 +481,9 @@ export class DatasetsService {
         }
         flush();
       }
-      for (const a of joinArts) {
+      for (const [a, file] of joinFiles) {
         if (!adapter.join) break;
         try {
-          const file = await this.#download(a, confirm, files, signal);
           const patches: RecordPatch[] = [];
           for await (const p of adapter.join({ artifact: a, path: file.path }, keys, signal)) patches.push(p);
           for (let i = 0; i < patches.length; i += UPSERT_BATCH) {
@@ -409,6 +532,7 @@ export class DatasetsService {
                 rowsStale: res.rowsStale,
                 vintage: finalVintage,
                 bytes,
+                sha256: rest ? null : digest,
               },
               clock.nowIso(),
             ),
@@ -437,6 +561,10 @@ export class DatasetsService {
     }
   }
 
+  #downloader(adapter: DatasetAdapter): Downloader {
+    return this.deps.downloaderFor?.(adapter) ?? this.deps.downloader;
+  }
+
   #failure(e: unknown): { status: StateImportResult["status"]; errorKind: string; message: string } {
     if (e instanceof RunFailure) return { status: e.status, errorKind: e.errorKind, message: e.message };
     const clean = (m: string) => (this.deps.redactor ? redactAndTruncate(this.deps.redactor, m) : m);
@@ -461,35 +589,74 @@ export class DatasetsService {
   }
 
   /**
-   * HEAD (validators, announced size) then download (spec-R236): an announced size above `maxDownloadBytes` needs
-   * confirmation before any GET; an unannounced size is capped while streaming (the Downloader answers
-   * `needs_confirmation`); a confirmed retry uses 10 × the cap. One download per URL per operation.
+   * Download after the HEAD (spec-R236): an announced size above `maxDownloadBytes` needs confirmation before any GET;
+   * an unannounced size is capped while streaming (the Downloader answers `needs_confirmation`); a confirmed retry
+   * uses 10 × the cap. One download per URL per operation.
    */
   async #download(
     a: Artifact,
     confirm: boolean,
     files: Map<string, CachedFile & { lastModified?: string }>,
     signal: AbortSignal,
+    heads: ReadonlyMap<string, HeadInfo>,
+    downloader: Downloader,
+    ctx: DownloadContext,
+    warnings: string[],
   ): Promise<CachedFile & { lastModified?: string }> {
     const hit = files.get(a.url);
     if (hit) return hit;
     const max = this.deps.config().maxDownloadBytes;
-    const head = await this.deps.downloader.head(a.url, signal);
-    if (head.contentLength !== undefined && head.contentLength > max && !confirm) {
+    const head = heads.get(a.url);
+    const announced = head?.contentLength;
+    if (announced !== undefined && announced > max && !confirm) {
       throw new RunFailure(
         "too_large_unconfirmed",
-        `${baseName(a.url)} is ${head.contentLength} bytes, above the ${max}-byte limit — confirm to download`,
+        `${baseName(a.url)} is ${announced} bytes, above the ${max}-byte limit — confirm to download`,
         "needs_confirmation",
       );
     }
-    const cap = confirm ? Math.max(10 * max, head.contentLength ?? 0) : max;
+    const cap = confirm ? Math.max(10 * max, announced ?? 0) : max;
     const validator: { etag?: string; lastModified?: string } = {};
-    if (head.etag) validator.etag = head.etag;
-    if (head.lastModified) validator.lastModified = head.lastModified;
-    const got = await this.deps.downloader.fetchToCache(a.url, { maxBytes: cap, signal, validator });
+    if (head?.etag) validator.etag = head.etag;
+    if (head?.lastModified) validator.lastModified = head.lastModified;
+    const got = await downloader.fetchToCache(a.url, { maxBytes: cap, signal, validator, ctx });
+    for (const w of got.warnings ?? []) {
+      const msg = `${baseName(a.url)}: ${w}`;
+      if (!warnings.includes(msg)) warnings.push(msg);
+    }
     const out: CachedFile & { lastModified?: string } = { ...got };
-    if (head.lastModified) out.lastModified = head.lastModified;
+    if (head?.lastModified) out.lastModified = head.lastModified;
     files.set(a.url, out);
     return out;
   }
+}
+
+/**
+ * The validators of a run's artefacts in resolve order (spec-R235): one artefact → its values as sent; several → a
+ * JSON array per field (null where absent). `complete` = every artefact sent at least one of ETag / Last-Modified
+ * (otherwise nothing can be called up to date by validators); `contentLength` = the sum when every artefact sent one.
+ */
+export function validatorsOf(
+  artifacts: readonly Artifact[],
+  heads: ReadonlyMap<string, HeadInfo>,
+): { etag: string | null; lastModified: string | null; contentLength: number | null; complete: boolean } {
+  const hs = artifacts.map((a) => heads.get(a.url));
+  const enc = (vals: (string | null)[]): string | null =>
+    vals.length === 1 ? (vals[0] ?? null) : vals.every((x) => x === null) ? null : JSON.stringify(vals);
+  const lens = hs.map((h) => h?.contentLength);
+  return {
+    etag: enc(hs.map((h) => h?.etag ?? null)),
+    lastModified: enc(hs.map((h) => h?.lastModified ?? null)),
+    contentLength: lens.every((n) => typeof n === "number") ? (lens as number[]).reduce((x, y) => x + y, 0) : null,
+    complete:
+      hs.length > 0 && hs.every((h) => h !== undefined && (h.etag !== undefined || h.lastModified !== undefined)),
+  };
+}
+
+/** One artefact → its SHA-256; several → SHA-256 of their hex digests joined by newlines (null → "-"). */
+export function compositeSha(shas: readonly (string | null)[]): string {
+  if (shas.length === 1 && shas[0]) return shas[0];
+  return createHash("sha256")
+    .update(shas.map((x) => x ?? "-").join("\n"))
+    .digest("hex");
 }

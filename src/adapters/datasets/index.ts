@@ -2,13 +2,15 @@
 // directories, EDGE geocode joins), `nces_pss`, `ipeds_hd`, `irs_bmf` (per state, Form 990-N join),
 // `usgs_structures` (ArcGIS REST pages). Downloads go through the injected `Downloader` port, parsing through the
 // injected `TabularReader` port (adapters never import adapters). `normalise` is pure (spec §Record normalisation).
-// Pinned artefact names are used in v1; the CCD file-listing lookup of spec-R235 is part of MS19 (T-DS-02).
+// MS19: the CCD file-listing lookup of spec-R235 (newest school-year id, pinned names as the fallback with a
+// warning; T-DS-02); every request carries the operation's `DownloadContext` (api_usage rows).
 import { readFile } from "node:fs/promises";
 import type { NormalisedRecord, SourceId } from "../../domain/model/index.js";
 import { ccdStatus, finaliseRecord, ipedsStatus, normaliseRecordWebsite } from "../../domain/records/index.js";
 import type {
   Artifact,
   DatasetAdapter,
+  DownloadContext,
   Downloader,
   RecordPatch,
   TabularFailure,
@@ -26,6 +28,8 @@ export const DATASET_HOSTS = [NCES_HOST, ...IRS_HOSTS, USGS_HOST, "npiregistry.c
 export interface DatasetAdapterDeps {
   reader: TabularReader;
   downloader: Downloader;
+  /** MS19: the Downloader of one source (its allow-list and cache dir); default `downloader`. */
+  downloaderFor?: (sourceId: SourceId, hosts: readonly string[]) => Downloader;
   /** Byte cap for follow-up REST pages (USGS); default 50 MB. */
   maxPageBytes?: () => number;
 }
@@ -56,7 +60,14 @@ abstract class TabularAdapter implements DatasetAdapter {
   abstract readonly id: SourceId;
   abstract readonly hosts: readonly string[];
   constructor(protected readonly deps: DatasetAdapterDeps) {}
-  abstract resolve(scope: { states?: string[]; region?: string }, signal: AbortSignal): Promise<Artifact[]>;
+  protected get downloader(): Downloader {
+    return this.deps.downloaderFor?.(this.id, this.hosts) ?? this.deps.downloader;
+  }
+  abstract resolve(
+    scope: { states?: string[]; region?: string },
+    signal: AbortSignal,
+    ctx?: DownloadContext,
+  ): Promise<Artifact[]>;
   abstract normalise(row: Row, artifact: Artifact): NormalisedRecord | null;
   rows(artifact: Artifact, file: string, signal: AbortSignal): AsyncIterable<Row> {
     return this.deps.reader.rows(file, artifact, signal);
@@ -71,6 +82,52 @@ export const CCD_PINNED = {
   lea: "ccd_lea_029_2526_w_0a_050626.zip",
   vintage: "2025-26 preliminary",
 };
+/** CCD file-listing endpoint (schoolYearId 40 = 2025-26, [datasets §1.1]); response shape unverified (spec-SP8). */
+export const CCD_PINNED_YEAR_ID = 40;
+export const CCD_LISTING_MAX_BYTES = 5_000_000;
+export const ccdListingUrl = (schoolYearId: number) =>
+  `https://${NCES_HOST}/ccd/datatables/api/File/0/0/${schoolYearId}/0/0/0`;
+/** Directory ZIPs only (`…_w_<release>_<date>.zip`): SAS / SPSS / other variants are not CSV directories. */
+const CCD_ZIP_RE = /(?:^|\/)(ccd_(sch|lea)_029_(\d{4})_w_([0-9a-z]+)_\d+\.zip)$/i;
+
+/**
+ * The newest school + LEA directory ZIPs named anywhere in a listing JSON (strings scanned recursively), as URLs
+ * (an absolute https URL on nces.ed.gov when the listing gives one, else under `CCD_BASE`). Null when either is missing.
+ */
+export function pickCcdFiles(json: unknown): { school: string; lea: string; vintage: string } | null {
+  const best: Record<"sch" | "lea", { name: string; year: string; url: string } | undefined> = {
+    sch: undefined,
+    lea: undefined,
+  };
+  const visit = (v: unknown, depth: number): void => {
+    if (depth > 20) return;
+    if (typeof v === "string") {
+      const m = CCD_ZIP_RE.exec(v.trim());
+      if (!m) return;
+      const [, name, kind, year] = m as unknown as [string, string, "sch" | "lea", string];
+      let url = CCD_BASE + name;
+      try {
+        const u = new URL(v.trim());
+        if (u.protocol === "https:" && u.hostname === NCES_HOST) url = u.href;
+      } catch {
+        // a bare file name
+      }
+      const k = kind.toLowerCase() as "sch" | "lea";
+      const cur = best[k];
+      if (!cur || year > cur.year || (year === cur.year && name > cur.name)) best[k] = { name, year, url };
+      return;
+    }
+    if (Array.isArray(v)) for (const x of v) visit(x, depth + 1);
+    else if (v && typeof v === "object") for (const x of Object.values(v)) visit(x, depth + 1);
+  };
+  visit(json, 0);
+  if (!best.sch || !best.lea) return null;
+  const y = best.sch.year;
+  const vintage =
+    best.sch.name === CCD_PINNED.school ? CCD_PINNED.vintage : `20${y.slice(0, 2)}-${y.slice(2)} (${best.sch.name})`;
+  return { school: best.sch.url, lea: best.lea.url, vintage };
+}
+
 export const EDGE_BASE = "https://nces.ed.gov/programs/edge/data/";
 export const EDGE_PINNED = { school: "EDGE_GEOCODE_PUBLICSCH_2425.zip", lea: "EDGE_GEOCODE_PUBLICLEA_2425.zip" };
 /** EDGE public-school geocode file: headerless, pipe, 23 fields (measured); NCESSCH 0, CNTY 9, LAT 12, LON 13. */
@@ -92,11 +149,12 @@ const LEA_COLS = ["LEAID", "LEA_NAME", "LSTREET1", "LCITY", "LSTATE", "LZIP", "P
 export class NcesCcdAdapter extends TabularAdapter {
   readonly id = "nces_ccd" as const;
   readonly hosts = [NCES_HOST];
-  async resolve(): Promise<Artifact[]> {
-    const vintage = CCD_PINNED.vintage;
-    return [
+  async resolve(_scope: { states?: string[] }, signal: AbortSignal, ctx?: DownloadContext): Promise<Artifact[]> {
+    const found = await this.#listing(signal, ctx);
+    const vintage = found.vintage;
+    const arts: Artifact[] = [
       {
-        url: CCD_BASE + CCD_PINNED.school,
+        url: found.school,
         kind: "zip",
         innerPath: /^ccd_sch_029_\d{4}_w_[0-9a-z]+_\w*\.csv$/,
         encoding: "latin1",
@@ -105,7 +163,7 @@ export class NcesCcdAdapter extends TabularAdapter {
         role: "records",
       },
       {
-        url: CCD_BASE + CCD_PINNED.lea,
+        url: found.lea,
         kind: "zip",
         innerPath: /^ccd_lea_029_\d{4}_w_[0-9a-z]+_\w*\.csv$/,
         encoding: "latin1",
@@ -136,7 +194,57 @@ export class NcesCcdAdapter extends TabularAdapter {
         required: false,
       },
     ];
+    if (found.warning) for (const a of arts) a.warning = found.warning;
+    return arts;
   }
+
+  /**
+   * The CCD file listing (spec-R235): `…/api/File/0/0/{schoolYearId}/0/0/0` for the year after the pinned one, then
+   * the pinned year; the newest school / LEA directory ZIP names found anywhere in the JSON win (its shape is
+   * unverified → spec-SP8, so every string value is scanned). Nothing usable → the pinned names with a warning.
+   */
+  async #listing(
+    signal: AbortSignal,
+    ctx?: DownloadContext,
+  ): Promise<{ school: string; lea: string; vintage: string; warning?: string }> {
+    const pinned = {
+      school: CCD_BASE + CCD_PINNED.school,
+      lea: CCD_BASE + CCD_PINNED.lea,
+      vintage: CCD_PINNED.vintage,
+    };
+    const problems: string[] = [];
+    for (const id of [CCD_PINNED_YEAR_ID + 1, CCD_PINNED_YEAR_ID]) {
+      if (signal.aborted) throw fail({ kind: "cancelled", message: "Cancelled" });
+      let text: string;
+      try {
+        const opts: Parameters<Downloader["fetchToCache"]>[1] = { maxBytes: CCD_LISTING_MAX_BYTES, signal };
+        if (ctx) opts.ctx = ctx;
+        const f = await this.downloader.fetchToCache(ccdListingUrl(id), opts);
+        text = await readFile(f.path, "utf8");
+        await this.downloader.discard?.(f.path);
+      } catch (e) {
+        const c = (e as Error).cause as { kind?: string; status?: number } | undefined;
+        if (c?.kind === "cancelled" || signal.aborted) throw e;
+        problems.push(c?.status === 404 ? `year ${id}: not published` : `year ${id}: ${(e as Error).message}`);
+        continue;
+      }
+      let json: unknown;
+      try {
+        json = JSON.parse(text);
+      } catch {
+        problems.push(`year ${id}: not JSON`);
+        continue;
+      }
+      const picked = pickCcdFiles(json);
+      if (picked) return picked;
+      problems.push(`year ${id}: no directory files listed`);
+    }
+    return {
+      ...pinned,
+      warning: `CCD file listing could not be read (${problems.join("; ")}); using the pinned ${CCD_PINNED.vintage} files`,
+    };
+  }
+
   normalise(row: Row, a: Artifact): NormalisedRecord | null {
     const lea = /ccd_lea_/i.test(a.url);
     const level = s(row, "LEVEL");
@@ -403,7 +511,8 @@ export class UsgsStructuresAdapter implements DatasetAdapter {
    * One page at a time (spec-R244): stop when a page has < 2 000 features and no `exceededTransferLimit: true`;
    * follow-up pages are fetched through the Downloader, one request at a time.
    */
-  async *rows(artifact: Artifact, file: string, signal: AbortSignal): AsyncGenerator<Row> {
+  async *rows(artifact: Artifact, file: string, signal: AbortSignal, ctx?: DownloadContext): AsyncGenerator<Row> {
+    const downloader = this.deps.downloaderFor?.(this.id, this.hosts) ?? this.deps.downloader;
     const u = new URL(artifact.url);
     const layer = /\/MapServer\/(\d+)\/query$/.exec(u.pathname)?.[1] ?? "";
     const state = /STATE='([A-Z]{2})'/.exec(u.searchParams.get("where") ?? "")?.[1] ?? "";
@@ -432,12 +541,13 @@ export class UsgsStructuresAdapter implements DatasetAdapter {
         }
         yield out;
       }
-      if (page !== file) await this.deps.downloader.discard?.(page);
+      if (page !== file) await downloader.discard?.(page);
       if (json.features.length < USGS_PAGE && json.exceededTransferLimit !== true) return;
       offset += json.features.length;
-      const next = await this.deps.downloader.fetchToCache(usgsQueryUrl(Number(layer), state, offset), {
+      const next = await downloader.fetchToCache(usgsQueryUrl(Number(layer), state, offset), {
         maxBytes: this.deps.maxPageBytes?.() ?? 50_000_000,
         signal,
+        ...(ctx ? { ctx } : {}),
       });
       page = next.path;
     }

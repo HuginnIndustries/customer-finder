@@ -836,3 +836,66 @@ signal fence is a second guard; removing both is killed by the F4 test.
 6. *F4 run status:* a cancel during sources-mode enrichment still leaves the run row `succeeded` (it was committed
    before the enrichment) while the operation reports `cancelled`; only the late writes are dropped, as spec-R141
    requires.
+
+## MS19 — (A01) Downloader
+
+**Modules:** spec-M41 `src/adapters/download` (`HttpDownloader`: per-instance host allow-list and cache directory,
+`https` only — `http` only where `httpAllowed(host)` says so (the class-2 loopback / LAN rule of spec-R120 for the OSM
+extract base) —, manual redirects (≤ 5) only to an allow-listed host with the same or an upgraded scheme, HEAD with
+whichever validators were sent, GET into `<sha16(url)><ext>.part` with SHA-256 + byte counter, `Range` + `If-Range`
+only with a stored validator, `206` append (checked against `Content-Range`), `200` to a `Range` request → restart
+from zero with "server does not support resume", announced and streamed caps → `needs_confirmation` ("size not
+announced; larger than 500 MB"), `Content-Length` equality when no `Content-Encoding`, atomic rename, 3 retries with
+5 s / 20 s / 60 s backoff on network errors and 5xx, no cookies, `accept-encoding: identity`, User-Agent of
+spec-R227, one `api_usage` `download` row per request with the counted bytes). spec-M45: the CCD file-listing lookup
+(`ccdListingUrl`, `pickCcdFiles`; pinned fallback with a warning), every request carries the operation's
+`DownloadContext`, per-source Downloaders through `downloaderFor`. spec-M48: HEAD of every artefact before the run,
+"Up to date" by the validators the servers sent (no download, no run), downloads before parsing and the SHA-256
+"Up to date (content unchanged)" run (`succeeded`, 0 rows, previous vintage, `error_kind = up_to_date`, nothing
+stale), resume warnings as operation warnings. Testkit: `MockFileHost` (the `FakeFile` vocabulary served through an
+undici `MockAgent` on the real hostnames, plus `Set-Cookie`, request log, `patch`) and `startLoopback` (the same files
+from a 127.0.0.1 node:http server); `serveDatasets` serves any `FileServer`.
+
+**Tests:** T-KIT-05 (the shared Downloader contract on the real `HttpDownloader` twice: MockAgent on the real hostnames
+and a 127.0.0.1 stub as a class-2 endpoint), T-DS-03 (http / off-list redirect / https→http refused, allow-listed
+redirect followed, Content-Length shorter / longer → `network` after 3 retries, Range ignored → restart with warning,
+no Cookie ever sent, one usage row per request with bytes), T-DS-16 (a)–(f) (service level on the measured
+`www.irs.gov` shape, plus the downloader-level (e)/(f)), T-DS-02, T-DS-04, T-DS-11, T-DS-01 + T-DS-14 (all five v1
+datasets imported through their own allow-listed real Downloaders give exactly the records and counts of the
+FakeDownloader runs), retries/backoff. 22 new tests; suite total 411 passed, 3 skipped.
+
+**MS19 gate:** T-DS-01..04, T-DS-11, T-DS-14, T-DS-16, T-KIT-05 (real Downloader) — closed. T-DS-04's CLI half
+("CLI without `--yes` refuses") arrives with the CLI (MS13).
+
+**Deviations / ambiguities and resolutions**
+
+1. *Port additions (additive):* `DownloadContext {operationId, operationKind}` as an optional parameter of
+   `Downloader.head`, `FetchToCacheOptions.ctx`, `DatasetAdapter.resolve` / `rows` (USGS follow-up pages are metered
+   too); `Artifact.warning`; `DatasetsDeps.downloaderFor` / `DatasetAdapterDeps.downloaderFor` (one Downloader per
+   source = its allow-list + `<data dir>/cache/<source>/`; the app container wires them at MS13 with the version and
+   `network.contact`). Without a context no usage row is written (only tests do that).
+2. *Several artefacts per run (CCD + LEA + EDGE, BMF + 990-N).* `import_runs` has one `etag` / `last_modified` /
+   `sha256` column. Resolution: one artefact → the values as sent; several → a JSON array per field in resolve order
+   (`validatorsOf`), and `sha256` = SHA-256 of the artefacts' hex digests joined by newlines (`compositeSha`).
+   "Up to date" by validators needs **every** artefact to have sent an ETag or Last-Modified, equal encoded values,
+   the same first URL and (when every artefact sent one) the same total size; anything else downloads and compares
+   the composite SHA-256. A soft join that failed enters the digest as "-", so that run is never "unchanged".
+3. *REST artefacts (USGS)* are never "up to date": a first page's SHA-256 says nothing about the later pages, and
+   ArcGIS query URLs are not HEAD-ed. Every update re-imports them (conservative).
+4. *"Up to date" by validators inserts no run* (spec-R235: the run is "inserted when the download started"); the
+   state result reports the current run's id with `errorKind: up_to_date` and the step message "Up to date".
+5. *CCD listing:* school-year ids pinned+1 (41) then pinned (40) are tried; every string of the JSON is scanned for
+   `ccd_(sch|lea)_029_<yyyy>_w_<release>_<digits>.zip` (SAS / SPSS variants are ignored), the newest year then the
+   greatest name wins, an absolute nces.ed.gov URL in the listing is used as given, else `CCD_BASE + name`. Nothing
+   usable → the pinned names and the warning "CCD file listing could not be read (…); using the pinned 2025-26
+   preliminary files". T-DS-02's "0 downloads" counts artefact downloads; the listing GETs are metadata requests
+   (metered like every request).
+6. *Joins are downloaded before parsing* (the content check needs every artefact). A soft join's download failure is
+   still a warning; a join that needs size confirmation stops the state run with `needs_confirmation` (a question to
+   the user rather than a silent skip).
+7. *Timeouts* (not fixed by the spec): connect 10 s, headers / body idle 120 s per request (Geofabrik stalls of 60 s
+   were observed); retries 5 s / 20 s / 60 s on network errors and 5xx only (4xx and refusals are final).
+8. *Edge cases:* a `206` whose `Content-Range` does not continue the `.part` → `network` (part removed); a network
+   break keeps the `.part` for a resume, an over-cap abort deletes it; a GET (not HEAD) announcing more than the cap →
+   `needs_confirmation` "size N above cap"; a refused redirect hop is metered as `blocked_gate`, a followed one as
+   `ok` with 0 bytes.

@@ -14,7 +14,7 @@ import {
   usgsQueryUrl,
 } from "../../src/adapters/datasets/index.js";
 import { fixtureBytes, zipStored } from "../helpers/zip.js";
-import type { FakeDownloader, FakeFile } from "./fake-downloader.js";
+import type { FakeFile } from "./fake-downloader.js";
 
 export const CCD_SCHOOL_URL = CCD_BASE + CCD_PINNED.school;
 export const CCD_LEA_URL = CCD_BASE + CCD_PINNED.lea;
@@ -51,7 +51,12 @@ export interface DatasetServeOptions {
 }
 
 /** Serves every v1 dataset artefact for KS. */
-export function serveDatasets(d: FakeDownloader, o: DatasetServeOptions = {}): FakeDownloader {
+/** Anything that serves `FakeFile`s by URL: the `FakeDownloader` or the MockAgent-backed `MockFileHost` (MS19). */
+export interface FileServer {
+  serve(url: string, f: FakeFile): unknown;
+}
+
+export function serveDatasets<T extends FileServer>(d: T, o: DatasetServeOptions = {}): T {
   d.serve(CCD_SCHOOL_URL, { bytes: o.ccdSchool ?? ccdSchoolZip(), etag: '"ccd-sch-1"' });
   d.serve(CCD_LEA_URL, {
     bytes: zipStored({
