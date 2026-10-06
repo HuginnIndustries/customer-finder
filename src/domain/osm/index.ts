@@ -290,3 +290,11 @@ export function usStateRegionPath(code: string): string | null {
 export function extractUrl(baseUrl: string, regionPath: string): string {
   return `${baseUrl.replace(/\/+$/, "")}/${regionPath}-latest.osm.pbf`;
 }
+
+/** Measured reference for the import notice (spec-R224, [osm §5.3]): Kansas 116 MB in 19.3 s at 355 MB peak RSS. */
+export const OSM_IMPORT_REFERENCE = { region: "Kansas", bytes: 116_000_000, seconds: 19.3, peakRssMb: 355 } as const;
+
+/** Size-proportional time estimate in seconds from the reference (spec-R224; always shown labelled *estimate*). */
+export function osmImportEstimateSeconds(bytes: number): number {
+  return Math.max(1, Math.round((bytes / OSM_IMPORT_REFERENCE.bytes) * OSM_IMPORT_REFERENCE.seconds));
+}

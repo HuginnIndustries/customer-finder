@@ -899,3 +899,56 @@ FakeDownloader runs), retries/backoff. 22 new tests; suite total 411 passed, 3 s
    break keeps the `.part` for a resume, an over-cap abort deletes it; a GET (not HEAD) announcing more than the cap →
    `needs_confirmation` "size N above cap"; a refused redirect hop is metered as `blocked_gate`, a followed one as
    `ok` with 0 bytes.
+
+## MS20 — (A01) OSM extract importer, Overpass, NPI
+
+MS20 is large (≈ 26 gate tests over three adapters), so it lands in sequential sub-commits, each green and pushed:
+**MS20a** OSM offline extract (spec-M43 + the region import of spec-M48), **MS20b** Overpass (spec-M44), **MS20c**
+NPI Registry (spec-M46) — the last one closes the gate.
+
+### MS20a — OSM offline extract importer
+
+**Modules:** spec-M43 `src/adapters/osm-extract` (`WorkerPbfImporter`: the two-pass import of spec §OSM offline
+extract in a worker thread through the `WorkerHost` port — `pbf-worker.ts` keeps named POI nodes / ways
+(`isImportablePoi`), way→node refs and the needed-node set in a scratch SQLite database next to the extract
+(`node:sqlite`, `journal_mode OFF`), counts and skips relations, resolves pass-2 coordinates and writes each way's bbox
+centre; the main thread pages the kept POIs (10 000 per batch) through `osmElementToRecord` into the `RecordSink`
+and awaits each write; a worker `error` / exit → "Unsupported or corrupt PBF file" (`PbfFailure` `unsupported_pbf`);
+the scratch database is always removed). spec-M48: `DatasetsService.importOsmRegion(region, {confirm})` (SM7 for a
+region: HEAD, "Up to date" by validators, download through the class-2 Downloader of the extract base, "Up to date
+(content unchanged)" by SHA-256, import, classification by the `osm_extract` mappings, stale marking of the region,
+vintage = PBF header timestamp else Last-Modified, `data_timestamp` = the header timestamp), `planOsmRegion` (HEAD
+size, the measured Kansas reference, a size-proportional time labelled `estimate`, `needsConfirmation` above
+`maxDownloadBytes`), `regionPath` (a state code / name → `north-america/us/<slug>`; whole countries → 422 "Choose a
+state"). Domain: `OSM_IMPORT_REFERENCE`, `osmImportEstimateSeconds`. Ports: `PbfFailure`. Testkit: `MockFileHost`
+`cutOnceAt` (a first GET cut mid-body). Fixture: `test/fixtures/sources/osm/emporia-synthetic-no1002.osm.pbf`, built
+by `build_no1002.py` with the spec-sources probe's own PBF encoder (the probe extract without node 1002).
+
+**Tests:** T-OSM-01 (loopback mirror as a class-2 endpoint: URL shape, cut at 40 % then a `Range` + `If-Range` resume,
+SHA-256 recorded, above the cap → confirmation before any GET), T-OSM-02, T-OSM-03 (cancel at the pass-2 boundary
+with 8 way refs held in the scratch table; nothing stale; the worker source holds no `Set` / `Map`; a later run
+succeeds; no scratch file left), T-OSM-05, T-OSM-06, T-OSM-07 (and the process imports a good file afterwards),
+T-OSM-08 (+ "Up to date" with no GET and no run), T-SRC-06 and T-CONT-19 re-run with the PBF imported for real.
+9 new tests; suite total 420 passed, 3 skipped. T-OSM-04 (pure) stays MS17; T-OSM-09 is the manual MS16 benchmark.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Scratch database engine.* The spec puts the way refs in "a temporary SQLite table in a scratch database next to
+   the cache file" while the M43 dependency list names only `osm-pbf-parser-node` (better-sqlite3 belongs to the store
+   adapter, and adapters never import each other). Resolution: Node's built-in `node:sqlite` (`DatabaseSync`,
+   unflagged since Node 22.13, so present on the 22.19.0 floor) in the worker and for the main-thread read-back. On
+   Node 22 it prints one `ExperimentalWarning` per process; no new dependency.
+2. *Back-pressure.* The `WorkerHost` port carries messages one way only, so records are not streamed through
+   `postMessage`; the worker writes POIs to the scratch table and the main thread reads them back in 10 000-row pages
+   awaiting the sink — memory stays bounded by the batch size.
+3. *Where the region import lives.* spec-M48 ("datasets and OSM regions"): `DatasetsService` gained an optional
+   `osm` dependency (importer, `osm.extract.baseUrl` getter, Downloader factory for that base — allow-list exactly its
+   host, `http` only for a loopback / LAN host); the app container wires it at MS13. `region` may be a USPS code /
+   state name or a Geofabrik path.
+4. *Cancelled bodies never delete downloads* (all dataset and OSM imports): the operation's report is final at the
+   cancel, so a new import may start on the same cache path while the old body is still unwinding; its clean-up would
+   delete the new download (found by T-OSM-03). The next successful run removes the file instead.
+5. *Operation error kind* for an unsupported PBF is `schema_drift` (the operation error vocabulary has no
+   `unsupported_pbf`); the import run keeps the SM7 kind `unsupported_pbf` and the exact message.
+6. *Ways whose nodes are missing from the extract* are stored without coordinates (matched by city / ZIP like other
+   uncoded records).

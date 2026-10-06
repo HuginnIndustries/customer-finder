@@ -15,6 +15,8 @@ export interface HostedFile extends FakeFile {
   setCookie?: string;
   /** Dynamic body (evaluated per request). */
   body?: () => Uint8Array;
+  /** The first full GET is cut after this many bytes (Content-Length still announces the whole file). */
+  cutOnceAt?: number;
 }
 
 export interface HostRequest {
@@ -45,6 +47,7 @@ export class MockFileHost {
   readonly requests: HostRequest[] = [];
   readonly #files = new Map<string, HostedFile>();
   readonly #origins = new Set<string>();
+  readonly #cut = new Set<string>();
 
   constructor() {
     this.agent.disableNetConnect();
@@ -132,7 +135,12 @@ export class MockFileHost {
         },
       };
     }
-    const body = f.truncateAt !== undefined ? all.slice(0, f.truncateAt) : all;
+    let cut = f.truncateAt;
+    if (f.cutOnceAt !== undefined && !this.#cut.has(url)) {
+      this.#cut.add(url);
+      cut = f.cutOnceAt;
+    }
+    const body = cut !== undefined ? all.slice(0, cut) : all;
     return {
       statusCode: 200,
       data: Buffer.from(body),

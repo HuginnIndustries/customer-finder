@@ -173,6 +173,11 @@ export interface RecordSink {
   write(records: readonly NormalisedRecord[]): Promise<void>;
   progress?(p: { pass: 1 | 2; elements: number }): void;
 }
+/** Typed reason carried as the `cause` of an Error rejected by the PbfImporter (MS20). */
+export interface PbfFailure {
+  kind: "unsupported_pbf" | "cancelled";
+  message: string;
+}
 export interface PbfImporter {
   run(path: string, sink: RecordSink, signal: AbortSignal): Promise<{ header: PbfHeader; counts: PbfCounts }>;
 }

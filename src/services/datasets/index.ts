@@ -8,6 +8,13 @@ import { createHash } from "node:crypto";
 import { classifyRecord, stateCode } from "../../domain/catalogue/index.js";
 import type { NormalisedRecord, OperationReport, OperationStep, SourceId } from "../../domain/model/index.js";
 import { ServiceError } from "../../domain/model/index.js";
+import {
+  extractUrl,
+  OSM_IMPORT_REFERENCE,
+  osmImportEstimateSeconds,
+  usStateRegionPath,
+  validateRegionPath,
+} from "../../domain/osm/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
 import type { Clock } from "../../ports/clock.js";
@@ -20,10 +27,12 @@ import type {
   Downloader,
   DownloadFailure,
   HeadInfo,
+  PbfFailure,
+  PbfImporter,
   RecordPatch,
   TabularFailure,
 } from "../../ports/sources.js";
-import type { ImportRunRow, Store, StoredRecord } from "../../ports/store.js";
+import type { ImportRunRow, Store, StoredRecord, UnitOfWork } from "../../ports/store.js";
 import {
   LOCK_IMPORT,
   type OperationContext,
@@ -50,6 +59,11 @@ export interface DatasetsDeps {
   downloader: Downloader;
   adapters: ReadonlyMap<SourceId, DatasetAdapter>;
   config: () => DatasetsConfig;
+  /**
+   * MS20: the OSM offline extract (spec-R220…R225): the importer, the extract base URL (`osm.extract.baseUrl`, hot)
+   * and the class-2 Downloader for that base (allow-list exactly its host).
+   */
+  osm?: { importer: PbfImporter; baseUrl: () => string; downloader: (baseUrl: string) => Downloader };
   /** MS19: one Downloader per adapter (its host allow-list and cache directory); default `downloader`. */
   downloaderFor?: (adapter: DatasetAdapter) => Downloader;
   redactor?: Redactor;
@@ -94,10 +108,10 @@ class RunFailure extends Error {
   }
 }
 
-function causeOf(e: unknown): DownloadFailure | TabularFailure | null {
+function causeOf(e: unknown): DownloadFailure | TabularFailure | PbfFailure | null {
   const c = (e as Error | undefined)?.cause as { kind?: unknown; message?: unknown } | undefined;
   return c && typeof c.kind === "string" && typeof c.message === "string"
-    ? (c as DownloadFailure | TabularFailure)
+    ? (c as DownloadFailure | TabularFailure | PbfFailure)
     : null;
 }
 
@@ -167,6 +181,288 @@ export class DatasetsService {
     return this.deps.ops.start("dataset_import", (ctx) => this.#run(ctx, adapter, states, req.confirm === true), {
       locks: [LOCK_IMPORT],
     });
+  }
+
+  // ---------------------------------------------------------------- OSM offline extract (spec-R220…R225, MS20)
+
+  #osm(): NonNullable<DatasetsDeps["osm"]> {
+    if (!this.deps.osm) throw new ServiceError("internal", "The OSM extract importer is not configured");
+    return this.deps.osm;
+  }
+
+  /** A region path or a US state code / name → the Geofabrik path; whole countries / continents → 422 "Choose a state". */
+  static regionPath(input: string): string {
+    const code = stateCode(input);
+    const viaState = code ? usStateRegionPath(code) : null;
+    if (viaState) return viaState;
+    const v = validateRegionPath(input);
+    if (!v.ok) throw new ServiceError("validation", v.error, { fields: [{ path: "region", message: v.error }] });
+    return v.path;
+  }
+
+  /**
+   * What an import of `region` will download (spec-R224): URL, size from HEAD, the measured reference and a
+   * size-proportional time labelled *estimate*, and whether the size needs confirmation (above `maxDownloadBytes`).
+   */
+  async planOsmRegion(
+    region: string,
+    signal: AbortSignal,
+  ): Promise<{
+    region: string;
+    url: string;
+    bytes: number | null;
+    reference: typeof OSM_IMPORT_REFERENCE;
+    estimate: { seconds: number; label: "estimate" } | null;
+    needsConfirmation: boolean;
+  }> {
+    const osm = this.#osm();
+    const path = DatasetsService.regionPath(region);
+    const base = osm.baseUrl();
+    const url = extractUrl(base, path);
+    const head = await osm.downloader(base).head(url, signal);
+    const bytes = head.contentLength ?? null;
+    return {
+      region: path,
+      url,
+      bytes,
+      reference: OSM_IMPORT_REFERENCE,
+      estimate: bytes !== null ? { seconds: osmImportEstimateSeconds(bytes), label: "estimate" } : null,
+      needsConfirmation: bytes !== null && bytes > this.deps.config().maxDownloadBytes,
+    };
+  }
+
+  /** Import / update one OSM region (SM7) as a `dataset_import` operation under the import lock (409 while busy). */
+  importOsmRegion(
+    region: string,
+    opts: { confirm?: boolean } = {},
+  ): { operationId: string; done: Promise<OperationResult<ImportValue>> } {
+    this.#osm();
+    const path = DatasetsService.regionPath(region);
+    return this.deps.ops.start(
+      "dataset_import",
+      async (ctx) => {
+        const warnings: string[] = [];
+        const files = new Map<string, CachedFile & { lastModified?: string }>();
+        let r: StateImportResult;
+        try {
+          r = await this.#osmRun(ctx, path, opts.confirm === true, files, warnings);
+        } finally {
+          // a cancelled body may finish after a new import started on the same cache path: it never deletes files
+          if (!this.deps.config().keepDownloads && !ctx.signal.aborted) {
+            for (const f of files.values())
+              await this.#osm()
+                .downloader(this.#osm().baseUrl())
+                .discard?.(f.path)
+                .catch(() => undefined);
+          }
+        }
+        const step: OperationStep = {
+          step: `osm_extract ${path}`,
+          outcome: r.status === "succeeded" ? "ok" : r.status === "cancelled" ? "cancelled" : "error",
+          message:
+            r.status === "succeeded"
+              ? r.errorKind === "up_to_date"
+                ? (r.message ?? UP_TO_DATE_MESSAGE)
+                : `${r.rowsUpserted} records, ${r.rowsStale} marked stale`
+              : (r.message ?? r.status),
+        };
+        const report: OperationReport = {
+          status: r.status,
+          counts: {
+            rowsIn: r.rowsIn,
+            rowsUpserted: r.rowsUpserted,
+            rowsRejected: r.rowsRejected,
+            rowsStale: r.rowsStale,
+          },
+          steps: [step],
+          warnings,
+        };
+        if (r.status === "failed" || r.status === "cancelled") {
+          report.error = {
+            // the run row keeps the SM7 kind (`unsupported_pbf`, …); the report uses the operation error kinds
+            kind:
+              r.status === "cancelled"
+                ? "cancelled"
+                : r.errorKind === "unsupported_pbf" || r.errorKind === "schema_drift"
+                  ? "schema_drift"
+                  : r.errorKind === "internal"
+                    ? "internal"
+                    : "network",
+            message: r.message ?? r.status,
+          };
+        }
+        return { report, value: { sourceId: "osm_extract", runs: [r] } };
+      },
+      { locks: [LOCK_IMPORT] },
+    );
+  }
+
+  async #osmRun(
+    ctx: OperationContext,
+    region: string,
+    confirm: boolean,
+    files: Map<string, CachedFile & { lastModified?: string }>,
+    warnings: string[],
+  ): Promise<StateImportResult> {
+    const { store, clock } = this.deps;
+    const osm = this.#osm();
+    const signal = ctx.signal;
+    const dctx: DownloadContext = { operationId: ctx.id, operationKind: "dataset_import" };
+    const base = osm.baseUrl();
+    const downloader = osm.downloader(base);
+    const art: Artifact = { url: extractUrl(base, region), kind: "pbf", role: "records" };
+    const scope = { region };
+    const last = store.repos.importRuns.lastSucceeded("osm_extract", scope);
+    const heads = new Map<string, HeadInfo>();
+    const empty = { rowsIn: 0, rowsUpserted: 0, rowsRejected: 0, rowsStale: 0 };
+    try {
+      heads.set(art.url, await downloader.head(art.url, signal, dctx));
+    } catch (e) {
+      const f = signal.aborted
+        ? { status: "cancelled" as const, errorKind: "cancelled", message: "Cancelled" }
+        : this.#failure(e);
+      return {
+        state: region,
+        runId: last?.id ?? -1,
+        status: f.status,
+        ...empty,
+        errorKind: f.errorKind,
+        message: f.message,
+      };
+    }
+    const v = validatorsOf([art], heads);
+    if (
+      last &&
+      v.complete &&
+      last.url === art.url &&
+      last.etag === v.etag &&
+      last.lastModified === v.lastModified &&
+      (v.contentLength === null || last.bytes === v.contentLength)
+    ) {
+      return {
+        state: region,
+        runId: last.id,
+        status: "succeeded",
+        ...empty,
+        errorKind: "up_to_date",
+        message: UP_TO_DATE_MESSAGE,
+      };
+    }
+    const runId = store.repos.importRuns.start({
+      operationId: ctx.id,
+      sourceId: "osm_extract",
+      kind: "download",
+      scope,
+      requestHash: null,
+      url: art.url,
+      fileName: baseName(art.url),
+      bytes: null,
+      sha256: null,
+      etag: v.etag,
+      lastModified: v.lastModified,
+      vintage: null,
+      dataTimestamp: null,
+      mapping: null,
+      expiresAt: null,
+    });
+    const res: StateImportResult = { state: region, runId, status: "succeeded", ...empty };
+    const run = new RunFinaliser();
+    const finish = (status: "failed" | "cancelled", errorKind: string, message: string) =>
+      run.now(() =>
+        store.repos.importRuns.finish(
+          runId,
+          { status, errorKind, errorMessage: message, rowsIn: res.rowsIn, rowsUpserted: res.rowsUpserted },
+          clock.nowIso(),
+        ),
+      );
+    const onAbort = () => finish("cancelled", "cancelled", "Cancelled");
+    signal.addEventListener("abort", onAbort, { once: true });
+    const seenAt = clock.nowIso();
+    try {
+      const file = await this.#download(art, confirm, files, signal, heads, downloader, dctx, warnings);
+      // the run is final only once this transaction has committed (review A02 F2)
+      const commit = (build: (tx: UnitOfWork) => Parameters<typeof store.repos.importRuns.finish>[1]) => {
+        try {
+          store.transaction((tx) => {
+            const fields = build(tx);
+            const wrote = run.inTransaction(() => tx.importRuns.finish(runId, fields, clock.nowIso()));
+            if (!wrote) throw new RunFailure("cancelled", "Cancelled", "cancelled");
+          }, signal);
+          run.committed();
+        } catch (e) {
+          run.rolledBack();
+          throw e;
+        }
+      };
+      if (last?.vintage && last.sha256 === file.sha256) {
+        commit(() => ({
+          status: "succeeded",
+          errorKind: "up_to_date",
+          errorMessage: UP_TO_DATE_UNCHANGED_MESSAGE,
+          rowsIn: 0,
+          rowsUpserted: 0,
+          rowsStale: 0,
+          vintage: last.vintage,
+          dataTimestamp: last.dataTimestamp,
+          bytes: file.bytes,
+          sha256: file.sha256,
+        }));
+        res.errorKind = "up_to_date";
+        res.message = UP_TO_DATE_UNCHANGED_MESSAGE;
+        return res;
+      }
+      const out = await osm.importer.run(
+        file.path,
+        {
+          write: async (batch) => {
+            store.transaction((tx) => tx.records.upsertBatch(runId, batch, seenAt), signal);
+            res.rowsIn += batch.length;
+            res.rowsUpserted += batch.length;
+            ctx.progress("rows", { region, upserted: res.rowsUpserted });
+          },
+          progress: (p) => ctx.progress("parsing", { region, pass: p.pass, elements: p.elements }),
+        },
+        signal,
+      );
+      ctx.progress("classifying", { region });
+      // vintage: the PBF header timestamp, else HTTP Last-Modified, else the import date (spec-R223)
+      const vintage = out.header.replicationTimestamp ?? dateOf(file.lastModified) ?? clock.nowIso().slice(0, 10);
+      commit((tx) => {
+        const maps = tx.catalogue.listMappings({ sourceId: "osm_extract" });
+        const rows: { recordId: number; orgTypeId: string }[] = [];
+        for (const r of tx.records.classificationInputs("osm_extract")) {
+          for (const t of classifyRecord("osm_extract", r.codes, r.name, maps))
+            rows.push({ recordId: r.id, orgTypeId: t });
+        }
+        tx.records.replaceClassification("osm_extract", rows);
+        // stale marking only after success, in the same transaction (spec-R223, R239)
+        res.rowsStale = tx.records.markStaleNotInRun("osm_extract", scope, runId, clock.nowIso());
+        return {
+          status: "succeeded",
+          rowsIn: res.rowsIn,
+          rowsUpserted: res.rowsUpserted,
+          rowsRejected: 0,
+          rowsStale: res.rowsStale,
+          vintage,
+          dataTimestamp: out.header.replicationTimestamp ?? null,
+          bytes: file.bytes,
+          sha256: file.sha256,
+        };
+      });
+      return res;
+    } catch (e) {
+      const f = signal.aborted
+        ? { status: "cancelled" as const, errorKind: "cancelled", message: "Cancelled" }
+        : this.#failure(e);
+      res.rowsStale = 0;
+      finish(f.status === "cancelled" ? "cancelled" : "failed", f.errorKind, f.message);
+      res.status = f.status;
+      res.errorKind = f.errorKind;
+      res.message = f.message;
+      return res;
+    } finally {
+      signal.removeEventListener("abort", onAbort);
+    }
   }
 
   /** Import history, newest first (runs are kept; only CSV undo deletes a run, spec-R239). */
@@ -242,8 +538,12 @@ export class DatasetsService {
         if (r.status !== "succeeded") break;
       }
     } finally {
-      if (!this.deps.config().keepDownloads) {
-        for (const f of files.values()) await this.deps.downloader.discard?.(f.path).catch(() => undefined);
+      // a cancelled body may finish after a new import started on the same cache path: it never deletes files
+      if (!this.deps.config().keepDownloads && !ctx.signal.aborted) {
+        for (const f of files.values())
+          await this.#downloader(adapter)
+            .discard?.(f.path)
+            .catch(() => undefined);
       }
     }
     const last = runs.at(-1);
@@ -578,6 +878,8 @@ export class DatasetsService {
         case "schema_drift":
         case "unsupported":
           return { status: "failed", errorKind: "schema_drift", message: clean(c.message) };
+        case "unsupported_pbf":
+          return { status: "failed", errorKind: "unsupported_pbf", message: clean(c.message) };
         case "checksum_mismatch":
           return { status: "failed", errorKind: "checksum_mismatch", message: clean(c.message) };
         default:
