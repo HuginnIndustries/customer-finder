@@ -40,8 +40,12 @@ export function raw(port: number, r: RawRequest): Promise<RawResponse> {
       },
     );
     req.on("error", (e: NodeJS.ErrnoException) => {
-      // the server may answer (413) and close before a chunked upload is fully written
-      if (r.chunked && (e.code === "EPIPE" || e.code === "ECONNRESET")) return;
+      // the server may answer (413) and close before a chunked upload is fully written: give the answer 2 s to
+      // arrive, then fail instead of hanging until the test timeout
+      if (r.chunked && (e.code === "EPIPE" || e.code === "ECONNRESET")) {
+        setTimeout(() => reject(e), 2_000).unref();
+        return;
+      }
       reject(e);
     });
     if (r.body !== undefined && r.chunked) {

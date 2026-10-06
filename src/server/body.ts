@@ -23,9 +23,49 @@ export class HttpError extends Error {
 
 const tooLarge = (limit: number) => new HttpError(413, "payload_too_large", `Body larger than ${limit} bytes`);
 
+/**
+ * Bounded "lingering" read of an over-limit body before the 413 is sent (MS16, full OS matrix): closing a socket with
+ * unread request data makes macOS / Windows send a TCP reset that can destroy the 413 before the client reads it
+ * ("write ECONNRESET" instead of the answer). The rest of the body is read and discarded — nothing beyond the cap is
+ * kept — until it ends, DRAIN_LIMIT bytes in total, DRAIN_IDLE_MS without data, or DRAIN_TOTAL_MS; then the stream is
+ * released and the 413 goes out.
+ */
+export const DRAIN_LIMIT = 64 * 1024 * 1024;
+export const DRAIN_IDLE_MS = 250;
+export const DRAIN_TOTAL_MS = 5_000;
+
+async function discardRest(reader: ReadableStreamDefaultReader<Uint8Array>, already: number): Promise<void> {
+  let total = already;
+  const deadline = Date.now() + DRAIN_TOTAL_MS;
+  const IDLE = Symbol("idle");
+  try {
+    while (total <= DRAIN_LIMIT && Date.now() < deadline) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const idle = new Promise<typeof IDLE>((resolve) => {
+        timer = setTimeout(() => resolve(IDLE), Math.min(DRAIN_IDLE_MS, Math.max(1, deadline - Date.now())));
+      });
+      const r = await Promise.race([reader.read(), idle]);
+      clearTimeout(timer);
+      if (r === IDLE) break;
+      if (r.done) return;
+      total += r.value.byteLength;
+    }
+  } catch {
+    return;
+  }
+  await reader.cancel().catch(() => undefined);
+}
+
+/** A declared Content-Length above `limit`: refused without keeping anything (bounded drain first, see above). */
+async function refuseDeclared(c: Context, limit: number): Promise<never> {
+  const body = c.req.raw.body;
+  if (body) await discardRest(body.getReader(), 0);
+  throw tooLarge(limit);
+}
+
 async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
   const len = c.req.header("content-length");
-  if (len !== undefined && Number(len) > limit) throw tooLarge(limit);
+  if (len !== undefined && Number(len) > limit) await refuseDeclared(c, limit);
   const body = c.req.raw.body;
   if (!body) return new Uint8Array();
   const chunks: Uint8Array[] = [];
@@ -36,7 +76,8 @@ async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
     if (done) break;
     total += value.byteLength;
     if (total > limit) {
-      await reader.cancel().catch(() => undefined);
+      chunks.length = 0; // nothing beyond the cap is kept
+      await discardRest(reader, total);
       throw tooLarge(limit);
     }
     chunks.push(value);
@@ -76,7 +117,7 @@ export async function readJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> 
 /** Streams an upload into `dir` (mode 0600) with the 50 MiB cap; returns the file path and size. */
 export async function streamUpload(c: Context, dir: string): Promise<{ path: string; bytes: number }> {
   const len = c.req.header("content-length");
-  if (len !== undefined && Number(len) > CSV_LIMIT) throw tooLarge(CSV_LIMIT);
+  if (len !== undefined && Number(len) > CSV_LIMIT) await refuseDeclared(c, CSV_LIMIT);
   const file = path.join(dir, `${randomUUID()}.csv`);
   const out = createWriteStream(file, { mode: 0o600, flags: "wx" });
   let writeError: Error | null = null;
@@ -93,7 +134,7 @@ export async function streamUpload(c: Context, dir: string): Promise<{ path: str
         if (done) break;
         total += value.byteLength;
         if (total > CSV_LIMIT) {
-          await reader.cancel().catch(() => undefined);
+          await discardRest(reader, total);
           throw tooLarge(CSV_LIMIT);
         }
         if (!out.write(value)) await new Promise<void>((r) => out.once("drain", () => r()));

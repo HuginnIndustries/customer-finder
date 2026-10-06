@@ -32,7 +32,7 @@ jobs:
       - name: Enable corepack (pnpm from packageManager)
         shell: bash
         run: |
-          npm install --global corepack@0.34.6
+          npm install --global --force corepack@0.34.6   # --force: Windows runners ship a yarn shim corepack replaces
           corepack enable
           pnpm --version
         env:
@@ -67,7 +67,7 @@ jobs:
       - name: Enable corepack (pnpm from packageManager)
         shell: bash
         run: |
-          npm install --global corepack@0.34.6
+          npm install --global --force corepack@0.34.6   # --force: Windows runners ship a yarn shim corepack replaces
           corepack enable
           pnpm --version
         env:
