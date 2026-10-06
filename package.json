@@ -1,13 +1,35 @@
 {
   "name": "customer-finder",
-  "version": "0.0.0",
+  "version": "1.0.0-rc.1",
   "private": true,
   "description": "Local-first prospecting for small businesses: key-free sources, contact finding and outreach drafts with your own AI provider.",
   "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HuginnIndustries/customer-finder.git"
+  },
+  "keywords": [
+    "prospecting",
+    "local-first",
+    "openstreetmap",
+    "sqlite",
+    "cli",
+    "outreach"
+  ],
   "type": "module",
   "bin": {
     "customer-finder": "dist/cli/main.js"
   },
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "docs/privacy.md"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
@@ -18,7 +40,7 @@
     "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
     "test": "vitest run",
     "check": "biome check . && tsc --noEmit && tsc --noEmit -p web/tsconfig.json && vitest run",
-    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/adapters/sqlite/migrations','dist/adapters/sqlite/migrations',{recursive:true})\" && vite build"
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/adapters/sqlite/migrations','dist/adapters/sqlite/migrations',{recursive:true})\" && vite build"
   },
   "dependencies": {
     "@earendil-works/pi-ai": "1.0.4",

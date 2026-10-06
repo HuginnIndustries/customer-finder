@@ -251,7 +251,7 @@ describe("prompts (MS4)", () => {
     );
   });
 
-  it("T-PRM-11 no embroidery text in src/ (dist/ at MS16)", () => {
+  it("T-PRM-11 no embroidery text in src/ (dist/: test/release.test.ts, MS16)", () => {
     const terms = ["embroidery", "spirit wear", "booster club", "spiritshop.com", "customink.com"];
     // The v1 third-party denylist (spec §Web heuristics, data constant kept verbatim) is the one place where two of
     // the seller host names must exist; it is exempt for those two names only (docs/BUILD-LOG.md MS4).

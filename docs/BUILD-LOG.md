@@ -1493,3 +1493,59 @@ transport-failure names) are adapter work, which the trigger rule excludes.
 7. *Tests never reach a real provider:* every real-adapter test uses the recorder (built-in base URL replaced) or a
    configuration that fails before any request; the production factory is only exercised on such configurations.
 
+## MS16 — Release hardening — gate closed (T-REL-01, T-REL-03, T-PRM-11 on dist/; T-REL-02 scripted + CI job)
+
+**Packaging:** `package.json` — version `1.0.0-rc.1` (release candidate; nothing published, `private: true` kept so
+`npm publish` refuses until the owner decides, D028), `bin` `customer-finder` → `dist/cli/main.js` (node shebang;
+`dist/server/main.js` too), `engines.node >=22.19.0`, `files` = `dist` (minus `*.map`), `LICENSE`, `NOTICE`,
+`README.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/privacy.md`; `repository`, `keywords`. `pnpm build` now removes
+`dist/` first (a stale `dist/adapters/llm-unavailable/` from before MS1 was found in the local build), then `tsc`, the
+SQL migrations and the Vite web build. The packed tarball (1.0.0-rc.1): `dist/` (app + `web/` + both migrations +
+both worker entries) and the six docs; no `src/`, `test/`, fixtures, maps, lockfile or spec.
+
+**Docs:** `docs/privacy.md` (every egress class of spec-R120 with each destination, what is sent and when, the
+User-Agent and `network.contact`, the AI provider hosts and what each AI feature sends, the SDK headers, what is never
+sent, how to switch things off — spec-R257), `docs/architecture.md` (rings, flows, the LLM boundary, security
+boundaries, data directory), `SECURITY.md` (private reporting, threat model, out of scope), `CHANGELOG.md`
+(1.0.0-rc.1), README (status, the one-line install from the repo, quick start incl. AI and local models).
+
+**Tests:** `test/release.test.ts` over a package staged exactly like `pnpm build` + `files` (new
+`test/testkit/build-package.ts`, under `node_modules/.cache`, never the repo's `dist/`): packaging metadata,
+**T-REL-01** (`npm pack --dry-run --json`; required files incl. web assets, workers and every shipped migration;
+nothing from `test/`, `src/`, fixtures, `.codecarto`, maps — the staging plants decoys of each), **T-PRM-11 on dist/**
+(the BUILD-LOG §MS4 denylist exemption applied to `dist/domain/heuristics/denylist.js`), **T-REL-03** (privacy doc vs
+the spec-R120 classes, the search origins, `DATASET_HOSTS`, the default Nominatim / extract endpoints, the public
+Overpass host, every offered AI provider's API host read from pi-ai's catalogue, the refused provider marked "not
+offered", and every networked row of the `sources` seed mapped to documented hosts — a new networked source fails the
+test until it is documented). Suite: **589 passed, 4 skipped**. Mutation check (5/5 killed): maps packed, privacy
+doc not packed (T-REL-01); USGS host and the Groq host removed from the doc (T-REL-03); a `"spirit wear"` string
+planted in `src/domain/text` (T-PRM-11 on dist).
+
+**T-REL-02 (install check):** needs the registry, so it is `scripts/install-check.mjs` + the CI job
+`install-check` (after `check`; Linux on push, Linux / macOS / Windows on PR and manual runs): `pnpm pack`, `npm
+install --global --prefix <tmp> <tarball> --foreground-scripts` (fails if node-gyp / a compiler runs or any lifecycle
+script other than the two known no-op ones of `protobufjs` / `@google/genai`), `customer-finder --version` = the
+package version, `serve --no-open` in a temp data dir → the printed launch link answers 303 + `cf_session`, then
+`GET /api/v1/session` 200, SIGTERM. Local run (Fedora 44, Node 22.22.3, npm 12.0.1): PASS in 10.5 s — npm 12 ran no
+lifecycle scripts at all. The one-line install of the README (clone → frozen pnpm install → build → `npm install -g
+.`) was run in a scratch clone with a temp prefix: the linked `customer-finder --version` printed `1.0.0-rc.1`.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-REL-02 "fresh VM per OS without a C/C++ toolchain"* cannot run in this session. The scripted check proves the
+   same properties on the CI runners (which do have compilers, so "no compiler invoked" is asserted from the install
+   log rather than guaranteed by absence). A run on a clean VM without a toolchain stays a **manual release check**.
+2. *Version* `1.0.0-rc.1`: the spec calls MS16 "v1 release (local; publish only after user approval)"; a release
+   candidate marks the build without implying a release. Changing it is one line.
+3. *One-line install* links the global command to the clone (`npm install -g .`), so the runtime dependency tree is
+   pnpm's frozen lockfile tree (no registry re-resolution, no install scripts). Installing the packed tarball with npm
+   (T-REL-02) resolves the runtime dependencies from the registry without our lockfile (exact top-level pins,
+   transitive ranges float); an `npm-shrinkwrap.json` would pin those too — left for the owner (publishing decision).
+4. *Manual checks before a release (spec MS16 row):* **T-DS-15** (live layouts, one real download per v1 dataset,
+   KS scope) was done in the 2026-10-06 live smoke (§Live smoke: every dataset, USGS paging, NPI fields, 990-N order;
+   captures committed as fixtures) — considered done. **T-OSM-09**: the Kansas run is recorded there (38.5 s wall
+   incl. download, peak RSS 345 MB vs the research's 19.3 s / 355 MB); the **Texas run is still open** (≈ 0.8–1.5 GB
+   RSS estimate, large download) — left for the owner's reference machine.
+5. *Full OS matrix:* pushes run Linux only (D043); the full Linux / macOS / Windows matrix of `check` and
+   `install-check` runs on `workflow_dispatch` / pull requests.
+

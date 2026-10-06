@@ -7,56 +7,100 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: under construction** on branch `build/v0`: **v0 (CLI) and the browser UI are usable** — milestones MS0,
-> MS2–MS15 and MS17–MS20 are complete (see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)): the domain kernel, SQLite
-> store, key-free sources (OpenStreetMap extract, NCES/IPEDS/IRS/USGS datasets, opt-in Overpass and NPI, CSV lists),
-> the SSRF-safe fetch gate, search and Nominatim adapters, OS-keychain secrets, the `customer-finder` CLI over the
-> real app container (MS13), the hardened local server with its JSON API (MS14) and the web UI on top of it (MS15:
-> Preact + Vite, served from `dist/web`). **AI features are not available yet:** the LLM library milestone (MS1)
-> waits for its pinned dependency to clear pnpm's release-age window; until then every AI call (contact extraction,
-> drafts, type suggestions, web and AI-knowledge discovery) fails visibly with "AI provider support is not installed
-> in this build yet". Next: MS1 (AI provider), MS16 (release). The build follows
-> [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md).
+> **Status: v1 feature-complete on `build/v0`, awaiting owner review** (version `1.0.0-rc.1`, not published).
+> Every spec milestone is done (MS0–MS20 and review amendments A02–A04; see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)).
+> That covers the key-free sources, contacts, outreach drafts, the CLI, the hardened local web UI and your own AI
+> provider through `@earendil-works/pi-ai` 1.0.4 (MS1 gate passed). Before a release, two manual checks remain:
+> the Texas extract benchmark (T-OSM-09) and a fresh-VM install without a compiler (T-REL-02 on a clean machine).
+> The build follows [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md).
 
-## Try it (pre-release)
+## Install (one line, from the repository)
 
-From a clone of the repository (Node ≥ 22.19, pnpm via corepack):
+You need Node.js ≥ 22.19 (corepack ships with Node), git, and access to the private repository:
 
 ```bash
-corepack pnpm@12.9.1 install --frozen-lockfile
-corepack pnpm@12.9.1 build
-export CUSTOMER_FINDER_HOME="$HOME/customer-finder-data"   # optional; default: the platform data directory
-node dist/cli/main.js --help
-node dist/cli/main.js secret backend file --yes              # only if your system has no OS keychain (plaintext 0600 file)
-node dist/cli/main.js config set network.contact '"you@example.com"'   # sent in the User-Agent to OSM / Overpass / NPI
-node dist/cli/main.js datasets import nces_ccd --state KS --yes   # US public schools for Kansas (downloads from nces.ed.gov)
-# the other datasets work the same way; every one needs --state (national files are filtered to it):
-#   nces_pss (private schools), ipeds_hd (colleges), irs_bmf (nonprofits + Form 990-N websites, ≈ 96 MB),
-#   usgs_structures (fire / police / town halls / hospitals / post offices, ArcGIS pages)
-node dist/cli/main.js osm import KS --yes                    # the Geofabrik Kansas extract (≈ 116 MB), searched offline
-node dist/cli/main.js locate "Emporia, KS"                   # explicit OpenStreetMap Nominatim lookup
-node dist/cli/main.js discover --location "Emporia, KS" --resolve --type school --type church --yes
-node dist/cli/main.js list
-node dist/cli/main.js sources overpass public --acknowledge-policy   # optional online sources (small areas only) …
-node dist/cli/main.js sources npi on --acknowledge                  # … switch off with `overpass off` / `npi off`
-node dist/cli/main.js records search --q valley
-node dist/cli/main.js export prospects --csv prospects.csv
-node dist/cli/main.js backup
-node dist/cli/main.js serve                                  # web UI: local server on 127.0.0.1, opens the launch link
-node dist/cli/main.js open --no-open                         # prints the launch link of the running server
+git clone -b build/v0 https://github.com/HuginnIndustries/customer-finder.git && cd customer-finder && corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build && npm install -g .
 ```
 
-**Web UI.** `node dist/cli/main.js serve` starts the local server on `127.0.0.1` (random port), prints a one-time
-launch link and opens it in your browser (`--no-open`: print only; `customer-finder open` prints the link of a running
-server again). The link sets a session cookie for that server start; the UI then offers Prospects (pipeline list and
-detail: contacts, outreach drafts with copy / email / mark sent, notes), Discover (plan and call estimate first, live
-progress), Records, Sources & data (dataset and OpenStreetMap imports, Overpass / NPI opt-ins, CSV import wizard,
-coverage, attribution), Types (templates, source mappings, AI suggestions), Trash and Settings (AI provider, search,
-business profile, location, privacy, secret storage, export / backup, usage, provider health). The UI loads nothing
-from other sites (no fonts, CDNs or analytics) and runs under a strict Content-Security-Policy.
+The command installs the exact locked dependency tree with no install scripts and no compiler, builds `dist/`, and
+links the `customer-finder` command to the clone, so keep the folder. If `npm install -g` needs root on your
+system, run `npm install -g --prefix ~/.local .` instead and make sure `~/.local/bin` is on your `PATH`.
+`npm uninstall -g customer-finder` removes the command. To update, run `git pull` and repeat the install and build
+steps.
 
-`--json` gives machine output on every command; exit codes: 0 ok, 1 failed, 2 usage, 3 configuration, 4 busy, 130
-cancelled. Contact finding, drafts and type suggestions need an AI provider and arrive with MS1.
+## Quick start
+
+```bash
+customer-finder --help
+customer-finder serve                       # web UI on 127.0.0.1: prints a one-time launch link and opens it
+```
+
+In the browser, configure **Settings → Business profile** (what you sell), and optionally **AI provider** and **Web
+search**. Then use **Sources & data** to import a state's datasets or OpenStreetMap extract, and **Discover**.
+The same flow on the command line:
+
+```bash
+customer-finder config set network.contact '"you@example.com"'  # sent in the User-Agent to OSM / dataset hosts / NPI
+customer-finder profile set --kind "a sign and banner shop" --offering "custom signs and banners"
+customer-finder datasets import nces_ccd --state KS --yes      # US public schools for Kansas (nces.ed.gov)
+customer-finder osm import KS --yes                            # the Geofabrik Kansas extract (≈ 116 MB), searched offline
+customer-finder discover --location "Emporia, KS" --resolve --type school --type church --yes
+customer-finder list
+# AI features (contacts, drafts, type suggestions, web / AI-knowledge discovery) — your own provider and key:
+customer-finder config set llm.provider '"anthropic"'          # or openai, openrouter, groq, xai, mistral, deepseek, openai_compatible
+customer-finder config set llm.model '"claude-sonnet-4-5"'     # a model id from pi-ai 1.0.4's catalogue (any id for openai_compatible)
+customer-finder secret set llm:anthropic                       # reads the key from stdin (never from argv)
+customer-finder test llm
+customer-finder contacts find <id>
+customer-finder draft <id> --save
+customer-finder export prospects --csv prospects.csv
+customer-finder backup
+```
+
+A local model works too: set `llm.provider` to `"openai_compatible"` and `llm.baseUrl` to
+`"http://127.0.0.1:11434/v1"` (Ollama). No key is needed. The other datasets work like CCD, and every one needs
+`--state`:
+
+- `nces_pss`: private schools.
+- `ipeds_hd`: colleges.
+- `irs_bmf`: nonprofits, plus Form 990-N websites (≈ 96 MB).
+- `usgs_structures`: fire, police, town halls, hospitals, post offices.
+
+Two online sources are optional, opt-in and for small areas only: `sources overpass public --acknowledge-policy`
+and `sources npi on --acknowledge`. If your system has no OS keychain, `secret backend file --yes` stores keys in
+a plaintext `0600` file.
+
+**Web UI.** `customer-finder serve` starts the local server on `127.0.0.1` (random port), prints a one-time launch
+link and opens it in your browser. `--no-open` only prints the link, and `customer-finder open` prints the link of a
+running server again. The UI has these views:
+
+- **Prospects**: pipeline list and detail, with contacts, outreach drafts (copy / email / mark sent) and notes.
+- **Discover**: the plan and call estimate first, then live progress.
+- **Records**.
+- **Sources & data**: dataset and OpenStreetMap imports, the Overpass / NPI opt-ins, the CSV import wizard,
+  coverage and attribution.
+- **Types**: templates, source mappings and AI suggestions.
+- **Trash**.
+- **Settings**: AI provider, search, business profile, location, privacy, secret storage, export / backup, usage
+  and provider health.
+
+The UI loads nothing from other sites (no fonts, CDNs or analytics) and runs under a strict
+Content-Security-Policy.
+
+`--json` gives machine output on every command. Exit codes: 0 ok, 1 failed, 2 usage, 3 configuration, 4 busy, 130
+cancelled.
+
+**What leaves your machine, and when:** [`docs/privacy.md`](docs/privacy.md). **How it is built:**
+[`docs/architecture.md`](docs/architecture.md). **Reporting a vulnerability:** [`SECURITY.md`](SECURITY.md).
+**Changes:** [`CHANGELOG.md`](CHANGELOG.md).
+
+### From a clone without installing
+
+```bash
+corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build
+node dist/cli/main.js --help           # same commands as `customer-finder …`
+corepack pnpm@12.9.1 check             # lint + typecheck + the offline test suite (no test touches the internet)
+```
 
 ## Origin
 
@@ -70,7 +114,7 @@ No Aimbroidery code is copied. The four v1 prompt texts appear only as test fixt
 (`test/fixtures/prompts/v1/`, extracted byte-for-byte by the analysis probe) that prove the new template engine
 reproduces them; they never ship (D025).
 
-## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D029, D038–D040)
+## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D029, D038–D048)
 
 | | |
 |---|---|
@@ -83,13 +127,18 @@ reproduces them; they never ship (D025).
 | Paid search | Optional, bring your own key (Serper, SerpAPI or Google Custom Search): fills missing websites and powers a separate web mode; AI-knowledge mode is the clearly labelled last resort |
 | Licensing | "© OpenStreetMap contributors" (ODbL) credit and export notices; dataset publisher and vintage shown per record |
 | Scope v1 | Sources → prospects → contacts → outreach drafts (copy / `mailto:` / mark sent), pipeline, trash, CSV/JSON export. No email sending, no chat assistant, single user. Roadmap: state business registries, self-hosted SearXNG, more datasets |
-| AI | Bring your own provider via `@earendil-works/pi-ai@1.0.4` (exact pin) behind an internal `LlmClient` |
+| AI | Bring your own provider via `@earendil-works/pi-ai@1.0.4` (exact pin) behind an internal `LlmClient`: Anthropic, OpenAI, OpenRouter, Groq, xAI, Mistral, DeepSeek or any OpenAI-compatible endpoint (local models included); Gemini via OpenRouter |
 | Repository | `HuginnIndustries/customer-finder` (private) |
 
-## Repository contents today
+## Repository contents
 
 | Path | What |
 |---|---|
+| `src/`, `web/` | The application (domain, ports, adapters, services, app container, CLI, server) and the browser UI |
+| `test/` | The offline acceptance suite (Vitest): unit, contract, integration, CLI, server, web, e2e, release |
+| `docs/privacy.md`, `docs/architecture.md`, `SECURITY.md`, `CHANGELOG.md` | User and maintainer docs |
+| `docs/BUILD-LOG.md`, `docs/spikes/` | Milestone-by-milestone build record and spike reports (spec-SP1: the pi-ai gate) |
+| `scripts/install-check.mjs` | T-REL-02: pack, clean `npm` install, `--version`, `serve` + session (needs the registry) |
 | `docs/spec/reimplementation-spec.md` | Opinionated build spec (amendment A01 applied): 50 modules, 201 rules, 21 milestones, 339 named acceptance tests, roadmap; A01 independent-review fixes applied |
 | `docs/spec/delta-A01-data-sources-and-catalogue.md` | Amendment A01: what changed and why (key-free sources, type catalogue), old → new id mapping, decisions; §13 maps each review finding (F01–F29) to its fix |
 | `docs/research/` | The A01 research notes cited by the spec as `[osm §n]` and `[datasets §n]` |
