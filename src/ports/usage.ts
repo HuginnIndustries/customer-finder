@@ -19,6 +19,7 @@ export interface UsageEntry {
 export interface UsageLedger {
   /** Written per call, outside batch transactions. */
   record(entry: UsageEntry): void;
-  /** Requests and bytes for `service`/`provider` since `sinceIso` (rolling caps, spec-R231). */
+  /** Requests and bytes for `service`/`provider` after `sinceIso` (rolling caps, spec-R231); `skipped_budget` rows are
+   * not requests and never count (MS20). */
   meter(service: UsageService, provider: string, sinceIso: string): { requests: number; bytes: number };
 }

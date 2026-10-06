@@ -9,11 +9,24 @@ export interface SourceSelector {
   selector: Record<string, unknown>;
 }
 
+/** Who an online query is metered for (`api_usage`; MS20 addition). */
+export interface SourceQueryContext {
+  operationId: string;
+  operationKind: "discover" | "source_query";
+  /** Online calls left in this run (`budgets.onlineSourceQueries`, spec-R146 / R246); each request page takes one. */
+  budget?: { remaining: number };
+}
+
 /** Structured key-free sources (local records, Overpass, NPI). Contract suite: T-KIT-04. */
 export interface ProspectSource {
   readonly id: SourceId;
   /** Never rejects; an error is never an empty `ok` (C02); an aborted signal yields `error` with "Cancelled". */
-  query(area: SearchArea, selectors: readonly SourceSelector[], signal: AbortSignal): Promise<SourceOutcome>;
+  query(
+    area: SearchArea,
+    selectors: readonly SourceSelector[],
+    signal: AbortSignal,
+    ctx?: SourceQueryContext,
+  ): Promise<SourceOutcome>;
 }
 
 export interface Artifact {

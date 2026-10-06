@@ -6,6 +6,7 @@ import { createDatasetAdapters } from "../../src/adapters/datasets/index.js";
 import { FileTabularReader } from "../../src/adapters/tabular/index.js";
 import type { PageFetcher } from "../../src/ports/fetch.js";
 import type { HtmlExtractor } from "../../src/ports/html.js";
+import type { ProspectSource } from "../../src/ports/sources.js";
 import type { Store } from "../../src/ports/store.js";
 import { BackupService } from "../../src/services/backup/index.js";
 import { CatalogueService } from "../../src/services/catalogue/index.js";
@@ -83,6 +84,12 @@ export async function createTestServices(
     /** Real adapters from MS11 on: the FetchGate and the worker extractor. */
     fetcher?: PageFetcher;
     extractor?: HtmlExtractor;
+    /** MS20: real online adapters (Overpass, NPI) built from the test's store, usage ledger and settings. */
+    online?: (deps: {
+      store: Store;
+      usage: StoreUsageLedger;
+      settings: SettingsService;
+    }) => Partial<Record<"osm_overpass" | "npi_registry", ProspectSource>>;
   } = {},
 ): Promise<TestServices> {
   const c = opts.container ?? createTestContainer();
@@ -120,7 +127,7 @@ export async function createTestServices(
     clock: c.clock,
     settings,
     catalogue,
-    online: { osm_overpass: overpass, npi_registry: npi },
+    online: { osm_overpass: overpass, npi_registry: npi, ...(opts.online?.({ store, usage, settings }) ?? {}) },
     logger: c.logger,
   });
   Object.assign(s, {

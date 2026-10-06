@@ -1186,7 +1186,7 @@ function usageRepo(db: Db): UsageRepo {
     meter: (service, provider, sinceIso) => {
       const r = db
         .prepare(
-          "SELECT count(*) AS n, coalesce(sum(bytes), 0) AS bytes FROM api_usage WHERE service = ? AND provider = ? AND at > ?",
+          "SELECT count(*) AS n, coalesce(sum(bytes), 0) AS bytes FROM api_usage WHERE service = ? AND provider = ? AND at > ? AND outcome <> 'skipped_budget'",
         )
         .get(service, provider, sinceIso) as { n: number; bytes: number };
       return { requests: r.n, bytes: r.bytes };

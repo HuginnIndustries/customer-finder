@@ -952,3 +952,45 @@ T-OSM-08 (+ "Up to date" with no GET and no run), T-SRC-06 and T-CONT-19 re-run 
    `unsupported_pbf`); the import run keeps the SM7 kind `unsupported_pbf` and the exact message.
 6. *Ways whose nodes are missing from the extract* are stored without coordinates (matched by city / ZIP like other
    uncoded records).
+
+### MS20b — Overpass (opt-in online)
+
+**Modules:** spec-M44 `src/adapters/overpass` (`OverpassSource`: endpoint only after the opt-in — `public` needs the
+policy acknowledgement, `custom` its URL; `needs_area` without a relation id / bbox; areas above
+`osm.overpass.maxAreaKm2` → `area_too_large` "Use the offline extract for large areas"; one canonical union query
+(`buildOverpassQuery`); the `online_query` cache of spec-R232 checked first (hit = the run's `import_run_records`
+link set, served with no request; a run whose link count differs from `rows_upserted` is a miss and logs
+`overpass.cache_damaged`); a process-wide single flight; the rolling 24 h caps per endpoint host over `api_usage`
+(the public host clamped to 100 requests / 10 MB) → `skipped_budget` row + `budget` skip; the `/api/status` preflight
+(free slot → go; wait ≤ 60 s → cancellable sleep on the clock; longer → `busy` skip; a custom endpoint without a
+status page is tolerated); `POST data=<query>` (form-encoded) with the identifying User-Agent; backoff 30 s / 60 s
+on 429 / 406 / 504 / timeout, 3 attempts, then "Overpass is busy — try later or use the offline extract"; no
+redirects, 16 MiB cap, connect 5 s / total 45 s; invalid JSON, a `remark` or a missing `elements` array is an error
+(never an empty ok, C02); elements → `osm_overpass` records via `osmElementToRecord` (nodes `lat/lon`, ways /
+relations `center`), `data_timestamp` = `osm3s.timestamp_osm_base`, `osm3s.copyright` kept in the run scope).
+spec-M47: `SourcesService` passes a `SourceQueryContext` (operation id + a per-run `budgets.onlineSourceQueries`
+counter shared by Overpass and NPI), turns actionable skips into warnings with texts (`SKIP_MESSAGES`), classifies an
+online record that no mapping classified yet by the query's own selectors, and returns `OVERPASS_DISCLOSURE` from
+`configureOverpass` (the operators' rules, "about 50 requests per day", self-hosted / paid note). Ports:
+`SourceQueryContext` (optional 4th `query` argument). Usage: `meter` ignores `skipped_budget` rows (they are not
+requests; counting them would extend a cap window forever). Testkit: `MockApi` / `startStubApi` (MockAgent on the real
+hostname, or a 127.0.0.1 stub with an in-flight probe), `FakeClock.autoAdvance` (sleeps up to a bound advance the
+clock at once), `createTestServices({online})` (real online adapters), and the T-KIT-04 contract's `unsupported`
+option.
+
+**Tests:** T-OVP-01..12, T-KIT-04 for `OverpassSource` (the `truncated` case is reported n/a: Overpass answers have
+no record cap — `out center tags;` is unlimited and the 16 MiB cap is an error).
+
+**Deviations / ambiguities and resolutions**
+
+1. *Status preflight for custom endpoints.* spec-R229 requires it for `overpass-api.de` and tolerates a custom
+   endpoint without a status page; the adapter asks every endpoint's `/api/status` and proceeds on anything but a
+   parsable "no slot" answer (self-hosted servers usually expose the same page).
+2. *Bbox area rule* uses the resolved bbox even when a relation id is present (the relation is the place's own
+   boundary; its bbox is the best size estimate available without geometry).
+3. *Cache-key text* is `sha256(endpoint + "\n" + query)`; the query text is canonical (sorted, de-duplicated
+   selector lines), so equal selector sets in any order share an entry.
+4. *Overlapping queries* (T-OVP-11) need no special code: each run's link set is its own, so re-upserting a record
+   under a newer run never shrinks an older hit.
+5. *T-KIT-04 needs_area for real adapters* is exercised by stripping the contract's area to its label (the contract's
+   area always carries a relation id and a city).

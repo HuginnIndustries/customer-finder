@@ -58,7 +58,7 @@ export class MemoryUsageLedger implements UsageLedger {
     let requests = 0;
     let bytes = 0;
     for (const e of this.entries) {
-      if (e.service === service && e.provider === provider && e.at >= sinceIso) {
+      if (e.service === service && e.provider === provider && e.at > sinceIso && e.outcome !== "skipped_budget") {
         requests++;
         bytes += e.bytes ?? 0;
       }

@@ -19,7 +19,10 @@ export function prospectSourceContract(
   name: string,
   make: (s: SourceScenario) => ProspectSource | Promise<ProspectSource>,
   selectors: readonly SourceSelector[],
+  /** Scenarios a real adapter cannot produce, each with the reason (shown as a skipped test; MS20). */
+  opts: { unsupported?: Partial<Record<SourceScenario, string>> } = {},
 ): void {
+  const unsupported = opts.unsupported ?? {};
   const sig = () => new AbortController().signal;
   describe(`T-KIT-04 ProspectSource contract: ${name}`, () => {
     it("ok: records of this source with a key, a name and a status", async () => {
@@ -40,11 +43,14 @@ export function prospectSourceContract(
       const out = await (await make("empty")).query(EMPORIA_AREA, selectors, sig());
       expect(out).toMatchObject({ kind: "ok", records: [], truncated: false });
     });
-    it("truncated is flagged with a warning", async () => {
-      const out = await (await make("truncated")).query(EMPORIA_AREA, selectors, sig());
-      expect(out.kind === "ok" && out.truncated).toBe(true);
-      expect(out.kind === "ok" && out.warnings.length).toBeGreaterThan(0);
-    });
+    it.skipIf(unsupported.truncated !== undefined)(
+      `truncated is flagged with a warning${unsupported.truncated ? ` — n/a: ${unsupported.truncated}` : ""}`,
+      async () => {
+        const out = await (await make("truncated")).query(EMPORIA_AREA, selectors, sig());
+        expect(out.kind === "ok" && out.truncated).toBe(true);
+        expect(out.kind === "ok" && out.warnings.length).toBeGreaterThan(0);
+      },
+    );
     it.each(["needs_area", "needs_opt_in", "budget"] as const)("skipped: %s", async (reason) => {
       expect(await (await make(reason)).query(EMPORIA_AREA, selectors, sig())).toEqual({ kind: "skipped", reason });
     });

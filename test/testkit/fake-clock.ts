@@ -11,6 +11,13 @@ export class FakeClock implements Clock {
   #sleepers: Sleeper[] = [];
   readonly sleeps: number[] = [];
 
+  /**
+   * `autoAdvance`: a sleep moves time forward by its duration and resolves at once (MS20 adapter pacing tests);
+   * a number limits it to sleeps of at most that many ms, so operation deadlines (which sleep on the clock too)
+   * keep waiting.
+   */
+  autoAdvance: boolean | number = false;
+
   constructor(start = "2026-10-06T08:00:00.000Z") {
     this.#now = Date.parse(start);
   }
@@ -23,6 +30,10 @@ export class FakeClock implements Clock {
   sleep(ms: number, signal?: AbortSignal): Promise<void> {
     this.sleeps.push(ms);
     if (signal?.aborted) return Promise.reject(abortError());
+    if (this.autoAdvance === true || (typeof this.autoAdvance === "number" && ms <= this.autoAdvance)) {
+      this.advance(Math.max(0, ms));
+      return Promise.resolve();
+    }
     return new Promise((resolve, reject) => {
       const s: Sleeper = { at: this.#now + ms, resolve };
       this.#sleepers.push(s);

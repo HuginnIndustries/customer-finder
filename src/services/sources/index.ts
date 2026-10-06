@@ -4,7 +4,12 @@
 // browser and promotion (spec-R208), and the licence / attribution statements shown with records and prospects
 // (spec-R241, R242, R252, R255, R256). The discovery service (spec-M23) owns the run row, the operation and the
 // enrichment; this module owns everything source-specific. Layer S2.
-import { deriveSearchArea, NO_STRUCTURED_SOURCE, type SourceState } from "../../domain/catalogue/index.js";
+import {
+  deriveSearchArea,
+  matchSelector,
+  NO_STRUCTURED_SOURCE,
+  type SourceState,
+} from "../../domain/catalogue/index.js";
 import type {
   NormalisedRecord,
   OperationStep,
@@ -13,6 +18,7 @@ import type {
   SearchArea,
   SourceId,
   SourceOutcome,
+  SourceSkipReason,
 } from "../../domain/model/index.js";
 import { ServiceError, SOURCE_IDS } from "../../domain/model/index.js";
 import { type Budgets, planSources, type SourcePlan, type TypeCoverage } from "../../domain/planner/index.js";
@@ -62,6 +68,25 @@ export const BUSINESS_CATEGORY_TYPES: ReadonlySet<string> = new Set([
 ]);
 
 const OSM_SOURCES: ReadonlySet<string> = new Set(["osm_extract", "osm_overpass"]);
+
+/** Texts of online-source skips (spec-R228, R229, R231; MS20). */
+export const SKIP_MESSAGES: Partial<Record<SourceSkipReason, string>> = {
+  needs_opt_in: "needs opt-in",
+  needs_area: "needs a resolved location",
+  busy: "Overpass has no free slot within 60 s — skipped; try later or use the offline extract",
+  area_too_large: "Use the offline extract for large areas",
+  budget: "daily request cap reached (skipped_budget)",
+};
+
+/**
+ * The public-Overpass disclosure shown before the opt-in (spec-R226): the operators' rules, the shared per-application
+ * fair share and the self-host / paid note.
+ */
+export const OVERPASS_DISCLOSURE =
+  "The public Overpass server (overpass-api.de) is run by volunteers. Its rules: usage is counted per application, " +
+  "about 50 requests per day is a fair share, commercial use belongs on a self-hosted or paid Overpass server, and no " +
+  "reliability is promised. This app's cap is per install, but the fair share is shared by every install of " +
+  "customer-finder. Setting a contact (network.contact) lets the operators reach you.";
 export const isOsmSource = (id: string): boolean => OSM_SOURCES.has(id);
 
 export interface SourceStatement {
@@ -95,6 +120,8 @@ export function recordBadges(r: Pick<NormalisedRecord, "verifyFlag" | "lat" | "l
 export interface SourceView extends SourceRow {
   /** Effective state: opt-in sources follow their settings opt-in (spec-R226, R246). */
   optedIn: boolean;
+  /** The disclosure shown with an opt-in (`PUT /sources/overpass`, spec-R226; MS20). */
+  disclosure?: string;
   /** Newest succeeded import per scope (`{"state":"KS"}` → vintage). */
   scopes: { scope: Record<string, unknown>; vintage: string | null; importRunId: number; finishedAt: string | null }[];
   attribution: { text: string; url: string | null } | null;
@@ -252,7 +279,7 @@ export class SourcesService {
       } else if (input.mode === "custom") c.osm.overpass.endpoint = input.endpoint ?? null;
     });
     this.deps.store.repos.sources.setEnabled("osm_overpass", input.mode !== "off");
-    return this.get("osm_overpass");
+    return { ...this.get("osm_overpass"), disclosure: OVERPASS_DISCLOSURE };
   }
 
   /** `PUT /sources/npi` (spec-R246): enabling needs `acknowledge: true` (what is sent to CMS). */
@@ -403,7 +430,10 @@ export class SourcesService {
           steps.push({ step: `source ${sourceId}`, outcome: "warning", message: w });
         }
       } else if (o.kind === "skipped") {
-        steps.push({ step: `source ${sourceId}`, outcome: "skipped", message: o.reason });
+        const why = SKIP_MESSAGES[o.reason];
+        steps.push({ step: `source ${sourceId}`, outcome: "skipped", message: why ?? o.reason });
+        // a skip the user can act on is also a warning (MS20: busy, large area, daily cap)
+        if (why && o.reason !== "needs_opt_in" && o.reason !== "needs_area") warnings.push(`${sourceId}: ${why}`);
       } else {
         failed++;
         const msg = `${SOURCE_SHORT_TITLES[sourceId as SourceId] ?? sourceId}: ${o.message}`;
@@ -439,6 +469,8 @@ export class SourcesService {
         ),
       });
     }
+    // one shared per-run budget of online calls (spec-R146; every Overpass query / NPI page takes one, review F16)
+    const budget = { remaining: this.deps.settings.current().budgets.onlineSourceQueries };
     for (const o of online) {
       if (signal.aborted) return cancelled();
       const src = this.deps.online?.[o.id];
@@ -448,7 +480,11 @@ export class SourcesService {
       }
       let res: SourceOutcome;
       try {
-        res = await src.query(area, o.selectors, signal);
+        res = await src.query(area, o.selectors, signal, {
+          operationId: input.operationId,
+          operationKind: "discover",
+          budget,
+        });
       } catch (e) {
         res = { kind: "error", message: (e as Error).message, retryable: false };
       }
@@ -465,7 +501,17 @@ export class SourcesService {
             continue;
           }
           const ofTypes = this.deps.store.repos.records.typesOf(stored.id).map((t) => t.orgTypeId);
-          const matched = types.filter((t) => ofTypes.includes(t));
+          let matched = types.filter((t) => ofTypes.includes(t));
+          // an online record classified by nothing yet: the selectors of this query it matches (MS20), else all
+          if (matched.length === 0) {
+            matched = [
+              ...new Set(
+                o.selectors
+                  .filter((s) => matchSelector(o.id, s.selector, stored.codes ?? {}, stored.name))
+                  .map((s) => s.typeId),
+              ),
+            ];
+          }
           add(stored, matched.length > 0 ? matched : types);
           n++;
         }
