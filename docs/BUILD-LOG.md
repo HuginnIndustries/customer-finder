@@ -170,7 +170,13 @@ T-DOM-15, T-SRCH-04, T-SRCH-05, T-SRCH-06, T-SRCH-07 (pure parts). 12 new tests;
    `enrichmentLookups` homepage fetches; `llmCalls` 0. Coverage lists every enabled mapping's source (including
    disabled / opt-in ones, for T-CAT-08) in mapping sort order; types without a mapping get `no_mapping` + "no
    structured source"; types with no ready source get the five spec-R201 actions.
-7. *Recheck N3c* applied in the test harness: the seeded catalogue is loaded by applying `0001_init.sql` directly
+7. *CI follow-up (commit after MS4):* the MS3 push failed CI (run 37432197651) on an extra, non-spec assertion of
+   T-DOM-10 — a 50 000-deep unclosed `<div>` input took 600 ms on the runner. Cause: htmlparser2 12.0.0 keeps its
+   open-element stack with `Array#unshift`, which is superlinear on deep nesting (local: 12 500 → 19 ms, 50 000 →
+   955 ms). The spec's T-DOM-10 input (malformed 100 000 chars, < 200 ms) passes on CI. The extra check now asserts
+   completion on 10 000-deep input only; the worker's 2 000 ms per-page budget (spec-R130, MS11) is the bound for
+   the deep-nesting shape and must be exercised with it there.
+8. *Recheck N3c* applied in the test harness: the seeded catalogue is loaded by applying `0001_init.sql` directly
    (also used at MS4 for T-SUG-01 / T-PRM-13).
 
 **Recheck items:** N3(c) addressed (test helper).
