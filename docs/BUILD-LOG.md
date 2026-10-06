@@ -174,3 +174,53 @@ T-DOM-15, T-SRCH-04, T-SRCH-05, T-SRCH-06, T-SRCH-07 (pure parts). 12 new tests;
    (also used at MS4 for T-SUG-01 / T-PRM-13).
 
 **Recheck items:** N3(c) addressed (test helper).
+
+## MS4 — Prompts + decoder
+
+**Modules:** spec-M10 `src/domain/prompts` (single-pass fail-closed engine, `deriveSlots` from the business profile
+and catalogue, shipped `discovery@2` / `discovery_ai_knowledge@2` / `contact@2` / `outreach@2` / `suggest_types@1`
+templates in `templates.ts`, user-message builders with untrusted-block escaping, prompt registry with delta ids and
+diff-hunk counts), spec-M11 `src/domain/decode` (JSON extraction, generic `decodeWith` classifier per §LLM outcomes,
+discovery / contact / outreach / suggest_types decoders, verbatim-verification of contacts, outcome messages).
+`docs/prompts-changelog.md` added. `.gitattributes` added (LF everywhere; `test/fixtures/**` never converted, so the
+byte-exact oracles survive a Windows checkout). Test helpers: `test/helpers/udiff.ts` (a port of Python
+`difflib.unified_diff(n=0)`, the probe's tool), embroidery slot values moved to
+`test/fixtures/prompts/embroidery-slots.json`.
+
+**Tests:** T-PRM-01..04 (v1 byte-for-byte), T-PRM-05 (shipped text = spec text; golden SHA-256), T-PRM-06 (the
+committed `.v1-to-v2.diff` files recomputed exactly; every hunk mapped to a registry delta), T-PRM-07..10, T-PRM-11
+(on `src/`), T-PRM-12, T-PRM-13, T-DEC-01..09, T-SUG-01 (system + user goldens), T-SUG-03 (decoder part), T-SUG-04.
+25 new tests; suite total 73.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Engine: "value not expanded" and "no `{{` left after render" (T-PRM-07) conflict when a slot value itself
+   contains `{{`.* Resolution: rendering is single-pass and a `{{` inside a slot value is neutralised to `{ {`; a
+   malformed placeholder in the template throws; a missing slot throws; a literal `}}` is kept.
+2. *T-PRM-11 vs the denylist (spec defect).* T-PRM-11 forbids `spiritshop.com` / `customink.com` in shipped code,
+   while §Web heuristics keeps the v1 denylist (which contains both hosts) verbatim as a data constant (T-DOM-05).
+   Resolution: the T-PRM-11 scan exempts exactly `src/domain/heuristics/denylist.ts` for exactly those two host names;
+   every other term and file is scanned. The same exemption must apply when T-PRM-11 runs on `dist/` at MS16.
+3. *spec-R219 vs `suggest_types@1`.* The rule says profile values appear only inside the escaped
+   `<business_profile>` block, but the shipped template (and its golden) puts `{{business.kind_phrase}}` and
+   `{{business.offering_phrase}}` in the system prompt. Resolution: the template is kept verbatim (golden unchanged)
+   and those two slots are block-escaped (`&`, `<`, `>`) for `suggest_types@1`, so injected markup cannot open or
+   close blocks anywhere (T-SUG-04 asserts both the user message and the system prompt).
+4. *spec-R008 placement of fixture values.* The embroidery golden slot values live in
+   `test/fixtures/prompts/embroidery-slots.json` (not inside test code), together with the test-only
+   `signature.v1_lines` value of recheck N4 (`Business: Stitch & Co\nEmail: hello@stitch.example\nPhone: 555-0100`).
+5. *Outcome details not fixed by the spec:* decoder failures while `stopReason = "length"` all report `truncated`;
+   an object root without the expected array (or an outreach object without non-empty `subject` and `body`) is
+   `unparseable{reason:"root"}`; an `all_items_invalid` outcome has the message "The AI response contained no valid
+   items"; config-error cause texts are defined in `CONFIG_CAUSE_TEXT`.
+6. *Contact verification:* email = case-insensitive substring of the supplied content; phone = its digits (≥ 7, a
+   leading NANP `1` ignored) equal the digits of a phone-like token of the content (not a substring of all digits,
+   which would match across unrelated numbers).
+7. *Website provenance:* a decoded website is kept only when its exact host (lower-cased, trailing dot removed)
+   is a host of this run's results; `www.` variants are not unified (conservative).
+8. *suggest_types decoder counts:* invalid items → `rejected`; dropped queries / tags, duplicates and items beyond 8
+   are reported in `stats`; rationale truncated to 300 code points; a missing / invalid `plural_label` defaults to
+   label + "s".
+
+**Recheck items:** N4 addressed (test-only `signature.v1_lines` fixture value); N3(c) addressed (T-SUG-01 / T-PRM-13
+load the seeded catalogue by applying `0001_init.sql` to `:memory:`).
