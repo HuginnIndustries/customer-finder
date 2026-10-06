@@ -1120,3 +1120,67 @@ MockAgent, fetch gate to a 127.0.0.1 stub, worker extractor, SQLite, exports, ba
     `test/testkit/build-dist.ts` compiles the app into `node_modules/.cache/cf-test-dist-*` (≈ 1 s with TypeScript 7)
     and removes it afterwards. The child's data directory selects the file secret backend first, so no test touches
     the developer's keychain.
+
+## MS14 — Local server — gate closed (T-SRV-01..14, T-SEC-04, T-SEC-08, T-ARCH-06; T-CLI-06 from MS13)
+
+**Modules:** spec-M34 `src/server/` — `index.ts` (`startServer`: `@hono/node-server` on **127.0.0.1 only**, port 0
+by default, a fresh `SessionStore` per start, `close()` drops open connections and SSE streams), `main.ts` (the server
+process: instance lock in mode `serve`, `server.json` 0600 written atomically, the launch URL printed, the browser
+opened unless `--no-open`, SIGINT / SIGTERM → cancel operations, close server and database, release the lock, remove
+`server.json`, exit 0), `app.ts` (Hono app: security middleware first, `/launch`, `/`, `/assets/*`, every route of
+§Local HTTP API incl. A01, the spec-R157 error envelope — redacted, never a stack), `security.ts` (Host allowlist on
+every route, `OPTIONS` → 403, no `Access-Control-*` ever, `nosniff` / `no-referrer` / `DENY` everywhere, the spec CSP
+on HTML, `no-store` on the API, session on `/api/*` and `/`, CSRF token + `Origin` + `Sec-Fetch-Site` +
+JSON-only for state-changing requests with the single CSV-upload exception), `session.ts` (256-bit launch token,
+constant-time comparisons, `cf_session` HttpOnly SameSite=Strict Path=/ cookie, per-session CSRF token, > 5 failures
+per minute → 429), `body.ts` (1 MiB JSON cap → 413, zod → 422 with fields, CSV upload streamed to `imports/` 0600 with
+the 50 MiB cap), `sse.ts` (replay + live progress, 15 s heartbeat, final `done|failed|cancelled` event with the
+report, then close), `static.ts` (UI shell from `dist/web` — a placeholder page until MS15; assets confined to the web
+root), `routes/{settings,catalogue,sources,discovery,pipeline,operations,common}.ts`, `api-types.ts` (type-only API
+shapes for the web UI). CLI: `serve [--port N] [--no-open]` and `open [--no-open]` (`src/cli/commands/server.ts`).
+Testkit: `server.ts` (`ServerHarness`: the CliHarness seams behind the real server; raw node:http client that sets
+any Host / Origin header; login, API calls, operation polling).
+
+**Tests:** T-SRV-01, T-SRV-02, T-SRV-03 (+ the lock-out window), T-SRV-04, T-SRV-05, T-SRV-06, T-SRV-07, T-SRV-08,
+T-SRV-09 (real `serve` process: 0600 file, removed after SIGTERM, stale file ignored by `open` and replaced),
+T-SRV-10, T-SRV-11, T-SRV-12, T-SRV-13 (real process: SIGTERM during a sources-mode discovery hanging on a silent
+Overpass endpoint → run `cancelled`, lock and `server.json` gone, exit 0), T-SRV-14 (+ 413 announced and chunked,
+nothing kept), T-SEC-04, T-SEC-08, T-ARCH-06, T-CLI-05 against a real `serve`, T-CLI-06. 21 new tests; suite total
+493 passed, 4 skipped. Mutation check (restored by content): Host check removed → T-SRV-02 fails; CSRF comparison
+removed → T-SRV-04 and T-SRV-14 fail; `Sec-Fetch-Site` check removed → T-SRV-04 fails.
+
+**Deviations / ambiguities and resolutions**
+
+1. *`serve` starts a server process.* The ring rule lets the shells import only `app` / services (the checker forbids
+   cli ↔ server imports) while the single binary is `dist/cli/main.js`. `customer-finder serve` therefore spawns
+   `dist/server/main.js` with the same environment, pipes its output and passes its exit code through (SIGTERM is
+   forwarded; SIGINT reaches both from the terminal). The lock and `server.json` belong to the server process, so
+   T-CLI-05 prints the server's pid. `serve` needs the built app.
+2. *`needs_confirmation` of imports.* The HEAD size check of datasets / OSM regions runs inside the import operation
+   (MS18/MS19 design), so `POST /datasets/:source/import` and `/osm/regions/import` always answer `202 {operationId}`;
+   a download above the cap ends that operation with status `needs_confirmation` and the client re-posts with
+   `confirm: true` (spec table: "200 needs_confirmation"). Discovery runs, dataset / region removal without `confirm`
+   and a CSV re-import answer `200 {needsConfirmation: true, …}` synchronously.
+3. *`PUT /api/v1/config`* refuses a different `secrets.backend` (422, use `PUT /api/v1/secrets-backend`, which moves
+   the secrets — spec-R022).
+4. *Launch limiter* is per process (every client is local): more than five failures in a sliding 60 s window → 429,
+   and while limited even the right token is refused (conservative).
+5. *Bodies:* an absent body on a state-changing route is `{}` (e.g. `POST /settings/test-llm`); `DELETE` routes that
+   take a body (`/prospects/:id`, `/datasets/:source`, `/osm/regions`) accept JSON like any other.
+6. *Error envelope* (spec-R157) additionally carries `details` (redacted) and, for a 409 duplicate, a top-level
+   `existingId` (the route table's `409 {existingId}`).
+7. *Records route:* `state` is applied as a filter on the page; `includeStale=false` (default) drops stale rows.
+8. *CSV uploads* are kept by upload id (= file name in `imports/`) in memory; a restart forgets them (404) and the next
+   start deletes files older than 24 h; a successful commit deletes the file. The client may send the original name in
+   `X-File-Name` (sanitised).
+9. *Exports over HTTP:* a prospects CSV with OSM values carries the share-alike warning in `X-Export-Notice`
+   (URL-encoded); the attribution text comes from `GET /api/v1/attribution` (the UI offers it with the download, MS15).
+10. *SSE format:* `event: progress` + the `ProgressEvent` JSON, `event: heartbeat` every 15 s, a final
+    `event: done|failed|cancelled` with `{report, value}`, then the stream ends.
+11. *`/`* without a session answers 401 with the "open the launch link printed in your terminal" page; `/assets/*`
+    needs no session (static, same Host check). Until MS15 `/` serves a placeholder page.
+12. *T-ARCH-06* spies on `net.Socket.prototype.connect`, `dns.lookup` and `globalThis.fetch` while the container and
+    the server start and the UI's idle reads run (session, config, sources, catalogue, prospects, runs, a plan); the
+    only connections are the test client's to the server port.
+13. *Graceful shutdown* waits 50 ms after cancelling the operations so their abort handlers finalise run rows before
+    the database closes.
