@@ -81,8 +81,23 @@ export function upsertContacts(
 ): ContactsValue {
   const out: ContactsValue = { inserted: 0, updated: 0, unchanged: 0, contactIds: [] };
   let hasPrimary = tx.contacts.listFor(prospectId).some((c) => c.isPrimary);
+  // one person named twice in one batch is one contact (review A02 F7): the first item wins, later ones with the
+  // same dedupe key only fill its null fields
+  const batch = new Map<string, (typeof contacts)[number]>();
   for (const c of contacts) {
     const key = contactDedupeKey({ email: c.email, name: c.name, title: c.title });
+    const prev = batch.get(key);
+    if (!prev) batch.set(key, { ...c });
+    else
+      batch.set(key, {
+        ...prev,
+        title: prev.title ?? c.title,
+        email: prev.email ?? c.email,
+        phone: prev.phone ?? c.phone,
+        source_url: prev.source_url ?? c.source_url,
+      });
+  }
+  for (const [key, c] of batch) {
     const existing = tx.contacts.findByKey(prospectId, key);
     if (existing) {
       const changed = tx.contacts.fillNulls(

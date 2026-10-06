@@ -135,6 +135,10 @@ export interface SourcesRunInput {
   progress?: (phase: string, data?: Record<string, unknown>) => void;
   /** Runs inside the persist transaction after the prospects (the caller finalises its run row there). */
   onCommit?: (tx: UnitOfWork, counts: SourcesRunOutcome["counts"]) => void;
+  /** Called right after the persist transaction committed (review A02 F2: the run is final only then). */
+  onCommitted?: () => void;
+  /** Called when the persist transaction threw (rolled back, `onCommit`'s writes included). */
+  onRolledBack?: () => void;
 }
 
 export interface SourcesRunOutcome {
@@ -547,7 +551,9 @@ export class SourcesService {
         out.counts.moreAvailable = ordered.length - attempted;
         input.onCommit?.(tx, out.counts);
       }, signal);
+      input.onCommitted?.();
     } catch (e) {
+      input.onRolledBack?.();
       out.counts.inserted = 0;
       out.prospectIds = [];
       out.badges = {};

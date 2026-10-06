@@ -1,7 +1,18 @@
 import { describe, expect, it } from "vitest";
-import { contactDedupeKey, prospectDedupeKey, recordMergeKeys, zip5 } from "../../src/domain/dedupe/index.js";
+import {
+  contactDedupeKey,
+  firstWinsDuplicates,
+  isSharedHost,
+  namesMatch,
+  prospectDedupeKey,
+  recordMergeKeys,
+  resolveProspectKey,
+  websiteKey,
+  zip5,
+} from "../../src/domain/dedupe/index.js";
 import { isDenylistedHost } from "../../src/domain/heuristics/denylist.js";
 import { classifyIp, NON_PUBLIC_V4, NON_PUBLIC_V6 } from "../../src/domain/ip-policy/index.js";
+import type { NormalisedRecord } from "../../src/domain/model/index.js";
 import {
   OUTREACH_EVENTS,
   OUTREACH_STATUSES,
@@ -11,6 +22,7 @@ import {
   PROSPECT_STATUSES,
   prospectTransition,
 } from "../../src/domain/model/index.js";
+import { groupByMergeKeys } from "../../src/domain/records/index.js";
 import { REDACTED, Redactor, redactAndTruncate } from "../../src/domain/redact/index.js";
 import {
   codePointLength,
@@ -101,6 +113,73 @@ describe("domain kernel I (MS2)", () => {
     expect(zip5("668012")).toBeNull();
   });
 
+  it("T-DOM-04 (A02/D045) shared hosts: page:<host>/<segment> or no website key; names gate host collisions", () => {
+    expect(websiteKey("https://www.facebook.com/FirstBaptistEmporia?ref=x")).toBe(
+      "page:facebook.com/firstbaptistemporia",
+    );
+    expect(websiteKey("https://m.facebook.com/")).toBeNull();
+    expect(websiteKey("https://sites.google.com/view/lionsclub/home")).toBe("page:sites.google.com/view");
+    expect(websiteKey("https://linktr.ee/boosters")).toBe("page:linktr.ee/boosters");
+    expect(websiteKey("https://grace.wixsite.com/church")).toBe("page:grace.wixsite.com/church");
+    expect(websiteKey("https://ehs.example/about")).toBe("host:ehs.example");
+    expect(isSharedHost("notfacebook.com")).toBe(false);
+    // the prospect key of a page-less shared website falls back to the name key
+    expect(prospectDedupeKey({ website: "https://facebook.com/", name: "Lions Club", location: "Emporia" })).toBe(
+      "name:lions club|emporia",
+    );
+    expect(recordMergeKeys({ website: "https://facebook.com/lionsclubemporia", name: "Lions Club" })).toEqual([
+      "page:facebook.com/lionsclubemporia",
+    ]);
+    // the name gate: equal or token prefix after normalisation
+    expect(namesMatch("First Baptist", "FIRST BAPTIST CHURCH")).toBe(true);
+    expect(namesMatch("Emporia High School", "Emporia Middle School")).toBe(false);
+    expect(namesMatch("Org 1", "Org 10")).toBe(false);
+    expect(namesMatch("", "x")).toBe(false);
+    // the store-side resolution: a holder of another name sends the prospect to its name key
+    const held = new Map([["host:usd253.example", { id: 1, name: "Lowther North", deletedAt: null }]]);
+    const find = (k: string) => held.get(k) ?? null;
+    expect(resolveProspectKey({ website: "https://usd253.example/", name: "Lowther South" }, find)).toEqual({
+      key: "name:lowther south|",
+      existing: null,
+    });
+    expect(resolveProspectKey({ website: "usd253.example", name: "Lowther North Campus" }, find).existing?.id).toBe(1);
+    // within-run: first wins, a same-host item of another name is new
+    expect(
+      firstWinsDuplicates([
+        { website: "https://a.example/", name: "Grace Church" },
+        { website: "https://a.example/x", name: "Grace Church" },
+        { website: "https://a.example/", name: "Grace Academy" },
+        { name: "Grace Academy" },
+      ]),
+    ).toEqual([-1, 0, -1, 2]);
+  });
+
+  it("T-DOM-04 (A02/D045) merge grouping: the review's R4 pair stays apart; a district domain keeps its schools apart", () => {
+    const rec = (name: string, website: string | null, phone: string | null = null) => ({
+      record: { name, website, phone, postcode: null } as unknown as NormalisedRecord,
+    });
+    const groups = (xs: ReturnType<typeof rec>[]) => groupByMergeKeys(xs).map((g) => g.map((x) => x.record.name));
+    expect(
+      groups([
+        rec("First Baptist", "https://www.facebook.com/firstbaptistemporia"),
+        rec("Lions Club", "https://facebook.com/lionsclubemporia"),
+      ]),
+    ).toEqual([["First Baptist"], ["Lions Club"]]);
+    expect(
+      groups([
+        rec("Lowther North", "https://usd253.example/"),
+        rec("Lowther South", "https://usd253.example/"),
+        rec("Lowther South Middle School", "https://usd253.example/"),
+        rec("Emporia High", null, "620-341-2365"),
+        rec("EHS Booster Club", "https://usd253.example/", "(620) 341-2365"),
+      ]),
+    ).toEqual([
+      ["Lowther North"],
+      ["Lowther South", "Lowther South Middle School"],
+      ["Emporia High", "EHS Booster Club"],
+    ]);
+  });
+
   it("T-DOM-05 denylist matches host or dot-suffix, never substrings", () => {
     expect(isDenylistedHost("facebook.com")).toBe(true);
     expect(isDenylistedHost("m.facebook.com")).toBe(true);
@@ -126,6 +205,9 @@ describe("domain kernel I (MS2)", () => {
       `GET /customsearch/v1?key=gcse-SENTINEL-0004&cx=abc&q=x`,
       `token=unregistered-value-123 and api_key=zzz`,
       `{"key":"${serper}"}`,
+      // URL-encoded secrets outside any credential parameter (review A02 F9): a path segment and a JSON body
+      `GET /v1/accounts/${encodeURIComponent(serpapi)}/usage`,
+      `{"detail":"bad credential ${encodeURIComponent(serpapi)}"}`,
     ];
     for (const s of samples) {
       const out = r.redact(s);

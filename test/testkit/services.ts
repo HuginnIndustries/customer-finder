@@ -128,7 +128,14 @@ export async function createTestServices(
     overpass,
     npi,
     sources,
-    suggest: new TypeSuggestService({ clock: c.clock, ops, settings, catalogue, logger: c.logger }),
+    suggest: new TypeSuggestService({
+      clock: c.clock,
+      ops,
+      settings,
+      catalogue,
+      redactor: c.redactor,
+      logger: c.logger,
+    }),
     reader,
     datasets: new DatasetsService({
       store,

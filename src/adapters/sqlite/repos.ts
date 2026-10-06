@@ -881,8 +881,10 @@ function prospectsRepo(db: Db): ProspectsRepo {
       return r ? r.id : null;
     },
     findByDedupeKey: (key) => {
-      const r = db.prepare("SELECT id, deleted_at FROM prospects WHERE dedupe_key = ?").get(key) as Row | undefined;
-      return r ? { id: r.id as number, deletedAt: str(r.deleted_at) } : null;
+      const r = db.prepare("SELECT id, name, deleted_at FROM prospects WHERE dedupe_key = ?").get(key) as
+        | Row
+        | undefined;
+      return r ? { id: r.id as number, name: r.name as string, deletedAt: str(r.deleted_at) } : null;
     },
     get: (id, opts = {}) => {
       const r = db.prepare("SELECT * FROM prospects WHERE id = ?").get(id) as Row | undefined;

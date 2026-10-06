@@ -97,6 +97,49 @@ describe("architecture (MS0)", () => {
     expect(plant("src/domain/x/y.ts", 'const m = await import("node:path");')).toEqual(["domain has no node:* import"]);
   });
 
+  it("T-ARCH-01 (A02 F5) loader bypasses are caught: backtick import(), require, createRequire, process built-ins", () => {
+    const plant = (p: string, source: string) => checkRings([{ path: p, source }]).map((v) => v.rule);
+    const svc = "src/services/export/x.ts";
+    expect(plant(svc, "const fs = await import(`node:fs`);")).toEqual(["services must not import node:fs"]);
+    expect(plant("src/domain/text/x.ts", "const m = await import(`node:fs`);")).toEqual([
+      "domain has no node:* import",
+    ]);
+    expect(
+      plant(svc, 'import { createRequire } from "node:module";\nconst fs = createRequire(import.meta.url)("node:fs");'),
+    ).toEqual(
+      expect.arrayContaining([
+        "services must not load modules dynamically (createRequire)",
+        "services must not import node:module",
+      ]),
+    );
+    expect(plant("src/domain/text/x.ts", 'const s = require("../../services/export/index.js");')).toEqual(
+      expect.arrayContaining([
+        "domain must not load modules dynamically (require()",
+        "domain may import only domain (got services)",
+      ]),
+    );
+    expect(plant(svc, "const name = 'node:' + 'fs';\nconst m = await import(name);")).toEqual([
+      "services must not load modules dynamically (import(<non-literal>))",
+    ]);
+    expect(plant(svc, `const m = await import(\`node:$\{'fs'}\`);`)).toEqual([
+      "services must not load modules dynamically (import(<non-literal>))",
+    ]);
+    for (const b of ["child_process", "worker_threads", "module", "vm", "cluster", "inspector"]) {
+      expect(plant(svc, `import x from "node:${b}";`)).toEqual([`services must not import node:${b}`]);
+    }
+    expect(plant("src/ports/x.ts", "const m = await import(`./store.js`);")).toEqual(
+      expect.arrayContaining(["ports may import types only (use `import type`)"]),
+    );
+    // adapters may use worker_threads / createRequire (the worker host); `import.meta` is not `import(`
+    expect(
+      plant(
+        "src/adapters/system/x.ts",
+        'import { Worker } from "node:worker_threads";\nimport { createRequire } from "node:module";\nconst u = import.meta.url;',
+      ),
+    ).toEqual([]);
+    expect(plant(svc, "const u = new URL(import.meta.url); const s = obj.require(1);")).toEqual([]);
+  });
+
   it("T-ARCH-01 negative control: permitted forms stay quiet", () => {
     const files: SourceFile[] = [
       { path: "src/domain/url/index.ts", source: 'import { z } from "zod";\nimport { t } from "../text/index.js";' },

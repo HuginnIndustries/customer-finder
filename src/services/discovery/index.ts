@@ -4,7 +4,7 @@
 // persistence delegated to spec-M47, then the bounded official-site / feed enrichment of spec-R207 — no LLM call. A
 // request without a mode and with no ready source is refused with `needs_coverage` (spec-R200, review F09). Layer S3.
 import { type DiscoveredProspect, decodeDiscovery, outcomeMessage, sourcedHost } from "../../domain/decode/index.js";
-import { prospectDedupeKey } from "../../domain/dedupe/index.js";
+import { firstWinsDuplicates, resolveProspectKey } from "../../domain/dedupe/index.js";
 import { isDenylistedHost, officialSiteQuery, pickOfficialSite, sniffFeed } from "../../domain/heuristics/index.js";
 import type {
   OperationReport,
@@ -47,6 +47,7 @@ import {
   type OperationManager,
   type OperationResult,
 } from "../operations/index.js";
+import { RunFinaliser } from "../operations/run-finaliser.js";
 import { type Config, type SettingsService, searchFailureMessage } from "../settings/index.js";
 import type { SourcesService } from "../sources/index.js";
 import { summarise, type UsageSummary } from "../usage/index.js";
@@ -309,12 +310,9 @@ export class DiscoveryService {
       promptVersion: null,
       planned: 0,
     });
-    let finalised = false;
-    const finalise = (status: Exclude<RunStatus, "running">, f: { errorKind?: string; errorMessage?: string } = {}) => {
-      if (finalised) return;
-      finalised = true;
-      store.repos.runs.finish(runId, status, { ...counts, ...f }, clock.nowIso());
-    };
+    const run = new RunFinaliser();
+    const finalise = (status: Exclude<RunStatus, "running">, f: { errorKind?: string; errorMessage?: string } = {}) =>
+      run.now(() => store.repos.runs.finish(runId, status, { ...counts, ...f }, clock.nowIso()));
     const onAbort = () =>
       ctx.signal.reason === "timeout"
         ? finalise("failed", { errorKind: "timeout", errorMessage: "Timed out" })
@@ -340,11 +338,10 @@ export class DiscoveryService {
           progress: (phase, data) => ctx.progress(phase, data),
           onCommit: (tx, c) => {
             Object.assign(counts, c);
-            if (!finalised) {
-              finalised = true;
-              tx.runs.finish(runId, "succeeded", { ...counts }, clock.nowIso());
-            }
+            run.inTransaction(() => tx.runs.finish(runId, "succeeded", { ...counts }, clock.nowIso()));
           },
+          onCommitted: () => run.committed(),
+          onRolledBack: () => run.rolledBack(),
         },
         cfg,
       );
@@ -400,18 +397,28 @@ export class DiscoveryService {
           steps,
           warnings,
         );
-        if (searched && search) store.repos.runs.setSearchProvider(runId, search.id);
-        const at = clock.nowIso();
-        for (const c of fresh) {
-          const p = c.prospectId !== undefined ? store.repos.prospects.get(c.prospectId) : null;
-          if (!p) continue;
-          const patch: Parameters<typeof store.repos.prospects.update>[1] = {};
-          if (p.website === null && c.website) {
-            patch.website = c.website;
-            patch.fieldSources = { ...p.fieldSources, website: "web_search" };
+        // every write checks the signal (spec-R141, review A02 F4): a late adapter answer after a cancel is dropped;
+        // the patches are applied in one transaction fenced by the signal
+        if (!ctx.signal.aborted) {
+          try {
+            store.transaction((tx) => {
+              if (searched && search) tx.runs.setSearchProvider(runId, search.id);
+              const at = clock.nowIso();
+              for (const c of fresh) {
+                const p = c.prospectId !== undefined ? tx.prospects.get(c.prospectId) : null;
+                if (!p) continue;
+                const patch: Parameters<typeof tx.prospects.update>[1] = {};
+                if (p.website === null && c.website) {
+                  patch.website = c.website;
+                  patch.fieldSources = { ...p.fieldSources, website: "web_search" };
+                }
+                if (p.calendarFeedUrl === null && c.calendarFeedUrl) patch.calendarFeedUrl = c.calendarFeedUrl;
+                if (Object.keys(patch).length > 0) tx.prospects.update(p.id, patch, at);
+              }
+            }, ctx.signal);
+          } catch (e) {
+            if (!ctx.signal.aborted) throw e;
           }
-          if (p.calendarFeedUrl === null && c.calendarFeedUrl) patch.calendarFeedUrl = c.calendarFeedUrl;
-          if (Object.keys(patch).length > 0) store.repos.prospects.update(p.id, patch, at);
         }
         if (ctx.signal.aborted) steps.push({ step: "enrich", outcome: "cancelled", message: "Enrichment cancelled" });
       }
@@ -419,7 +426,7 @@ export class DiscoveryService {
       const value: DiscoveryValue = { runId, prospectIds: out.prospectIds, badges: out.badges };
       return { report: r, value };
     } catch (e) {
-      if (ctx.signal.aborted && !finalised) {
+      if (ctx.signal.aborted && !run.done) {
         finalise("cancelled", { errorKind: "cancelled", errorMessage: "Cancelled" });
         return {
           report: report("cancelled", { kind: "cancelled", message: "Cancelled" }),
@@ -429,7 +436,7 @@ export class DiscoveryService {
       throw e;
     } finally {
       ctx.signal.removeEventListener("abort", onAbort);
-      if (!finalised) finalise("failed", { errorKind: "internal", errorMessage: "Run ended unexpectedly" });
+      if (!run.done) finalise("failed", { errorKind: "internal", errorMessage: "Run ended unexpectedly" });
     }
   }
 
@@ -506,12 +513,9 @@ export class DiscoveryService {
     });
     // Finalised exactly once, in every outcome (spec-R054); an abort finalises at once so a hung adapter cannot leave
     // the row `running` — later writes are fenced by the aborted signal.
-    let finalised = false;
-    const finalise = (status: Exclude<RunStatus, "running">, f: { errorKind?: string; errorMessage?: string } = {}) => {
-      if (finalised) return;
-      finalised = true;
-      store.repos.runs.finish(runId, status, { ...counts, ...f }, clock.nowIso());
-    };
+    const run = new RunFinaliser();
+    const finalise = (status: Exclude<RunStatus, "running">, f: { errorKind?: string; errorMessage?: string } = {}) =>
+      run.now(() => store.repos.runs.finish(runId, status, { ...counts, ...f }, clock.nowIso()));
     const onAbort = () =>
       ctx.signal.reason === "timeout"
         ? finalise("failed", { errorKind: "timeout", errorMessage: "Timed out" })
@@ -641,23 +645,33 @@ export class DiscoveryService {
       if (decoded.rejected > 0) warnings.push(`${decoded.rejected} AI item(s) skipped as invalid`);
 
       // ---------------------------------------------------------------- dedupe within the run (first wins, sources merged)
-      const byKey = new Map<string, Candidate>();
-      for (const item of decoded.items) {
-        const c: Candidate = {
-          item,
-          location: item.location ?? plan.locationQuery,
-          website: mode === "web" ? item.website : null,
-          calendarFeedUrl: null,
-          sourceIds: mode === "web" ? item.source_ids : [],
-        };
-        const key = prospectDedupeKey({ website: c.website, name: item.name, location: c.location });
-        const prev = byKey.get(key);
-        if (prev) prev.sourceIds = [...new Set([...prev.sourceIds, ...c.sourceIds])];
-        else byKey.set(key, c);
-      }
+      // Same key semantics as the store (D045: website keys name-gated); the first item wins, later duplicates only
+      // add their source ids.
+      const all: Candidate[] = decoded.items.map((item) => ({
+        item,
+        location: item.location ?? plan.locationQuery,
+        website: mode === "web" ? item.website : null,
+        calendarFeedUrl: null,
+        sourceIds: mode === "web" ? item.source_ids : [],
+      }));
+      const dupOf = firstWinsDuplicates(
+        all.map((c) => ({ website: c.website, name: c.item.name, location: c.location })),
+      );
+      const unique: Candidate[] = [];
+      all.forEach((c, i) => {
+        const j = dupOf[i] as number;
+        if (j < 0) unique.push(c);
+        else {
+          const prev = all[j] as Candidate;
+          prev.sourceIds = [...new Set([...prev.sourceIds, ...c.sourceIds])];
+        }
+      });
       const fresh: Candidate[] = [];
-      for (const [key, c] of byKey) {
-        const hit = store.repos.prospects.findByDedupeKey(key);
+      for (const c of unique) {
+        const { existing: hit } = resolveProspectKey(
+          { website: c.website, name: c.item.name, location: c.location },
+          (k) => store.repos.prospects.findByDedupeKey(k),
+        );
         if (hit === null) fresh.push(c);
         else if (hit.deletedAt === null) counts.duplicate++;
         else counts.skippedTrashed++;
@@ -674,12 +688,19 @@ export class DiscoveryService {
       const now = clock.nowIso();
       const resultById = new Map(results.map((r) => [r.id, r]));
       const prospectIds: number[] = [];
-      let finalisedInTx = false;
       try {
         store.transaction((tx) => {
           const out = { inserted: 0, duplicate: 0, skippedTrashed: 0 };
           for (const c of fresh) {
-            const dedupeKey = prospectDedupeKey({ website: c.website, name: c.item.name, location: c.location });
+            const resolved = resolveProspectKey({ website: c.website, name: c.item.name, location: c.location }, (k) =>
+              tx.prospects.findByDedupeKey(k),
+            );
+            if (resolved.existing) {
+              if (resolved.existing.deletedAt) out.skippedTrashed++;
+              else out.duplicate++;
+              continue;
+            }
+            const dedupeKey = resolved.key;
             const id = tx.prospects.insertIfNew(
               {
                 name: c.item.name,
@@ -725,17 +746,14 @@ export class DiscoveryService {
           counts.inserted = out.inserted;
           counts.duplicate += out.duplicate;
           counts.skippedTrashed += out.skippedTrashed;
-          if (!finalised) {
-            finalised = true;
-            finalisedInTx = true;
-            tx.runs.finish(runId, "succeeded", { ...counts }, clock.nowIso());
-          }
+          run.inTransaction(() => tx.runs.finish(runId, "succeeded", { ...counts }, clock.nowIso()));
           return out;
         }, ctx.signal);
+        run.committed();
       } catch (e) {
+        run.rolledBack();
         counts.inserted = 0;
         prospectIds.length = 0;
-        if (finalisedInTx) finalised = false;
         if (ctx.signal.aborted) return fail("cancelled", "Cancelled", "persist");
         const msg = e instanceof Error ? e.message : String(e);
         return fail("internal", `Saving the prospects failed: ${msg}`, "persist");
@@ -754,7 +772,7 @@ export class DiscoveryService {
       throw e;
     } finally {
       ctx.signal.removeEventListener("abort", onAbort);
-      if (!finalised && !ctx.signal.aborted)
+      if (!run.done && !ctx.signal.aborted)
         finalise("failed", { errorKind: "internal", errorMessage: "Run ended unexpectedly" });
     }
   }

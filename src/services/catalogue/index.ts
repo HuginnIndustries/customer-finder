@@ -273,7 +273,11 @@ export class CatalogueService {
     });
   }
 
-  addMapping(typeId: string, input: unknown): MappingChange {
+  /**
+   * Adds a mapping. With `{ reclassify: false }` the re-classification request is left to the caller (a batch that
+   * saves several mappings in one transaction requests it once, after the commit — review A02 F8).
+   */
+  addMapping(typeId: string, input: unknown, opts: { reclassify?: boolean } = {}): MappingChange {
     const p = parseOr422(MappingInputSchema, input, "Invalid mapping");
     const t = this.getType(typeId);
     const selector = this.validate(p.sourceId, p.selector);
@@ -290,6 +294,7 @@ export class CatalogueService {
       if (isUniqueViolation(e)) throw new ServiceError("conflict", "This type already has that mapping");
       throw e;
     }
+    if (opts.reclassify === false) return { saved: this.#mapping(id), reclassify: "none" };
     return { saved: this.#mapping(id), ...this.requestReclassify([p.sourceId]) };
   }
 
@@ -315,6 +320,11 @@ export class CatalogueService {
     const cur = this.#mapping(id);
     this.deps.store.repos.catalogue.deleteMapping(id);
     return { saved: null, ...this.requestReclassify([cur.sourceId]) };
+  }
+
+  /** Runs catalogue edits as one transaction: all of them are saved, or none (review A02 F8). */
+  atomically<T>(fn: () => T): T {
+    return this.deps.store.transaction(() => fn());
   }
 
   /** "Restore built-in types" (spec-R216): missing seeded rows come back; edited and user rows are unchanged. */

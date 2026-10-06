@@ -1,7 +1,7 @@
 // spec-M47 services/sources — persistence of merged record groups as prospects (spec-R204, R209…R211), shared by the
 // sources-mode run, records-browser promotion and the CSV import (spec-M49). All functions run inside the caller's
 // transaction (`UnitOfWork`). Source records are never modified here (spec-R254).
-import { contactDedupeKey, prospectDedupeKey } from "../../domain/dedupe/index.js";
+import { contactDedupeKey, prospectDedupeKey, resolveProspectKey } from "../../domain/dedupe/index.js";
 import type { NormalisedRecord, SourceId } from "../../domain/model/index.js";
 import {
   type MergeInput,
@@ -82,7 +82,21 @@ export function insertGroup(
   opts: { searchRunId?: number | null; dedupeKey?: string } = {},
 ): InsertOutcome {
   const draft = draftOf(members, type, precedence);
-  const dedupeKey = opts.dedupeKey ?? dedupeKeyOf(draft);
+  // D045: the website key is name-gated — a holder of another name is a different organisation on a shared host,
+  // so the prospect is stored under its name key instead.
+  let dedupeKey: string;
+  if (opts.dedupeKey !== undefined) dedupeKey = opts.dedupeKey;
+  else {
+    const resolved = resolveProspectKey(draft, (k) => tx.prospects.findByDedupeKey(k));
+    if (resolved.existing)
+      return {
+        kind: "duplicate",
+        prospectId: resolved.existing.id,
+        trashed: resolved.existing.deletedAt !== null,
+        draft,
+      };
+    dedupeKey = resolved.key;
+  }
   const id = tx.prospects.insertIfNew(
     {
       name: draft.name,

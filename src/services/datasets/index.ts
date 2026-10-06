@@ -27,6 +27,7 @@ import {
   type OperationManager,
   type OperationResult,
 } from "../operations/index.js";
+import { RunFinaliser } from "../operations/run-finaliser.js";
 
 export const UPSERT_BATCH = 10_000;
 export const NOT_A_DATASET_MESSAGE = "Not an importable dataset";
@@ -300,23 +301,22 @@ export class DatasetsService {
       rowsRejected: 0,
       rowsStale: 0,
     };
-    let finalised = false;
-    const finish = (status: "failed" | "cancelled", errorKind: string, message: string) => {
-      if (finalised) return;
-      finalised = true;
-      store.repos.importRuns.finish(
-        runId,
-        {
-          status,
-          errorKind,
-          errorMessage: message,
-          rowsIn: res.rowsIn,
-          rowsUpserted: res.rowsUpserted,
-          rowsRejected: res.rowsRejected,
-        },
-        clock.nowIso(),
+    const run = new RunFinaliser();
+    const finish = (status: "failed" | "cancelled", errorKind: string, message: string) =>
+      run.now(() =>
+        store.repos.importRuns.finish(
+          runId,
+          {
+            status,
+            errorKind,
+            errorMessage: message,
+            rowsIn: res.rowsIn,
+            rowsUpserted: res.rowsUpserted,
+            rowsRejected: res.rowsRejected,
+          },
+          clock.nowIso(),
+        ),
       );
-    };
     // an abort finalises at once (a hung adapter cannot leave the run `running`); later writes are fenced
     const onAbort = () => finish("cancelled", "cancelled", "Cancelled");
     signal.addEventListener("abort", onAbort, { once: true });
@@ -386,31 +386,40 @@ export class DatasetsService {
       }
       ctx.progress("classifying", { state: st });
       const finalVintage = vintage ?? extraVintages.sort().at(-1) ?? clock.nowIso().slice(0, 10);
-      store.transaction((tx) => {
-        const maps = tx.catalogue.listMappings({ sourceId });
-        const rows: { recordId: number; orgTypeId: string }[] = [];
-        for (const r of tx.records.classificationInputs(sourceId)) {
-          for (const t of classifyRecord(sourceId, r.codes, r.name, maps)) rows.push({ recordId: r.id, orgTypeId: t });
-        }
-        tx.records.replaceClassification(sourceId, rows);
-        // stale marking only after success (spec-R239), committed together with the run's success
-        res.rowsStale = tx.records.markStaleNotInRun(sourceId, { state: st }, runId, clock.nowIso());
-        if (finalised) throw new RunFailure("cancelled", "Cancelled", "cancelled");
-        finalised = true;
-        tx.importRuns.finish(
-          runId,
-          {
-            status: "succeeded",
-            rowsIn: res.rowsIn,
-            rowsUpserted: res.rowsUpserted,
-            rowsRejected: res.rowsRejected,
-            rowsStale: res.rowsStale,
-            vintage: finalVintage,
-            bytes,
-          },
-          clock.nowIso(),
-        );
-      }, signal);
+      try {
+        store.transaction((tx) => {
+          const maps = tx.catalogue.listMappings({ sourceId });
+          const rows: { recordId: number; orgTypeId: string }[] = [];
+          for (const r of tx.records.classificationInputs(sourceId)) {
+            for (const t of classifyRecord(sourceId, r.codes, r.name, maps))
+              rows.push({ recordId: r.id, orgTypeId: t });
+          }
+          tx.records.replaceClassification(sourceId, rows);
+          // stale marking only after success (spec-R239), committed together with the run's success
+          res.rowsStale = tx.records.markStaleNotInRun(sourceId, { state: st }, runId, clock.nowIso());
+          // the run counts as finalised only once this transaction has committed (review A02 F2)
+          const wrote = run.inTransaction(() =>
+            tx.importRuns.finish(
+              runId,
+              {
+                status: "succeeded",
+                rowsIn: res.rowsIn,
+                rowsUpserted: res.rowsUpserted,
+                rowsRejected: res.rowsRejected,
+                rowsStale: res.rowsStale,
+                vintage: finalVintage,
+                bytes,
+              },
+              clock.nowIso(),
+            ),
+          );
+          if (!wrote) throw new RunFailure("cancelled", "Cancelled", "cancelled");
+        }, signal);
+        run.committed();
+      } catch (e) {
+        run.rolledBack();
+        throw e;
+      }
       return res;
     } catch (e) {
       const f = signal.aborted

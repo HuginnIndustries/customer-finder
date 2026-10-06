@@ -303,6 +303,18 @@ export class OperationManager {
     return this.#redactor ? this.#redactor.redact(s) : s;
   }
 
+  /** The report with `error.message`, every step message and every warning redacted (idempotent). */
+  #redactReport(r: OperationReport): OperationReport {
+    if (!this.#redactor) return r;
+    const out: OperationReport = {
+      ...r,
+      steps: r.steps.map((st) => ({ ...st, message: this.#clean(st.message) })),
+      warnings: r.warnings.map((w) => this.#clean(w)),
+    };
+    if (r.error) out.error = { ...r.error, message: this.#clean(r.error.message) };
+    return out;
+  }
+
   #finish<T>(e: Entry, r: OperationResult<T>): OperationResult<T> {
     if (e.info.state === "finished") return { report: e.info.report as OperationReport, value: e.info.value as T };
     // An operation that was aborted reports cancelled/timeout even when its function returned something later.
@@ -315,6 +327,8 @@ export class OperationManager {
             : failedReport("cancelled", "Cancelled", e.info.kind),
       };
     }
+    // Defence in depth (review A02 F3): every report text leaves through the redactor, whatever the service did.
+    result = { ...result, report: this.#redactReport(result.report) };
     e.timer.abort();
     e.info.state = "finished";
     e.info.finishedAt = this.#clock.nowIso();

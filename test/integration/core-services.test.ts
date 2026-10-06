@@ -97,6 +97,7 @@ describe("operations (MS7)", () => {
       await sleepReal(200);
       return FakeLlm.text('{"prospects":[{"name":"Late Org","type":"school"}]}');
     });
+    let opDone: Promise<{ report: { status: string } }> = Promise.resolve({ report: { status: "unset" } });
     const finished = new Promise<void>((resolveFinished) => {
       const { operationId, done } = t.ops.start("discover", async (ctx) => {
         try {
@@ -142,9 +143,11 @@ describe("operations (MS7)", () => {
         t.ops.cancel(operationId);
         cancelledAt = Date.now();
       }, 10);
-      void done.then((r) => expect(r.report.status).toBe("cancelled"));
+      opDone = done;
     });
     await finished;
+    // awaited (review A02 F10): the operation reports `cancelled`
+    expect((await opDone).report.status).toBe("cancelled");
     expect(wrote).toBe(true); // the closure ran …
     expect(t.pipeline.list({ trashed: "include" })).toHaveLength(0); // … but the commit was refused
   });
@@ -554,9 +557,23 @@ describe("pipeline and trash (MS7)", () => {
     const t = await services();
     const p = t.pipeline.create({ name: "Example School", website: "https://www.example.edu/about" });
     expect(p.provenance).toBe("manual");
-    const e = errOf(() => t.pipeline.create({ name: "Other name", website: "http://example.edu" }));
+    // same host and a matching name (token prefix, D045 b) → the same organisation
+    const e = errOf(() => t.pipeline.create({ name: "EXAMPLE SCHOOL District", website: "http://example.edu" }));
     expect(e.httpStatus).toBe(409);
     expect(e.details).toEqual({ existingId: p.id });
+  });
+
+  it("T-PIPE-07 (A02/D045) a shared host with another name is a separate organisation; a Facebook page is not a host key", async () => {
+    const t = await services();
+    const a = t.pipeline.create({ name: "Lincoln Elementary", website: "https://usd253.example/" });
+    const b = t.pipeline.create({ name: "Walnut Middle School", website: "https://usd253.example/" });
+    expect(b.id).not.toBe(a.id);
+    // a third prospect named like the second on the same host is its duplicate (keyed by name after the fallback)
+    const e = errOf(() => t.pipeline.create({ name: "Walnut Middle School", website: "https://usd253.example/" }));
+    expect(e.details).toEqual({ existingId: b.id });
+    const f1 = t.pipeline.create({ name: "First Baptist", website: "https://facebook.com/firstbaptistemporia" });
+    const f2 = t.pipeline.create({ name: "Lions Club", website: "https://www.facebook.com/lionsclubemporia" });
+    expect(f2.id).not.toBe(f1.id);
   });
 
   it("T-PIPE-08 website edit: HTTP://Example.com → http://example.com/; mailto:x → 422", async () => {

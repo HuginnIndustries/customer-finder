@@ -22,7 +22,7 @@ import {
   sniffDelimiter,
   suggestMapping,
 } from "../../domain/csv-import/index.js";
-import { prospectDedupeKey, recordMergeKeys } from "../../domain/dedupe/index.js";
+import { isWebsiteKey, namesMatch, prospectDedupeKey, recordMergeKeys } from "../../domain/dedupe/index.js";
 import type { NormalisedRecord, OperationReport } from "../../domain/model/index.js";
 import { ServiceError } from "../../domain/model/index.js";
 import type { Clock } from "../../ports/clock.js";
@@ -36,6 +36,7 @@ import {
   type OperationManager,
   type OperationResult,
 } from "../operations/index.js";
+import { RunFinaliser } from "../operations/run-finaliser.js";
 import { type GroupMember, insertGroup, mergeIntoExisting, precedenceOf } from "../sources/persist.js";
 
 export type DuplicateDecision = "skip" | "merge" | "keep";
@@ -344,10 +345,9 @@ export class CsvImportService {
       rejected: 0,
       duplicateKeys: 0,
     };
-    let finalised = false;
+    const run = new RunFinaliser();
     const fail = (kind: "cancelled" | "validation" | "internal", message: string): OperationResult<CsvImportValue> => {
-      if (!finalised) {
-        finalised = true;
+      run.now(() =>
         store.repos.importRuns.finish(
           runId,
           {
@@ -357,8 +357,8 @@ export class CsvImportService {
             rowsRejected: value.rejected,
           },
           clock.nowIso(),
-        );
-      }
+        ),
+      );
       const report: OperationReport = {
         status: kind === "cancelled" ? "cancelled" : "failed",
         counts: {},
@@ -384,50 +384,59 @@ export class CsvImportService {
           : (req.fixedType ?? "other");
       ctx.checkpoint();
       const at = clock.nowIso();
-      store.transaction((tx) => {
-        const index = this.#matchIndex(tx);
-        const precedence = precedenceOf(tx.sources.list());
-        const toInsert: { c: Candidate; decision: DuplicateDecision | null; match: ReturnType<typeof matchOf> }[] = [];
-        for (const c of kept) {
-          const match = matchOf(c.record, index);
-          const decision = match ? (req.decisions?.[c.row] ?? req.onDuplicate ?? "skip") : null;
-          if (decision === "skip") {
-            value.skipped++;
-            continue;
+      try {
+        store.transaction((tx) => {
+          const index = this.#matchIndex(tx);
+          const precedence = precedenceOf(tx.sources.list());
+          const toInsert: { c: Candidate; decision: DuplicateDecision | null; match: ReturnType<typeof matchOf> }[] =
+            [];
+          for (const c of kept) {
+            const match = matchOf(c.record, index);
+            const decision = match ? (req.decisions?.[c.row] ?? req.onDuplicate ?? "skip") : null;
+            if (decision === "skip") {
+              value.skipped++;
+              continue;
+            }
+            toInsert.push({ c, decision, match });
           }
-          toInsert.push({ c, decision, match });
-        }
-        const ids = tx.records.insertBatch(
-          runId,
-          toInsert.map((x) => x.c.record),
-        );
-        value.records = ids.length;
-        tx.records.setImportTypes(toInsert.map((x, i) => ({ recordId: ids[i] as number, orgTypeId: typeOf(x.c) })));
-        toInsert.forEach((x, i) => {
-          const member: GroupMember = { recordId: ids[i] as number, record: x.c.record };
-          if (x.match && x.decision === "merge") {
-            mergeIntoExisting(tx, x.match.prospectId, [member], at);
-            if (!value.merged.includes(x.match.prospectId)) value.merged.push(x.match.prospectId);
-            return;
-          }
-          if (x.decision === "keep") value.kept++;
-          let out = insertGroup(tx, [member], typeOf(x.c), precedence, at);
-          if (out.kind === "duplicate" && x.decision === "keep") {
-            // "keep separate" with a colliding website key: the separate prospect is keyed by name + location
-            const key = prospectDedupeKey({ website: null, name: out.draft.name, location: out.draft.location });
-            out = insertGroup(tx, [member], typeOf(x.c), precedence, at, { dedupeKey: key });
-          }
-          if (out.kind === "inserted") value.created.push(out.prospectId);
-          else value.duplicateKeys++;
-        });
-        if (finalised) throw new ServiceError("cancelled", "Cancelled");
-        finalised = true;
-        tx.importRuns.finish(
-          runId,
-          { status: "succeeded", rowsIn: parsed.rows, rowsUpserted: ids.length, rowsRejected: parsed.rejected },
-          clock.nowIso(),
-        );
-      }, ctx.signal);
+          const ids = tx.records.insertBatch(
+            runId,
+            toInsert.map((x) => x.c.record),
+          );
+          value.records = ids.length;
+          tx.records.setImportTypes(toInsert.map((x, i) => ({ recordId: ids[i] as number, orgTypeId: typeOf(x.c) })));
+          toInsert.forEach((x, i) => {
+            const member: GroupMember = { recordId: ids[i] as number, record: x.c.record };
+            if (x.match && x.decision === "merge") {
+              mergeIntoExisting(tx, x.match.prospectId, [member], at);
+              if (!value.merged.includes(x.match.prospectId)) value.merged.push(x.match.prospectId);
+              return;
+            }
+            if (x.decision === "keep") value.kept++;
+            let out = insertGroup(tx, [member], typeOf(x.c), precedence, at);
+            if (out.kind === "duplicate" && x.decision === "keep") {
+              // "keep separate" with a colliding website key: the separate prospect is keyed by name + location
+              const key = prospectDedupeKey({ website: null, name: out.draft.name, location: out.draft.location });
+              out = insertGroup(tx, [member], typeOf(x.c), precedence, at, { dedupeKey: key });
+            }
+            if (out.kind === "inserted") value.created.push(out.prospectId);
+            else value.duplicateKeys++;
+          });
+          // the run counts as finalised only once this transaction has committed (review A02 F2)
+          const wrote = run.inTransaction(() =>
+            tx.importRuns.finish(
+              runId,
+              { status: "succeeded", rowsIn: parsed.rows, rowsUpserted: ids.length, rowsRejected: parsed.rejected },
+              clock.nowIso(),
+            ),
+          );
+          if (!wrote) throw new ServiceError("cancelled", "Cancelled");
+        }, ctx.signal);
+        run.committed();
+      } catch (e) {
+        run.rolledBack();
+        throw e;
+      }
       if (req.saveMappingAs) await this.saveMapping(req.saveMappingAs, headers, req.mapping);
       const report: OperationReport = {
         status: "succeeded",
@@ -498,10 +507,13 @@ export class CsvImportService {
     });
   }
 
-  #matchIndex(tx: Pick<UnitOfWork, "prospects" | "records">): Map<string, number> {
-    const index = new Map<string, number>();
-    const add = (k: string, id: number) => {
-      if (!index.has(k)) index.set(k, id);
+  #matchIndex(tx: Pick<UnitOfWork, "prospects" | "records">): MatchIndex {
+    const index: MatchIndex = new Map();
+    // every holder is kept: a website key matches only a holder with the same name (D045 b)
+    const add = (k: string, id: number, name: string) => {
+      const holders = index.get(k);
+      if (!holders) index.set(k, [{ id, name }]);
+      else if (!holders.some((h) => h.id === id)) holders.push({ id, name });
     };
     let before: { createdAt: string; id: number } | undefined;
     for (;;) {
@@ -514,10 +526,10 @@ export class CsvImportService {
           name: p.name,
           postcode: zipM?.[1] ?? null,
         }))
-          add(k, p.id);
+          add(k, p.id, p.name);
         for (const l of tx.prospects.recordsOf(p.id)) {
           const r = tx.records.get(l.recordId);
-          if (r) for (const k of recordMergeKeys(r)) add(k, p.id);
+          if (r) for (const k of recordMergeKeys(r)) add(k, p.id, r.name);
         }
       }
       if (page.length < 500) break;
@@ -529,13 +541,18 @@ export class CsvImportService {
   }
 }
 
-function matchOf(r: NormalisedRecord, index: ReadonlyMap<string, number>): Omit<DbMatch, "row" | "name"> | null {
-  // priority: website host, then phone digits, then normalised name + ZIP5 (spec-R249)
+type MatchIndex = Map<string, { id: number; name: string }[]>;
+
+function matchOf(r: NormalisedRecord, index: MatchIndex): Omit<DbMatch, "row" | "name"> | null {
+  // priority: website key, then phone digits, then normalised name + ZIP5 (spec-R249); a website key matches only
+  // a holder whose name matches (D045 b)
   for (const k of recordMergeKeys(r)) {
-    const id = index.get(k);
-    if (id !== undefined) {
-      const by = k.startsWith("host:") ? "website" : k.startsWith("tel:") ? "phone" : "name_zip";
-      return { prospectId: id, by };
+    const holders = index.get(k);
+    if (!holders) continue;
+    const hit = isWebsiteKey(k) ? holders.find((h) => namesMatch(h.name, r.name)) : holders[0];
+    if (hit !== undefined) {
+      const by = isWebsiteKey(k) ? "website" : k.startsWith("tel:") ? "phone" : "name_zip";
+      return { prospectId: hit.id, by };
     }
   }
   return null;

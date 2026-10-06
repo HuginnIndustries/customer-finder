@@ -2,7 +2,7 @@
 // Trashed prospects are invisible to every read path unless the caller asks for trash (spec-R094). Layer S0.
 import { z } from "zod";
 import { isRealIsoDate } from "../../domain/decode/index.js";
-import { prospectDedupeKey } from "../../domain/dedupe/index.js";
+import { resolveProspectKey } from "../../domain/dedupe/index.js";
 import type { ProspectStatus } from "../../domain/model/index.js";
 import { PROSPECT_STATUSES, prospectTransition, ServiceError } from "../../domain/model/index.js";
 import { normaliseWebsite } from "../../domain/url/index.js";
@@ -189,7 +189,14 @@ export class PipelineService {
       });
     }
     const location = blank(p.location);
-    const dedupeKey = prospectDedupeKey({ website, name: p.name, location });
+    const prospects = this.deps.store.repos.prospects;
+    const resolved = resolveProspectKey({ website, name: p.name, location }, (k) => prospects.findByDedupeKey(k));
+    if (resolved.existing) {
+      throw new ServiceError("duplicate", "A prospect with the same website or name already exists", {
+        details: { existingId: resolved.existing.id },
+      });
+    }
+    const dedupeKey = resolved.key;
     const id = this.deps.store.repos.prospects.insertIfNew(
       {
         name: p.name.trim(),

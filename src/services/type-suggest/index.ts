@@ -10,6 +10,7 @@ import { decodeSuggestTypes, outcomeMessage, type Suggestion, type SuggestStats 
 import type { OperationReport } from "../../domain/model/index.js";
 import { ServiceError, TYPE_ID_RE } from "../../domain/model/index.js";
 import { deriveSlots, suggestTypesPrompt } from "../../domain/prompts/index.js";
+import { type Redactor, redactAndTruncate } from "../../domain/redact/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { LlmClient } from "../../ports/llm.js";
 import type { Logger } from "../../ports/logger.js";
@@ -70,6 +71,7 @@ export interface TypeSuggestDeps {
   ops: OperationManager;
   settings: SettingsService;
   catalogue: CatalogueService;
+  redactor: Redactor;
   logger?: Logger;
 }
 
@@ -143,7 +145,8 @@ export class TypeSuggestService {
         value: { suggestions: [], rejected: decoded.rejected, stats },
       };
     }
-    const message = outcomeMessage(decoded, "new types");
+    // provider texts may echo a key or a `?key=` URL: redacted and cut at 500 characters (spec-R117, review A02 F3)
+    const message = redactAndTruncate(this.deps.redactor, outcomeMessage(decoded, "new types"));
     const kind =
       decoded.kind === "cancelled"
         ? "cancelled"
@@ -175,35 +178,55 @@ export class TypeSuggestService {
       if (r === "started" || (r === "queued" && out.reclassify === "none")) out.reclassify = r;
     };
     const cat = this.deps.catalogue;
-    for (const a of approvals) {
-      if (a.action === "new_type") {
-        cat.addType(
-          { id: a.type_id, label: a.label, pluralLabel: a.plural_label, templates: [...new Set(a.web_queries)] },
-          "suggested",
-        );
-        out.created.push(a.type_id);
-        out.templatesAdded += new Set(a.web_queries).size;
-        for (const tag of a.osm_tags) {
-          note(cat.addMapping(a.type_id, { sourceId: "osm_overpass", selector: tag }).reclassify);
-          out.mappingsAdded++;
-          if (osmSelectorKept(tag)) {
-            note(cat.addMapping(a.type_id, { sourceId: "osm_extract", selector: tag }).reclassify);
-            out.mappingsAdded++;
+    // all approved items are saved in one transaction, or none (review A02 F8); the sources whose mappings changed
+    // are re-classified once, after the commit
+    const sources = new Set<string>();
+    try {
+      cat.atomically(() => {
+        for (const a of approvals) {
+          if (a.action === "new_type") {
+            cat.addType(
+              { id: a.type_id, label: a.label, pluralLabel: a.plural_label, templates: [...new Set(a.web_queries)] },
+              "suggested",
+            );
+            out.created.push(a.type_id);
+            out.templatesAdded += new Set(a.web_queries).size;
+            for (const tag of a.osm_tags) {
+              cat.addMapping(a.type_id, { sourceId: "osm_overpass", selector: tag }, { reclassify: false });
+              sources.add("osm_overpass");
+              out.mappingsAdded++;
+              if (osmSelectorKept(tag)) {
+                cat.addMapping(a.type_id, { sourceId: "osm_extract", selector: tag }, { reclassify: false });
+                sources.add("osm_extract");
+                out.mappingsAdded++;
+              }
+            }
+          } else {
+            const t = cat.getType(a.type_id);
+            if (!t.enabled) cat.updateType(a.type_id, { enabled: true });
+            out.enabled.push(a.type_id);
+            const have = new Set(t.templates.map((x) => x.template.toLowerCase()));
+            for (const q of a.web_queries) {
+              if (have.has(q.toLowerCase())) continue;
+              cat.addTemplate(a.type_id, { template: q });
+              have.add(q.toLowerCase());
+              out.templatesAdded++;
+            }
           }
         }
-      } else {
-        const t = cat.getType(a.type_id);
-        if (!t.enabled) cat.updateType(a.type_id, { enabled: true });
-        out.enabled.push(a.type_id);
-        const have = new Set(t.templates.map((x) => x.template.toLowerCase()));
-        for (const q of a.web_queries) {
-          if (have.has(q.toLowerCase())) continue;
-          cat.addTemplate(a.type_id, { template: q });
-          have.add(q.toLowerCase());
-          out.templatesAdded++;
-        }
+      });
+    } catch (e) {
+      // nothing was saved: say so, with the item that failed
+      const failed = out.created.length + out.enabled.length;
+      if (e instanceof ServiceError) {
+        throw new ServiceError(e.kind, `${e.message} — nothing was saved`, {
+          ...(e.fields ? { fields: e.fields } : {}),
+          details: { ...(e.details ?? {}), failedItem: failed, saved: [] },
+        });
       }
+      throw e;
     }
+    if (sources.size > 0) note(cat.requestReclassify([...sources]).reclassify);
     return out;
   }
 }

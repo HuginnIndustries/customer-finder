@@ -394,7 +394,8 @@ export interface RunsRepo {
 export interface ProspectsRepo {
   /** `INSERT … ON CONFLICT(dedupe_key) DO NOTHING RETURNING id` — null when the key exists. */
   insertIfNew(p: NewProspect, at: Iso): number | null;
-  findByDedupeKey(key: string): { id: number; deletedAt: Iso | null } | null;
+  /** The holder of a dedupe key (with its name, for the D045 name gate on website keys). */
+  findByDedupeKey(key: string): { id: number; name: string; deletedAt: Iso | null } | null;
   get(id: number, opts?: { includeTrashed?: boolean }): ProspectRow | null;
   list(f: {
     status?: ProspectStatus;

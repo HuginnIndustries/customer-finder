@@ -1,7 +1,7 @@
 // spec-M38 domain/records (A01) — NormalisedRecord normalisers (spec §Record normalisation, spec-R238),
 // field-precedence merge, `field_sources` map, prospect fields from a merged group (spec-R204, §Source planner).
 import { stateCode } from "../catalogue/index.js";
-import { recordMergeKeys, zip5 } from "../dedupe/index.js";
+import { isWebsiteKey, namesMatch, recordMergeKeys, zip5 } from "../dedupe/index.js";
 import type { NormalisedRecord, ProspectProvenance, RecordStatus, SourceId } from "../model/index.js";
 import { collapseWhitespace, normaliseEmail, normalisePhone } from "../text/index.js";
 import { normaliseWebsite } from "../url/index.js";
@@ -202,16 +202,28 @@ export function groupByMergeKeys<T extends { record: NormalisedRecord }>(items: 
     }
     return r;
   };
-  const seen = new Map<string, number>();
+  const union = (i: number, j: number): void => {
+    const a = find(i);
+    const b = find(j);
+    if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+  };
+  // key → earlier holders. `tel:` / `nz:` keys union with the first holder; a website key (`host:` / `page:`) only
+  // with an earlier holder whose name matches (D045 b) — holders of other names stay separate organisations.
+  const seen = new Map<string, number[]>();
   items.forEach((it, i) => {
     for (const k of recordMergeKeys(it.record)) {
-      const j = seen.get(k);
-      if (j === undefined) seen.set(k, i);
-      else {
-        const a = find(i);
-        const b = find(j);
-        if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+      const holders = seen.get(k);
+      if (holders === undefined) {
+        seen.set(k, [i]);
+        continue;
       }
+      if (!isWebsiteKey(k)) {
+        union(i, holders[0] as number);
+        continue;
+      }
+      const j = holders.find((h) => namesMatch((items[h] as T).record.name, it.record.name));
+      if (j === undefined) holders.push(i);
+      else union(i, j);
     }
   });
   const groups = new Map<number, T[]>();

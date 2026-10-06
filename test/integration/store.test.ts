@@ -1,6 +1,6 @@
 // MS6 exit gate: T-DB-01, T-DB-03..07 (T-DB-02 in ddl-probe.test.ts) + repository behaviour, backup / restore
 // identity checks and seedRecords() through the real store.
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import Database from "better-sqlite3";
@@ -499,7 +499,7 @@ describe("repositories (MS6)", () => {
     expect(r.prospects.trash(pid, AT)).toBe(true);
     expect(r.prospects.get(pid)).toBeNull();
     expect(r.prospects.get(pid, { includeTrashed: true })?.deletedAt).toBe(AT);
-    expect(r.prospects.findByDedupeKey("host:lincoln.example")).toEqual({ id: pid, deletedAt: AT });
+    expect(r.prospects.findByDedupeKey("host:lincoln.example")).toMatchObject({ id: pid, deletedAt: AT });
     expect(r.prospects.restore(pid, AT)).toBe(true);
     r.prospects.trash(pid, AT);
     expect(r.prospects.purgeTrashedBefore("2026-10-07T00:00:00.000Z")).toBe(1);
@@ -616,6 +616,45 @@ describe("repositories (MS6)", () => {
     expect(res.preRestoreBackup && existsSync(res.preRestoreBackup)).toBe(true);
     const back = track(await opener.open(file));
     expect(back.repos.config.load()?.value).toEqual({ v: "original" });
+  });
+
+  it("restore is atomic (A02 F6): a WAL-mode candidate keeps its -wal data; a failure before the rename leaves the live file untouched", async () => {
+    const opener = createSqliteStoreOpener();
+    const file = path.join(dir, "cf.sqlite3");
+    const s = await opener.open(file);
+    s.repos.config.save(1, { v: "live" });
+    s.close();
+    // a hand-made WAL-mode candidate whose latest write is only in its -wal sidecar
+    const src = path.join(dir, "src.sqlite3");
+    const w = await openSqlite(src);
+    w.close();
+    const raw = new Database(src);
+    raw.pragma("journal_mode = WAL");
+    raw.pragma("wal_autocheckpoint = 0");
+    raw
+      .prepare("INSERT INTO app_config(id, config_version, value_json) VALUES (1, 1, ?)")
+      .run(JSON.stringify({ v: "in-wal" }));
+    expect(existsSync(`${src}-wal`)).toBe(true);
+    const cand = path.join(dir, "cand.sqlite3");
+    copyFileSync(src, cand);
+    copyFileSync(`${src}-wal`, `${cand}-wal`);
+    raw.close();
+    // a failure before the rename (the pre-restore backup cannot be written): the live file is unchanged, no temp left
+    const blocker = path.join(dir, "not-a-dir");
+    writeFileSync(blocker, "x");
+    await expect(opener.restore(file, cand, { backupDir: blocker })).rejects.toThrow();
+    expect(existsSync(`${file}.restore-tmp`)).toBe(false);
+    const still = await opener.open(file);
+    expect(still.repos.config.load()?.value).toEqual({ v: "live" });
+    still.close();
+    // the real restore takes the candidate's WAL content and leaves a single rollback-journal file
+    await opener.restore(file, cand, { backupDir: path.join(dir, "backups") });
+    expect(existsSync(`${file}.restore-tmp`)).toBe(false);
+    const probe = new Database(file, { readonly: true });
+    expect(probe.pragma("journal_mode", { simple: true })).toBe("delete");
+    probe.close();
+    const back = track(await opener.open(file));
+    expect(back.repos.config.load()?.value).toEqual({ v: "in-wal" });
   });
 
   it("testkit temp-db: migrated file store, disposed cleanly", async () => {

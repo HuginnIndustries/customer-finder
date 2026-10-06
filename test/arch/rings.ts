@@ -73,6 +73,14 @@ const SERVICE_BANNED_BUILTINS = new Set([
   "dns",
   "dns/promises",
   "tls",
+  // process / code-loading escape hatches (review A02 F5)
+  "child_process",
+  "worker_threads",
+  "module",
+  "vm",
+  "cluster",
+  "inspector",
+  "inspector/promises",
 ]);
 
 const SERVER_PACKAGES = new Set(["hono", "@hono/node-server", "zod"]);
@@ -130,10 +138,30 @@ export function extractImports(source: string): ImportRef[] {
     if (m[1] === "export" && clause === undefined) continue; // `export "x"` is not valid; skip defensively
     refs.push({ specifier: m[4] as string, typeOnly: m[2] !== undefined });
   }
-  for (const m of code.matchAll(/\bimport\s*\(\s*["']([^"']+)["']\s*\)/g)) {
-    refs.push({ specifier: m[1] as string, typeOnly: false });
+  // dynamic imports and require() with a literal specifier: quotes or a backtick template without `${` (A02 F5)
+  for (const m of code.matchAll(/\bimport\s*\(\s*(?:"([^"]+)"|'([^']+)'|`([^`$]+)`)\s*\)/g)) {
+    refs.push({ specifier: (m[1] ?? m[2] ?? m[3]) as string, typeOnly: false });
+  }
+  for (const m of code.matchAll(/\brequire\s*\(\s*(?:"([^"]+)"|'([^']+)'|`([^`$]+)`)\s*\)/g)) {
+    refs.push({ specifier: (m[1] ?? m[2] ?? m[3]) as string, typeOnly: false });
   }
   return refs;
+}
+
+/**
+ * Module-loading forms the static check cannot follow (review A02 F5): `createRequire`, any `require(` and a
+ * dynamic `import(` whose specifier is not a plain literal. Forbidden in domain, ports and services.
+ */
+export function loaderHazards(source: string): string[] {
+  const code = stripComments(source);
+  const out: string[] = [];
+  if (/\bcreateRequire\b/.test(code)) out.push("createRequire");
+  if (/(?<![.\w$])require\s*\(/.test(code)) out.push("require(");
+  for (const m of code.matchAll(/\bimport\s*\(/g)) {
+    const rest = code.slice((m.index as number) + m[0].length);
+    if (!/^\s*(?:"[^"]+"|'[^']+'|`[^`$]+`)\s*\)/.test(rest)) out.push("import(<non-literal>)");
+  }
+  return out;
 }
 
 type Ring =
@@ -190,6 +218,10 @@ export function checkRings(files: readonly SourceFile[]): Violation[] {
   const violations: Violation[] = [];
   for (const f of files) {
     const from = ringOf(f.path);
+    if (from.ring === "domain" || from.ring === "ports" || from.ring === "services") {
+      for (const h of loaderHazards(f.source))
+        violations.push({ file: f.path, specifier: h, rule: `${from.ring} must not load modules dynamically (${h})` });
+    }
     for (const ref of extractImports(f.source)) {
       const v = (rule: string) => violations.push({ file: f.path, specifier: ref.specifier, rule });
       const relative = ref.specifier.startsWith(".");

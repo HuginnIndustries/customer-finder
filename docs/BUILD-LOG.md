@@ -788,3 +788,51 @@ chmod-ed 0600; rotation deletes the oldest file before a rename that would repla
 9. *Logger.* At most 5 files of ≤ 5 MB (live file + `.1`…`.4`; conservative reading of "5 × 5 MB"); files 0600,
    `logs/` 0700; `undefined` fields dropped; the reserved keys `at` / `level` / `event` cannot be overwritten by
    fields. The instance lock (spec-R007) is implemented here with unit tests; its shell behaviour T-CLI-05 is MS13.
+
+## A02 — Review fixes (code review @0a0bdc0, F1–F12; ruling D045)
+
+Spec impact recorded in [`docs/spec/amendment-A02-review-fixes.md`](spec/amendment-A02-review-fixes.md) (the big
+spec file is not regenerated). Governing decisions D043–D045 are now mirrored in `docs/decisions/DECISIONS.md` (F12).
+
+**Changes:** `domain/dedupe` (D045: `websiteKey` — `host:` for ordinary hosts, `page:<host>/<segment>` or none for
+shared hosts = `denylist@2` + `SHARED_PLATFORM_HOSTS`; `namesMatch` token-prefix gate; `resolveProspectKey`;
+`firstWinsDuplicates`), `domain/records.groupByMergeKeys` (name-gated website keys), the prospect key resolution in
+web / AI-knowledge persistence, sources `insertGroup`, CSV import (DB match) and manual add; `ProspectsRepo
+.findByDedupeKey` returns the holder's name. New `services/operations/run-finaliser.ts` (F2) used by all four run
+bodies; `SourcesRunInput.onCommitted` / `onRolledBack`. Type-suggest failures redacted + truncated and
+`OperationManager` redacts every final report (F3). Sources-mode enrichment writes fenced (F4). Ring checker (F5).
+Atomic restore through `<db>.restore-tmp` (F6). Per-batch contact dedupe (F7). All-or-nothing type approval with
+`details.failedItem` (F8). T-DOM-11 encoded secrets outside credential parameters (F9). T-OPS-02 awaits its report;
+contacts late-result test (F10). F11 gap tests.
+
+**Tests:** `test/integration/review-fixes-a02.test.ts` (14: F1 ×3, F2 ×3, F3 ×2, F4, F10, F7, F8, F11 ×2), two
+`T-DOM-04 (A02/D045)` unit tests, `T-ARCH-01 (A02 F5)`, `T-PIPE-07 (A02/D045)`, the store's atomic-restore test;
+T-DOM-11 extended. 19 new tests; suite total 389 passed, 3 skipped.
+
+**Mutation re-check** (scratch copy, each mutation reverted after its run): the four surviving mutations of the review
+are now **killed** — M10 within-run last-wins (`F1/F11 web mode within one run`), M11 redactor without the
+`encodeURIComponent` form (T-DOM-11), M13 CSV undo ignoring edits (`F11 undo keeps an edited prospect`), M14 CSV match
+ignoring linked records (`F11 DB match through a prospect's linked record`). Each fix reverted in turn is killed by its
+named test: shared host → `host:` (T-DOM-04 A02), no name gate in merge grouping / prospect keys (F1 tests), success
+flag set inside the transaction (all three F2 tests), type-suggest unredacted (F3), no central redaction (F3 safety
+net), restore by plain copy (atomic-restore test), no per-batch contact dedupe (F7), non-atomic approval (F8),
+backtick dynamic import missed (T-ARCH-01 A02). F4: removing the signal check alone survives — the transaction's own
+signal fence is a second guard; removing both is killed by the F4 test.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-PIPE-07 and T-DISC-16* used a duplicate with a different name on the same host ("Other name", "Old name"); under
+   D045 (b) those are separate organisations, so both tests now use a matching name and T-PIPE-07 gained the D045
+   case. Spec test text "a duplicate host → 409" is read as "same host and matching name".
+2. *`page:` keys are name-gated like `host:`* (D045 only says "use `page:`"): a first path segment such as
+   `wikipedia.org/wiki` or `facebook.com/pages` is shared by unrelated pages — conservative.
+3. *Shared-host matching is by dot-suffix* (as the denylist): a subdomain tenant of a platform gets `page:` with its
+   path, a bare tenant homepage no website key (merges then rely on phone / name+ZIP). The platform list is a data
+   constant in `domain/dedupe` (spec-NG7 style); `domain/dedupe` imports `heuristics/denylist.ts` (domain → domain).
+4. *Central report redaction* (F3 defence in depth) redacts only — truncation stays per provider message (spec-R117),
+   so long step lists are never cut.
+5. *Approval failure* keeps the original error kind (e.g. 409 conflict, 422 validation) with "— nothing was saved"
+   and `details {failedItem, saved: []}`; re-classification is requested once after the commit.
+6. *F4 run status:* a cancel during sources-mode enrichment still leaves the run row `succeeded` (it was committed
+   before the enrichment) while the operation reports `cancelled`; only the late writes are dropped, as spec-R141
+   requires.

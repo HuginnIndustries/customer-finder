@@ -2,7 +2,18 @@
 // numbered `user_version` migrations each in one BEGIN IMMEDIATE transaction with `user_version` / `application_id`
 // as the last statements inside it, automatic pre-migration backup (spec-R100), refusal of newer or foreign databases,
 // online backup with integrity check (spec-R099), offline restore (spec-R101). Repositories in ./repos.ts.
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import {
+  closeSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import Database from "better-sqlite3";
@@ -259,32 +270,81 @@ export function createSqliteStoreOpener(defaults: SqliteStoreOptions = {}): Sqli
       } catch (e) {
         throw new StoreOpenError("corrupt", "The backup file cannot be opened", { cause: e });
       }
+      // Atomic restore (review A02 F6): the candidate is copied through SQLite's online backup — which reads a
+      // consistent snapshot, a `-wal` sidecar of the candidate included — into `<db>.restore-tmp`, converted to a
+      // single rollback-journal file, integrity- and identity-checked, fsync-ed, and only then renamed over the live
+      // file. A crash or ENOSPC before the rename leaves the live database untouched.
+      const tmp = `${key}.restore-tmp`;
+      rmSync(tmp, { force: true });
       try {
-        let ok: unknown;
         try {
-          ok = cand.pragma("integrity_check", { simple: true });
-        } catch (e) {
-          throw new StoreOpenError("corrupt", "The backup file is not a valid database", { cause: e });
-        }
-        if (ok !== "ok") throw new StoreOpenError("corrupt", `The backup file failed integrity_check (${String(ok)})`);
-        checkIdentity(cand, supported);
-      } finally {
-        cand.close();
-      }
-      let preRestoreBackup: string | null = null;
-      if (existsSync(key)) {
-        const cur = new Database(key, { fileMustExist: true });
-        try {
-          mkdirSync(opts.backupDir, { recursive: true });
-          preRestoreBackup = path.join(opts.backupDir, `pre-restore-${isoStamp()}.sqlite3`);
-          await cur.backup(preRestoreBackup);
+          let ok: unknown;
+          try {
+            ok = cand.pragma("integrity_check", { simple: true });
+          } catch (e) {
+            throw new StoreOpenError("corrupt", "The backup file is not a valid database", { cause: e });
+          }
+          if (ok !== "ok")
+            throw new StoreOpenError("corrupt", `The backup file failed integrity_check (${String(ok)})`);
+          checkIdentity(cand, supported);
+          mkdirSync(path.dirname(key), { recursive: true });
+          await cand.backup(tmp);
         } finally {
-          cur.close();
+          cand.close();
         }
+        const copy = new Database(tmp, { fileMustExist: true });
+        try {
+          copy.pragma("journal_mode = DELETE");
+          const ok = copy.pragma("integrity_check", { simple: true });
+          if (ok !== "ok")
+            throw new StoreOpenError("corrupt", `The restored copy failed integrity_check (${String(ok)})`);
+          checkIdentity(copy, supported);
+        } finally {
+          copy.close();
+        }
+        fsyncPath(tmp);
+        let preRestoreBackup: string | null = null;
+        if (existsSync(key)) {
+          const cur = new Database(key, { fileMustExist: true });
+          try {
+            mkdirSync(opts.backupDir, { recursive: true });
+            preRestoreBackup = path.join(opts.backupDir, `pre-restore-${isoStamp()}.sqlite3`);
+            await cur.backup(preRestoreBackup);
+          } finally {
+            cur.close();
+          }
+        }
+        for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${key}${suffix}`, { force: true });
+        renameSync(tmp, key);
+        fsyncDir(path.dirname(key));
+        return { preRestoreBackup };
+      } finally {
+        rmSync(tmp, { force: true });
+        for (const suffix of ["-wal", "-shm", "-journal"]) rmSync(`${tmp}${suffix}`, { force: true });
       }
-      for (const suffix of ["-wal", "-shm"]) rmSync(`${key}${suffix}`, { force: true });
-      copyFileSync(candidatePath, key);
-      return { preRestoreBackup };
     },
   };
+}
+
+function fsyncPath(file: string): void {
+  const fd = openSync(file, "r+");
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Best effort: directory fsync is not supported on every platform (Windows). */
+function fsyncDir(dir: string): void {
+  try {
+    const fd = openSync(dir, "r");
+    try {
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+  } catch {
+    // not supported here; the rename itself is atomic
+  }
 }

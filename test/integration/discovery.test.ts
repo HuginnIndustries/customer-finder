@@ -437,7 +437,8 @@ describe("discovery: web mode (MS8)", () => {
 
   it("T-DISC-16 trashed duplicate: skipped_trashed_count 1; the trashed row is untouched", async () => {
     const t = await setup();
-    const old = t.pipeline.create({ name: "Old name", website: `https://${ORGS[0]?.host}/` });
+    // D045: a host-key collision is the same organisation only when the names match (token prefix here)
+    const old = t.pipeline.create({ name: `${ORGS[0]?.name} (old)`, website: `https://${ORGS[0]?.host}/` });
     t.trash.trash(old.id);
     const before = t.store.repos.prospects.get(old.id, { includeTrashed: true });
     t.c.llm.push(llmItems(ORGS.slice(0, 2)));
