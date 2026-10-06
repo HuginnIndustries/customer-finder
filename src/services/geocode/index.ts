@@ -109,14 +109,16 @@ export class GeocodeService {
     const q = GeocodeService.validate(text);
     const started = this.deps.clock.now().getTime();
     const out = await this.deps.geocoder.search(q, ctx.signal);
-    this.deps.usage.record({
-      operationId: ctx.id,
-      operationKind: "geocode",
-      service: "geocode",
-      provider: this.deps.endpointHost(),
-      outcome: out.kind === "ok" ? "ok" : out.kind === "cancelled" ? "cancelled" : "error",
-      durationMs: this.deps.clock.now().getTime() - started,
-    });
+    // a cache hit made no request: no egress, no usage row (spec-R129)
+    if (!(out.kind === "ok" && out.cached))
+      this.deps.usage.record({
+        operationId: ctx.id,
+        operationKind: "geocode",
+        service: "geocode",
+        provider: this.deps.endpointHost(),
+        outcome: out.kind === "ok" ? "ok" : out.kind === "cancelled" ? "cancelled" : "error",
+        durationMs: this.deps.clock.now().getTime() - started,
+      });
     if (out.kind === "cancelled") {
       return {
         report: {

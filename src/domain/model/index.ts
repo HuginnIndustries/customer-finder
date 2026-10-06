@@ -167,10 +167,20 @@ export interface SearchResult {
   retrievedAt: string; // ISO-8601 UTC, ms, "Z"
   extra?: { address?: string; phone?: string; date?: string; category?: string };
 }
+export type SearchErrorReason = "http" | "redirect" | "timeout" | "too_large" | "network";
+
 export type SearchOutcome =
   | { kind: "ok"; results: SearchResult[]; driftCount?: number }
   | { kind: "empty" }
-  | { kind: "provider_error"; provider: string; status?: number; message: string; retryable: boolean }
+  | {
+      kind: "provider_error";
+      provider: string;
+      status?: number;
+      message: string;
+      retryable: boolean;
+      /** Transport detail of the real adapters (spec-M15): `provider_error{timeout}`, `{too_large}`, … */
+      reason?: SearchErrorReason;
+    }
   | { kind: "shape_drift"; provider: string; detail: string }
   | { kind: "config_error"; cause: string }
   | { kind: "budget_exhausted" }

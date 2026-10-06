@@ -26,7 +26,13 @@ export interface GeoCandidate {
 }
 
 export type GeocodeOutcome =
-  | { kind: "ok"; candidates: GeoCandidate[]; attribution: string }
+  | {
+      kind: "ok";
+      candidates: GeoCandidate[];
+      attribution: string;
+      /** Served from the adapter's process-lifetime cache: no request was made (no usage row, spec-R129). */
+      cached?: boolean;
+    }
   | { kind: "error"; message: string; retryable: boolean }
   | { kind: "cancelled" };
 

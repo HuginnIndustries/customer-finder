@@ -721,3 +721,70 @@ with no `execArgv`.
     fallback decode (MS18, `decodeCsvBytes`) and the tabular reader's `latin1` / `windows-1252` artefacts (MS18) all
     use it, so imports of cp1252 lists and NCES latin1 files decode the same on every supported Node. +2 unit tests;
     suite total 320.
+
+## MS12 — Search, Nominatim, secrets, logger
+
+**Modules:** spec-M15 `src/adapters/search` (`SerperSearch`, `SerpApiSearch`, `GoogleCseSearch`,
+`createSearchProvider`: origins are frozen constants of the module — no origin parameter —, the requests of §Search
+provider protocol (Serper `POST /search` JSON `{q, num}` + `X-API-KEY`; SerpAPI `GET /search.json?engine=google&q&num
+&api_key`; Google `GET /customsearch/v1?key&cx&q&num=min(n,10)`), `User-Agent: customer-finder/<v>`, one undici
+`Pool` per provider with the 5 s connect timeout, a 15 s total timer, a 2 MiB streaming cap, 3xx never followed,
+every message through the shared redactor after the adapter registers its own key, responses through the pure
+normaliser), spec-M18 `src/adapters/geocoder-nominatim` (`NominatimGeocoder`: endpoint and contact read per request,
+`GET <endpoint>/search?q&format=jsonv2&addressdetails=1&limit=5`, UA `customer-finder/<v> (+<contact | "local
+install">)`, no redirects, 5 s / 10 s timeouts, 256 KiB streaming cap, ≤ 1 request/s on the injected `Clock` —
+queued, cancellable —, a process-lifetime cache keyed by endpoint + normalised text, defensive zod parsing),
+spec-M17 `src/adapters/secrets` (`KeychainSecretStore` over a `KeyringBackend` — production `@napi-rs/keyring`
+`Entry` / `findCredentials`, service `customer-finder`, account = slot —, `FileSecretStore` (`secrets.json`, temp
+file `wx` 0600 + fsync + rename, data dir 0700, group/other-readable file refused with a chmod fix-it),
+`UnavailableSecretStore`, `probeKeychain`, `openSecretStore`, `moveSecrets`), spec-M19 rest of `src/adapters/system`
+(`JsonlLogger`, `SystemClock`, `RandomIds`, `acquireInstanceLock`). Domain / ports: `SearchOutcome.provider_error`
+gained optional `reason` (`http | redirect | timeout | too_large | network`); `GeocodeOutcome.ok` gained optional
+`cached`; the geocode service writes no usage row for a cache hit.
+
+**Tests:** T-SRCH-01, T-SRCH-02, T-SRCH-03, T-SRCH-08, T-SRCH-09, T-SRCH-10, T-SRCH-11, T-SRCH-12, T-SEC-07, T-KIT-01
+(the shared contract on each of the three real adapters under MockAgent), T-LOC-02, T-LOC-03, T-LOC-04, T-LOC-07,
+T-LOC-08, T-KIT-03 (Geocoder contract on the real adapter; SecretStore contract on the keychain store and the file
+store), T-SEC-05, T-SEC-06, + T-LOC-05 on the real adapter, response-cap / parsing, cancel, keychain error texts,
+logger redaction / verbose gate / rotation / failure, clock, ids, instance lock. 50 new tests + 3 opt-in (skipped);
+suite total 370 passed, 3 skipped. Mutation check (restored by content): message redaction and key registration
+(T-SRCH-08), streaming caps (T-SRCH-11, Nominatim cap test), rate limit (T-LOC-03), cache (T-LOC-07/08), file-mode
+refusal (T-SEC-05), source deletion on switch (T-SEC-05), keychain probe (T-SEC-06), verbose gate — all killed.
+Survivors are deliberate double guards: the adapter redacts both the caught error and the final message; the logger
+redacts each field and the serialised line (removing both is killed); the secrets temp file is created 0600 and
+chmod-ed 0600; rotation deletes the oldest file before a rename that would replace it anyway.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Keychain tests never touch the developer's keychain (owner rule).* The keychain store is tested through the
+   shared contract over an in-memory `KeyringBackend`; the same contract against the real OS keychain (throw-away
+   service `customer-finder-test-<uuid>`, entries removed afterwards) runs only with `CF_TEST_REAL_KEYCHAIN=1` and is
+   **skipped** in CI and by default. T-SEC-05's "CI on all 3 OS; Linux with a Secret Service" is therefore not run
+   yet: it needs a CI change (a Secret Service on the Linux runner, the PR matrix for macOS / Windows) and belongs with
+   spike spec-SP6 (keychain matrix). The `@napi-rs/keyring` wrapper (`napiKeyring`) is type-checked and its module
+   load is T-ARCH-04.
+2. *`auto` without a keychain.* Every operation — `list` included — fails with the spec-R021 `config_error`, and an
+   explicit `keychain` choice without a working keychain behaves the same. `SettingsService.init()` calls `list()` at
+   start, so the app container (MS13) must open the store before `init` and surface the error instead of failing to
+   start (logged here for MS13). The backend switch (spec-R022) is `moveSecrets(from, to)`: copy, verify each value,
+   then delete from the old backend; wiring it to `secrets.backend` changes is MS13 (app container).
+3. *Slot names* are validated as `llm|search:[a-z0-9_]{1,40}`; foreign accounts under the keychain service (e.g. a
+   left-over probe entry) are never listed.
+4. *File layout:* `{"version": 1, "secrets": {slot: value}}`, keys sorted. An unreadable / non-JSON / wrong-layout
+   file is a `config_error` naming the path (never silently treated as empty).
+5. *Nominatim timeouts.* spec-R043 names "the configured-endpoint timeouts" without values; the adapter uses connect
+   5 s / total 10 s (the `fetch.*` defaults). The rate limiter and the cache are per adapter instance; "process-wide"
+   holds because the app constructs exactly one. A cancelled queued request keeps its reserved slot (the next request
+   still waits — conservative). Only `ok` outcomes are cached.
+6. *Geocode usage on a cache hit.* spec-R129 meters egress attempts; a cache hit makes none, so `GeocodeService`
+   writes no row for an `ok` outcome with `cached: true` (MS10 wrote one per resolve). T-LOC-08 asserts one row for
+   the first resolve and none for the cached repeat.
+7. *Search error detail.* Transport failures are `provider_error` with `reason` (`timeout` retryable, `too_large` not,
+   `network` retryable), a 3xx is `reason: "redirect"`, non-retryable; a non-JSON 2xx body is `shape_drift`. The
+   adapters write no `api_usage` rows (discovery, contacts and the settings test already do, per call).
+8. *T-SRCH-10* runs on Vitest fake timers (`setTimeout` / `clearTimeout`), which drive both MockAgent's `delay(20 s)`
+   and the adapter's 15 s timer — no real 15 s wait; the result is unsettled at 14.9 s and `provider_error{timeout}`
+   right after 15 s.
+9. *Logger.* At most 5 files of ≤ 5 MB (live file + `.1`…`.4`; conservative reading of "5 × 5 MB"); files 0600,
+   `logs/` 0700; `undefined` fields dropped; the reserved keys `at` / `level` / `event` cannot be overwritten by
+   fields. The instance lock (spec-R007) is implemented here with unit tests; its shell behaviour T-CLI-05 is MS13.
