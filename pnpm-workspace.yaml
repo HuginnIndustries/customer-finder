@@ -1,0 +1,6 @@
+# Build-script policy (spec §Locked Stack, review F02): every dependency lifecycle script in the tree is
+# reviewed and denied. No package is approved. No minimumReleaseAge override is committed (PH28).
+allowBuilds:
+  "@google/genai": false
+  protobufjs: false
+  fsevents: false

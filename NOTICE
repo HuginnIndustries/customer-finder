@@ -1,0 +1,11 @@
+customer-finder
+Copyright 2026 HuginnIndustries
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+It is a standalone reimplementation of the "Customer Finder" feature of Aimbroidery
+(TheAmericanMaker/Aimbroidery @ afa2416). No Aimbroidery source code is included; the v1 prompt
+texts appear only as test fixtures under test/fixtures/ and are not part of any build output.
+
+Data obtained with this software may carry its own terms, shown with each record: OpenStreetMap data
+is (c) OpenStreetMap contributors and available under the Open Database License (ODbL-1.0).
