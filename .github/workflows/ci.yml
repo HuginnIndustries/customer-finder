@@ -33,7 +33,9 @@ jobs:
         shell: bash
         run: |
           npm install --global --force corepack@0.34.6   # --force: Windows runners ship a yarn shim corepack replaces
-          corepack enable
+          # run the pinned corepack explicitly: on Windows the Node toolcache dir precedes the npm prefix on PATH, so a
+          # bare `corepack` is Node's bundled release (on 22.19.0 it cannot start pnpm 12)
+          npx --yes corepack@0.34.6 enable
           pnpm --version
         env:
           COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
@@ -68,7 +70,9 @@ jobs:
         shell: bash
         run: |
           npm install --global --force corepack@0.34.6   # --force: Windows runners ship a yarn shim corepack replaces
-          corepack enable
+          # run the pinned corepack explicitly: on Windows the Node toolcache dir precedes the npm prefix on PATH, so a
+          # bare `corepack` is Node's bundled release (on 22.19.0 it cannot start pnpm 12)
+          npx --yes corepack@0.34.6 enable
           pnpm --version
         env:
           COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
