@@ -1184,3 +1184,48 @@ removed → T-SRV-04 and T-SRV-14 fail; `Sec-Fetch-Site` check removed → T-SRV
     only connections are the test client's to the server port.
 13. *Graceful shutdown* waits 50 ms after cancelling the operations so their abort handlers finalise run rows before
     the database closes.
+
+## Live smoke (2026-10-06)
+
+The first live end-to-end run of the built CLI (`dist/cli/main.js`) against the real key-free sources, Kansas (KS),
+in a throw-away data directory (`CUSTOMER_FINDER_HOME=$TMPDIR/cf-live`, `secret backend file`, `network.contact` set),
+sequential, one download per artefact (plus one capture download each for the fixtures). No paid search API was called
+(no keys). Overpass and NPI were opted in for one tiny query each and switched off again. Tests still never touch the
+network: the captures are trimmed into `test/fixtures/sources/live/` (README there: URLs, date, trimming) and replayed
+offline.
+
+| Source | Before fix: rows in / upserted / rejected | After fix | Time | Issue → fix |
+|---|---|---|---|---|
+| `usgs_structures` KS (7 layers, 1 page each) | 2 776 / **0 / 2 776** | 2 776 / 2 776 / 0 | 40 s | live ArcGIS attributes are lower case (`name`, `permanent_identifier`, …; upper case only in `fieldAliases`) → keys upper-cased in `rows()`, fixture `layer16_ks_page0.json` re-keyed to the live shape (LIVE-USGS-01); `exceededTransferLimit` is `true` while more remain and **absent** on a last page (pagination confirmed) |
+| `nces_ccd` KS (listing + school + LEA + 2 EDGE) | 1 699 / 1 699 / 0, LEA join **skipped** (`field count 34 != 23`), 3 PW/MH/FM agencies imported | 1 696 / 1 696 / 0; EDGE school 1 342 + LEA 338 patched (geo 1 680 / 1 696) | 43–68 s | EDGE LEA layout measured: 34 fields, LEAID 0, CNTY 8, LAT 10, LON 11 → `EDGE_LEA_FIELDS` + per-file layout (LIVE-CCD-01); national files leaked rows whose LSTATE is not a US state code (normalised `state` empty passed the old "other state" filter) → adapters expose `rowState()` and the service scopes on the raw code **before** normalising |
+| `nces_pss` KS | 165 / 165 / 0 | same | 5 s | none (no website column in PSS — expected) (LIVE-PSS-01) |
+| `ipeds_hd` KS | 148 / 79 / 69 (69 = inactive rows of **every** state; 3 = FM/PW/MH colleges) | 77 / 76 / 1 | 2 s | same national-file scoping fix; `IALIAS` is `\|`-separated → split into several alt names (LIVE-IPEDS-01/02) |
+| `irs_bmf` KS + 990-N | 18 473 / 18 473 / 0, 990-N join **skipped** (`field count 27 != 26`) | 18 473 / 18 473 / 0; 990-N patched 8 982 (1 853 websites, 60 e-mails, 8 948 officers) | 45–93 s | the 285 MB 990-N file has 5 malformed rows out of 1.55 M (unescaped `\|` in website / DBA) and 2 leading empty lines; the reader failed the whole join on the first → for headerless fixed-count files the **first** row decides the layout, later odd rows are skipped unless > 1 in 1 000 (min. 10) (`MALFORMED_MIN`; contract test + LIVE-990N-01); the field order of the data dictionary is confirmed |
+| `osm import KS` (Geofabrik 116 470 419 B) | 29 813 / 29 813 / 0 | — | 38.5 s wall incl. download, peak RSS 345 MB | none; 17 800 records have no `addr:state` (geo-located, discovery uses the bbox) |
+| `locate "Emporia, KS"` (Nominatim) | 1 candidate, relation 129669 | — | 0.4 s | none; live jsonv2 adds `licence`, `place_rank`, `importance`, `name`, `ISO3166-2-lvl4` — tolerated (LIVE-LOC-01 + the geocoder contract on the capture) |
+| `discover --mode sources` (school, church, nonprofit, public_safety, government, college, food_drink) | 267 suggested, 50 inserted (cap), 217 more | — | 2.9 s (+ 33 homepage fetches, 10 ok, 23 skipped) | see the duplicate observation below |
+| Overpass (public, opted in; `food_drink` in relation 129669) | status ok → **504** (dispatcher timeout, HTML) → retry after 30 s → 200, 46 elements (37 nodes, 9 way centres) | — | 41.8 s | none — the 504 backoff worked live (LIVE-OVP-01 replays status / 504 / 200 and the exact query). 7 requests in total incl. the capture, ≥ 30 s apart (spec-SP9 budget 10) |
+| NPI (opted in; `Dentist` in Emporia, KS) | 1 page, 9 NPI-2 organisations | — | 1.1 s | none — `result_count`, string `number`, `enumeration_type`, `Dentist` taxonomy confirmed (LIVE-NPI-01) |
+| `records search`, `export prospects --csv` | ok (50 rows + `.ATTRIBUTION.txt`, ODbL notice) | — | < 1 s | none |
+| `datasets remove … --state KS` then `datasets import …` | **"Up to date", 0 rows** — the data was gone and could not be re-imported until the publisher changed the file | re-imported | — | the up-to-date checks compared with the last succeeded run even after a removal → `#lastForUpToDate` ignores it when the scope has no live records (`RecordsRepo.countLive`) (LIVE-REMOVE-01); state scopes also own stateless records their runs upserted, so the FM/PW/MH rows leaked by an earlier import are removed / marked stale (LIVE-REMOVE-02) |
+
+**Spikes / open questions answered:** spec-SP8 (dataset layout capture: CCD listing JSON shape — `selectionGroupModels…files[].fileURL`, absolute `https://nces.ed.gov/ccd/data/zip/…`; the year after the pinned one answers 200 with no files —, EDGE LEA layout, 990-N field order, USGS `exceededTransferLimit`, NPI field names and the `Dentist` query) and A01-OQ1 are closed; the dataset / USGS / Nominatim / Overpass / NPI half of arch-OQ4 (live response shapes) is closed; spec-SP9 partly (POST `data=` accepted, the relation-area query form, the live `/api/status` text "Rate limit: 4 / 4 slots available now." and the HTML 504; the bbox form and a JSON `remark` were not seen); spec-SP10 Kansas data point above (Texas not run). **Still open:** mech-OQ2 / spec-PP1 (paid search envelopes, no keys), the CMS hospital CSV URL (RM4).
+
+**Data-quality observations for the owner (not changed):**
+
+1. *Cross-source duplicates in discovery.* Merge keys are website host, phone and name + ZIP (D045); OSM objects
+   imported from USGS GeoNames have no address, so "Emporia Fire Department Station 1/2", "Emporia Police Department",
+   "Flint Hills Technical College" appear twice (dataset + OSM) — 5 pairs in 95 prospects. A name + distance (≈ 150 m)
+   merge key would catch them; that is a D045 change, left for a decision.
+2. *Catalogue mapping choices visible live:* USGS layer 3 (post offices) and OSM `amenity=community_centre` (e.g.
+   "Emporia Senior Center") land in **government**; OSM `amenity=college` on single buildings ("Morse Hall Complex")
+   in **college**; IRS 990-N websites sometimes point at a parent (Beta Alpha Psi → `emporia.edu`).
+3. *Shared-host websites:* every USD 253 school in CCD carries `usd253.org/<path>`; D045 b keeps them apart by name
+   (works), but contact finding will crawl the same district site for each.
+4. *Coverage:* BMF has no phone / coordinates (records match the area by city / ZIP); PSS has no websites; 720 KS BMF
+   rows have no mapped type (unmapped NTEE codes).
+
+**Tests:** `test/integration/live-shapes.test.ts` (LIVE-USGS-01, LIVE-CCD-01, LIVE-IPEDS-01/02, LIVE-PSS-01,
+LIVE-990N-01, LIVE-REMOVE-01/02), the TabularReader contract case "isolated malformed rows skipped …", LIVE-LOC-01 and
+the geocoder contract over the capture, LIVE-OVP-01, LIVE-NPI-01. Each fix was mutation-checked (fix reverted → the
+named test fails, restored by content).

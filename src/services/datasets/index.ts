@@ -312,7 +312,7 @@ export class DatasetsService {
     const downloader = osm.downloader(base);
     const art: Artifact = { url: extractUrl(base, region), kind: "pbf", role: "records" };
     const scope = { region };
-    const last = store.repos.importRuns.lastSucceeded("osm_extract", scope);
+    const last = this.#lastForUpToDate("osm_extract", scope);
     const heads = new Map<string, HeadInfo>();
     const empty = { rowsIn: 0, rowsUpserted: 0, rowsRejected: 0, rowsStale: 0 };
     try {
@@ -523,6 +523,17 @@ export class DatasetsService {
     });
   }
 
+  /**
+   * The last succeeded run of a scope as the baseline of the up-to-date checks (spec-R235) — null once the scope has
+   * no live records (removed with `datasets remove` / `osm remove`): unchanged files must then be imported again, not
+   * answered "Up to date" over an empty scope (live smoke 2026-10-06).
+   */
+  #lastForUpToDate(sourceId: SourceId, scope: { state?: string; region?: string }) {
+    const { store } = this.deps;
+    if (store.repos.records.countLive(sourceId, scope) === 0) return null;
+    return store.repos.importRuns.lastSucceeded(sourceId, scope);
+  }
+
   async #run(
     ctx: OperationContext,
     adapter: DatasetAdapter,
@@ -604,7 +615,7 @@ export class DatasetsService {
     // ---- HEAD every artefact (spec-R235): validators + announced sizes. REST queries have no HEAD (always imported).
     const heads = new Map<string, HeadInfo>();
     const scope = { state: st };
-    const last = store.repos.importRuns.lastSucceeded(sourceId, scope);
+    const last = this.#lastForUpToDate(sourceId, scope);
     if (!rest) {
       try {
         for (const a of artifacts) {
@@ -777,8 +788,10 @@ export class DatasetsService {
           ctx.progress("rows", { state: st, upserted: res.rowsUpserted });
         };
         for await (const row of adapter.rows(a, file.path, signal, dctx)) {
+          // national file: rows of other states / territories are out of scope (raw code first, then the record's)
+          if (adapter.rowState && adapter.rowState(row, a) !== st) continue;
           const rec = adapter.normalise(row, a);
-          if (rec && rec.state !== undefined && rec.state !== st) continue; // national file: other states are out of scope
+          if (rec && rec.state !== undefined && rec.state !== st) continue;
           res.rowsIn++;
           if (!rec) {
             res.rowsRejected++;

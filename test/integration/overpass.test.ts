@@ -29,6 +29,9 @@ const STATUS_WAIT = fx("status-wait.txt");
 const STATUS_300 = STATUS_WAIT.replace("in 45 seconds", "in 300 seconds");
 const BODY_200 = fx("interpreter-200.json");
 const BODY_504 = fx("interpreter-504.txt");
+/** Live captures of the 2026-10-06 smoke test (test/fixtures/sources/live/README.md). */
+const LIVE = path.resolve(import.meta.dirname, "../fixtures/sources/live/overpass");
+const live = (f: string) => readFileSync(path.join(LIVE, f), "utf8");
 const ORIGIN = "https://overpass-api.de";
 const DAY = 24 * 60 * 60 * 1000;
 
@@ -247,6 +250,33 @@ describe("MS20b Overpass (spec-M44)", () => {
     const p2 = r2.src.sent.filter((s) => s.method === "POST").map((s) => s.at);
     expect(p2).toHaveLength(3);
     for (let i = 1; i < p2.length; i++) expect((p2[i] ?? 0) - (p2[i - 1] ?? 0)).toBeGreaterThanOrEqual(30_000);
+  });
+
+  it("LIVE-OVP-01 live shapes: /api/status text, the HTML 504 (dispatcher timeout) then the JSON 200 with node + way-center elements", async () => {
+    const a = scripted(
+      [
+        { status: 504, body: live("interpreter-504.html") },
+        { status: 200, body: live("interpreter-200-emporia-food_drink.json") },
+      ],
+      live("status.txt"),
+    );
+    const r = await rig({ api: a });
+    const FOOD = sel("food_drink", { key: "amenity", values: ["restaurant", "cafe", "bar", "pub", "fast_food"] });
+    const out = await r.src.query({ ...EMPORIA_AREA, osmRelationId: 129669 }, [FOOD], sig());
+    expect(out.kind).toBe("ok");
+    if (out.kind !== "ok") return;
+    // the exact union query the live server answered
+    const body = new URLSearchParams(posts(a)[1]?.body ?? "").get("data");
+    expect(body).toBe(live("query-emporia-food_drink.txt"));
+    expect(out.records).toHaveLength(46);
+    expect(out.dataTimestamp).toBe("2026-10-06T13:03:34Z");
+    const dq = out.records.find((x) => x.sourceKey === "node/1408027130");
+    expect(dq).toMatchObject({ name: "Dairy Queen", city: "Emporia", state: "KS", postcode: "66801" });
+    expect(dq?.phone).toMatch(/^\+1620\d{7}$/);
+    expect(dq?.website).toMatch(/^https:\/\/www\.dairyqueen\.com\//);
+    const way = out.records.find((x) => x.sourceKey === "way/264422290");
+    expect(way).toMatchObject({ name: "Taqueria el Marmol", street: "23 East 6th Avenue" });
+    expect(way?.lat).toBeCloseTo(38.4047575, 6);
   });
 
   it("T-OVP-07 daily caps: after 50 requests in 24 h the 51st is skipped_budget; 500/day on the public host → 422; meter 50/50", async () => {

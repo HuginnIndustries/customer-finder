@@ -286,6 +286,8 @@ export interface RecordsRepo {
   replaceClassification(sourceId: SourceId, rows: readonly { recordId: number; orgTypeId: string }[]): void;
   setImportTypes(rows: readonly { recordId: number; orgTypeId: string }[]): void;
   typesOf(recordId: number): { orgTypeId: string; via: "mapping" | "import" }[];
+  /** Non-stale records of a dataset scope / OSM region (0 after a removal: the up-to-date checks then re-import). */
+  countLive(sourceId: SourceId, scope: { state?: string; region?: string }): number;
   /** Removal of a dataset scope / OSM region: unlinked records deleted, linked ones marked stale (spec-R239). */
   removeScope(
     sourceId: SourceId,

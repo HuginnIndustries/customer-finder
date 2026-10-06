@@ -78,6 +78,13 @@ export interface DatasetAdapter {
   /** Pure; `null` = filtered. */
   normalise(row: Record<string, string> | string[], artifact: Artifact): NormalisedRecord | null;
   /**
+   * The row's raw state / territory code (upper case; `""` when the row has none). National files (CCD, PSS, IPEDS)
+   * are scoped on it **before** `normalise`, so rows of other states — and of territories outside the US state list
+   * (FM, PW, MH), whose normalised `state` is empty — neither leak into a state's import nor count as its rejects
+   * (live smoke 2026-10-06).
+   */
+  rowState?(row: Record<string, string> | string[], artifact: Artifact): string;
+  /**
    * EDGE, 990-N joins. MS18 shape (docs/BUILD-LOG.md §MS18): the adapter streams one downloaded `join` artefact and
    * yields patches for records of this run (`keys` = the source keys the run upserted); the service applies them in
    * its own transactions (the store's transactions are synchronous, a join streams a file).

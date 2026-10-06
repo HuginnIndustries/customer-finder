@@ -69,6 +69,11 @@ abstract class TabularAdapter implements DatasetAdapter {
     ctx?: DownloadContext,
   ): Promise<Artifact[]>;
   abstract normalise(row: Row, artifact: Artifact): NormalisedRecord | null;
+  /** The column holding the row's raw state / territory code (national files are scoped on it). */
+  protected abstract readonly stateColumn: string;
+  rowState(row: Row): string {
+    return s(row, this.stateColumn).toUpperCase();
+  }
   rows(artifact: Artifact, file: string, signal: AbortSignal): AsyncIterable<Row> {
     return this.deps.reader.rows(file, artifact, signal);
   }
@@ -132,6 +137,16 @@ export const EDGE_BASE = "https://nces.ed.gov/programs/edge/data/";
 export const EDGE_PINNED = { school: "EDGE_GEOCODE_PUBLICSCH_2425.zip", lea: "EDGE_GEOCODE_PUBLICLEA_2425.zip" };
 /** EDGE public-school geocode file: headerless, pipe, 23 fields (measured); NCESSCH 0, CNTY 9, LAT 12, LON 13. */
 export const EDGE_FIELDS = 23;
+/**
+ * EDGE public-LEA geocode file: headerless, pipe, 34 fields — measured live 2026-10-06 (A01-OQ1 / spec-SP8 closed;
+ * the spec had assumed the school layout): LEAID 0, NAME 1, …, CNTY 8, NMCNTY 9, LAT 10, LON 11, then CBSA … and
+ * 13 locale-share columns.
+ */
+export const EDGE_LEA_FIELDS = 34;
+const EDGE_LAYOUT = {
+  school: { key: 0, cnty: 9, lat: 12, lon: 13 },
+  lea: { key: 0, cnty: 8, lat: 10, lon: 11 },
+} as const;
 const SCH_COLS = [
   "NCESSCH",
   "SCH_NAME",
@@ -149,6 +164,7 @@ const LEA_COLS = ["LEAID", "LEA_NAME", "LSTREET1", "LCITY", "LSTATE", "LZIP", "P
 export class NcesCcdAdapter extends TabularAdapter {
   readonly id = "nces_ccd" as const;
   readonly hosts = [NCES_HOST];
+  protected readonly stateColumn = "LSTATE";
   async resolve(_scope: { states?: string[] }, signal: AbortSignal, ctx?: DownloadContext): Promise<Artifact[]> {
     const found = await this.#listing(signal, ctx);
     const vintage = found.vintage;
@@ -182,13 +198,13 @@ export class NcesCcdAdapter extends TabularAdapter {
         role: "join",
         required: true,
       },
-      // layout NOT measured (A01-OQ1 → spec-SP8; assumed = the school file): a mismatch fails only this join
+      // layout measured live 2026-10-06 (34 fields); a mismatch fails only this join
       {
         url: EDGE_BASE + EDGE_PINNED.lea,
         kind: "zip",
         innerPath: /^EDGE_GEOCODE_PUBLICLEA_\w*\.TXT$/i,
         delimiter: "|",
-        fieldCount: EDGE_FIELDS,
+        fieldCount: EDGE_LEA_FIELDS,
         encoding: "latin1",
         role: "join",
         required: false,
@@ -267,15 +283,16 @@ export class NcesCcdAdapter extends TabularAdapter {
     });
   }
   async *join(file: { artifact: Artifact; path: string }, keys: ReadonlySet<string>, signal: AbortSignal) {
+    const at = /PUBLICLEA/i.test(file.artifact.url) ? EDGE_LAYOUT.lea : EDGE_LAYOUT.school;
     for await (const row of this.deps.reader.rows(file.path, file.artifact, signal)) {
       if (!Array.isArray(row)) continue;
-      const key = (row[0] ?? "").trim();
+      const key = (row[at.key] ?? "").trim();
       if (!keys.has(key)) continue;
-      const lat = num(row[12]);
-      const lon = num(row[13]);
+      const lat = num(row[at.lat]);
+      const lon = num(row[at.lon]);
       if (lat === undefined || lon === undefined || Math.abs(lat) > 90 || Math.abs(lon) > 180) continue;
       const patch: RecordPatch = { sourceKey: key, set: { lat, lon } };
-      const cnty = (row[9] ?? "").trim();
+      const cnty = (row[at.cnty] ?? "").trim();
       if (patch.set && /^\d{5}$/.test(cnty)) patch.set.countyFips = cnty;
       yield patch;
     }
@@ -288,6 +305,7 @@ export const PSS_URL = "https://nces.ed.gov/surveys/pss/zip/pss2324_pu_csv.zip";
 export class NcesPssAdapter extends TabularAdapter {
   readonly id = "nces_pss" as const;
   readonly hosts = [NCES_HOST];
+  protected readonly stateColumn = "PSTABB";
   async resolve(): Promise<Artifact[]> {
     return [
       {
@@ -337,6 +355,7 @@ export const IPEDS_URL = "https://nces.ed.gov/ipeds/complete-data-files/HD2025.z
 export class IpedsHdAdapter extends TabularAdapter {
   readonly id = "ipeds_hd" as const;
   readonly hosts = [NCES_HOST];
+  protected readonly stateColumn = "STABBR";
   async resolve(): Promise<Artifact[]> {
     return [
       {
@@ -368,7 +387,11 @@ export class IpedsHdAdapter extends TabularAdapter {
   normalise(row: Row): NormalisedRecord | null {
     if (ipedsStatus(s(row, "CYACTIVE")) !== "open") return null;
     const unitid = s(row, "UNITID");
-    const alias = s(row, "IALIAS");
+    // IALIAS lists several aliases separated by `|` (live HD2025: "COM-FSM|COMFSM|COM-FSM National|Sharks")
+    const aliases = s(row, "IALIAS")
+      .split("|")
+      .map((x) => x.trim())
+      .filter((x) => x !== "");
     const sector = num(s(row, "SECTOR"));
     const codes: Record<string, string | number> = { unitid };
     if (sector !== undefined) codes.sector = sector;
@@ -376,7 +399,7 @@ export class IpedsHdAdapter extends TabularAdapter {
       sourceId: "ipeds_hd",
       sourceKey: unitid,
       name: s(row, "INSTNM"),
-      altNames: alias ? [alias] : undefined,
+      altNames: aliases.length > 0 ? aliases : undefined,
       street: opt(s(row, "ADDR")),
       city: opt(s(row, "CITY")),
       state: opt(s(row, "STABBR")),
@@ -406,6 +429,7 @@ export const bmfUrl = (state: string) => `https://www.irs.gov/pub/irs-soi/eo_${s
 export class IrsBmfAdapter extends TabularAdapter {
   readonly id = "irs_bmf" as const;
   readonly hosts = [...IRS_HOSTS];
+  protected readonly stateColumn = "STATE";
   async resolve(scope: { states?: string[] }): Promise<Artifact[]> {
     const states = scope.states ?? [];
     return [
@@ -502,6 +526,9 @@ export class UsgsStructuresAdapter implements DatasetAdapter {
   readonly id = "usgs_structures" as const;
   readonly hosts = [USGS_HOST];
   constructor(private readonly deps: DatasetAdapterDeps) {}
+  rowState(row: Row): string {
+    return s(row, "STATE").toUpperCase();
+  }
   async resolve(scope: { states?: string[] }): Promise<Artifact[]> {
     return (scope.states ?? []).flatMap((st) =>
       USGS_LAYERS_V1.map((layer): Artifact => ({ url: usgsQueryUrl(layer, st, 0), kind: "rest", role: "records" })),
@@ -532,9 +559,12 @@ export class UsgsStructuresAdapter implements DatasetAdapter {
         attributes?: Record<string, unknown>;
         geometry?: { x?: number; y?: number };
       }[]) {
+        // Attribute keys are matched case-insensitively: the live service answers lowercase field names
+        // (`name`, `permanent_identifier`, …; the uppercase forms are only the `fieldAliases`), older layers and the
+        // documentation use uppercase. `normalise` reads the upper-cased key (live smoke 2026-10-06).
         const out: Record<string, string> = { __layer: layer };
         for (const [k, v] of Object.entries(f.attributes ?? {}))
-          out[k] = v === null || v === undefined ? "" : String(v);
+          out[k.toUpperCase()] = v === null || v === undefined ? "" : String(v);
         if (typeof f.geometry?.x === "number" && typeof f.geometry?.y === "number") {
           out.__x = String(f.geometry.x);
           out.__y = String(f.geometry.y);

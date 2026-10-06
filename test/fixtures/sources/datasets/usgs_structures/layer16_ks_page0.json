@@ -8,16 +8,16 @@
  "features": [
   {
    "attributes": {
-    "NAME": "Emporia Fire Department Station 1",
-    "ADDRESS": "119 East 6th Avenue",
-    "CITY": "Emporia",
-    "STATE": "KS",
-    "ZIPCODE": "66801",
-    "FCODE": 74026,
-    "FTYPE": 740,
-    "GNIS_ID": "0",
-    "LOADDATE": 1700000000000,
-    "PERMANENT_IDENTIFIER": "00000000-0000-4000-8000-000000000001"
+    "name": "Emporia Fire Department Station 1",
+    "address": "119 East 6th Avenue",
+    "city": "Emporia",
+    "state": "KS",
+    "zipcode": "66801",
+    "fcode": 74026,
+    "ftype": 740,
+    "gnis_id": "0",
+    "loaddate": 1700000000000,
+    "permanent_identifier": "00000000-0000-4000-8000-000000000001"
    },
    "geometry": {
     "x": -96.181,
@@ -26,16 +26,16 @@
   },
   {
    "attributes": {
-    "NAME": "Lyon County Fire District 2",
-    "ADDRESS": "1 Rural Route",
-    "CITY": "Americus",
-    "STATE": "KS",
-    "ZIPCODE": "66835",
-    "FCODE": 74026,
-    "FTYPE": 740,
-    "GNIS_ID": "0",
-    "LOADDATE": 1700000000000,
-    "PERMANENT_IDENTIFIER": "00000000-0000-4000-8000-000000000002"
+    "name": "Lyon County Fire District 2",
+    "address": "1 Rural Route",
+    "city": "Americus",
+    "state": "KS",
+    "zipcode": "66835",
+    "fcode": 74026,
+    "ftype": 740,
+    "gnis_id": "0",
+    "loaddate": 1700000000000,
+    "permanent_identifier": "00000000-0000-4000-8000-000000000002"
    },
    "geometry": {
     "x": -96.26,

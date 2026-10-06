@@ -70,6 +70,22 @@ export function tabularReaderContract(name: string, make: () => TabularReader): 
       expect(f).toEqual({ kind: "schema_drift", message: "schema_drift: field count 22 != 23" });
     });
 
+    it("headerless file: isolated malformed rows skipped (live 990-N); > 1 in 1 000 (min. 10) → schema_drift", async () => {
+      const a: Artifact = { url: "https://apps.irs.gov/p.txt", kind: "txt", delimiter: "|", fieldCount: 3 };
+      const good = (i: number) => `${i}|b|c`;
+      const sparse = ["1|b|c", "2|b|c|extra", ...Array.from({ length: 50 }, (_, i) => good(i + 3)), "x|y"];
+      const rows = await all(make().rows(writeTemp(tmp, "sparse.txt", sparse.join("\r\n")), a, sig()));
+      expect(rows.length).toBe(51);
+      expect(rows.every((r) => (r as string[]).length === 3)).toBe(true);
+      // 10 malformed rows among 60: drift (the 10th trips the rule)
+      const dense = [...Array.from({ length: 50 }, (_, i) => good(i)), ...Array.from({ length: 10 }, () => "x|y")];
+      const f = await tabularFailure(all(make().rows(writeTemp(tmp, "dense.txt", dense.join("\r\n")), a, sig())));
+      expect(f).toEqual({ kind: "schema_drift", message: "schema_drift: field count 2 != 3" });
+      // 9 malformed rows are still tolerated (below the minimum)
+      const nine = [...Array.from({ length: 50 }, (_, i) => good(i)), ...Array.from({ length: 9 }, () => "x|y")];
+      expect((await all(make().rows(writeTemp(tmp, "nine.txt", nine.join("\r\n")), a, sig()))).length).toBe(50);
+    });
+
     it("missing required column → schema_drift naming it", async () => {
       const csv = readFileSync(fx("datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.csv"), "latin1")
         .split("\r\n")

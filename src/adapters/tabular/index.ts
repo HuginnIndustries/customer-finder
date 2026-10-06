@@ -56,6 +56,9 @@ async function* decode(source: AsyncIterable<Buffer>, encoding: string): AsyncGe
   if (tail !== "") yield tail;
 }
 
+/** Malformed rows of a headerless fixed-width-count file tolerated before the 1-in-1 000 drift rule applies. */
+export const MALFORMED_MIN = 10;
+
 export class FileTabularReader implements TabularReader {
   async *rows(file: string, a: Artifact, signal: AbortSignal): AsyncGenerator<Record<string, string> | string[]> {
     if (signal.aborted) throw cancelled();
@@ -83,11 +86,22 @@ export class FileTabularReader implements TabularReader {
     const onAbort = () => parser.destroy(cancelled());
     signal.addEventListener("abort", onAbort, { once: true });
     let header: string[] | null = null;
+    let good = 0;
+    let malformed = 0;
     try {
       for await (const rec of parser as AsyncIterable<string[]>) {
         if (signal.aborted) throw cancelled();
         if (a.fieldCount !== undefined) {
-          if (rec.length !== a.fieldCount) throw drift(`field count ${rec.length} != ${a.fieldCount}`);
+          // Layout check: the first row decides (a changed layout fails); later rows with another field count are
+          // individual malformed rows (the live Form 990-N file carries a handful with unescaped `|` in the website
+          // field among 1.5 M) and are skipped — unless they exceed 1 in 1 000 rows (min. 10), which is drift.
+          if (rec.length !== a.fieldCount) {
+            malformed++;
+            if (good === 0 || (malformed >= MALFORMED_MIN && malformed * 1000 > good + malformed))
+              throw drift(`field count ${rec.length} != ${a.fieldCount}`);
+            continue;
+          }
+          good++;
           yield rec;
           continue;
         }

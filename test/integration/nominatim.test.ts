@@ -18,6 +18,11 @@ const FIXTURE = readFileSync(
   path.resolve(import.meta.dirname, "../fixtures/sources/nominatim/emporia-ks.json"),
   "utf8",
 );
+/** The live jsonv2 answer for "Emporia, KS" captured in the 2026-10-06 smoke test (live/README.md). */
+const LIVE = readFileSync(
+  path.resolve(import.meta.dirname, "../fixtures/sources/live/nominatim/emporia-ks.jsonv2.json"),
+  "utf8",
+);
 const DEFAULT = "https://nominatim.openstreetmap.org";
 
 interface Hit {
@@ -74,6 +79,23 @@ const sig = () => new AbortController().signal;
 
 describe("Nominatim adapter (MS12)", () => {
   geocoderContract("NominatimGeocoder (MockAgent on nominatim.openstreetmap.org)", () => setup().geocoder);
+  geocoderContract(
+    "NominatimGeocoder (live-shape capture 2026-10-06)",
+    () =>
+      setup({
+        reply: (q) => ({ status: 200, body: q.toLowerCase().startsWith("emporia") ? LIVE : "[]" }),
+      }).geocoder,
+  );
+
+  it("LIVE-LOC-01 live jsonv2 extras (licence, place_rank, importance, name, ISO3166-2-lvl4) are tolerated", async () => {
+    const { geocoder } = setup({ reply: () => ({ status: 200, body: LIVE }) });
+    const out = await geocoder.search("Emporia, KS", sig());
+    expect(out.kind).toBe("ok");
+    if (out.kind !== "ok") return;
+    expect(out.candidates).toHaveLength(1);
+    expect(out.candidates[0]).toMatchObject({ osm_type: "relation", osm_id: 129669, lat: 38.4040054 });
+    expect(out.candidates[0]?.boundingbox).toEqual([38.317932, 38.440708, -96.242061, -96.140525]);
+  });
 
   it("T-LOC-02 one GET /search?q=…&format=jsonv2&addressdetails=1&limit=5 with the identifying UA; attribution", async () => {
     const { geocoder, hits } = setup({ contact: () => "owner@shop.example" });

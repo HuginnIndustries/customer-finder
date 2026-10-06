@@ -487,7 +487,11 @@ function scopeWhere(sourceId: SourceId, scope: { state?: string; region?: string
   const parts = ["source_id = @sourceId"];
   const params: Row = { sourceId };
   if (scope.state !== undefined) {
-    parts.push("state = @state");
+    // a record without a (US) state belongs to the state scope whose run last upserted it — the national files leaked
+    // FM / PW / MH rows into state imports before the live-smoke fix; this lets re-import / remove clean them up
+    parts.push(
+      "(state = @state OR (state IS NULL AND import_run_id IN (SELECT id FROM import_runs WHERE source_id = @sourceId AND json_extract(scope_json, '$.state') = @state)))",
+    );
     params.state = scope.state;
   }
   if (scope.region !== undefined) {
@@ -617,6 +621,14 @@ function recordsRepo(db: Db): RecordsRepo {
         orgTypeId: r.org_type_id as string,
         via: r.via as "mapping" | "import",
       })),
+    countLive: (sourceId, scope) => {
+      const w = scopeWhere(sourceId, scope);
+      return (
+        db.prepare(`SELECT count(*) AS n FROM source_records WHERE ${w.sql} AND stale_since IS NULL`).get(w.params) as {
+          n: number;
+        }
+      ).n;
+    },
     removeScope: (sourceId, scope, at) => {
       const w = scopeWhere(sourceId, scope);
       const removed = db

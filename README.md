@@ -27,11 +27,17 @@ corepack pnpm@12.9.1 build
 export CUSTOMER_FINDER_HOME="$HOME/customer-finder-data"   # optional; default: the platform data directory
 node dist/cli/main.js --help
 node dist/cli/main.js secret backend file --yes              # only if your system has no OS keychain (plaintext 0600 file)
+node dist/cli/main.js config set network.contact '"you@example.com"'   # sent in the User-Agent to OSM / Overpass / NPI
 node dist/cli/main.js datasets import nces_ccd --state KS --yes   # US public schools for Kansas (downloads from nces.ed.gov)
+# the other datasets work the same way; every one needs --state (national files are filtered to it):
+#   nces_pss (private schools), ipeds_hd (colleges), irs_bmf (nonprofits + Form 990-N websites, ≈ 96 MB),
+#   usgs_structures (fire / police / town halls / hospitals / post offices, ArcGIS pages)
 node dist/cli/main.js osm import KS --yes                    # the Geofabrik Kansas extract (≈ 116 MB), searched offline
 node dist/cli/main.js locate "Emporia, KS"                   # explicit OpenStreetMap Nominatim lookup
 node dist/cli/main.js discover --location "Emporia, KS" --resolve --type school --type church --yes
 node dist/cli/main.js list
+node dist/cli/main.js sources overpass public --acknowledge-policy   # optional online sources (small areas only) …
+node dist/cli/main.js sources npi on --acknowledge                  # … switch off with `overpass off` / `npi off`
 node dist/cli/main.js records search --q valley
 node dist/cli/main.js export prospects --csv prospects.csv
 node dist/cli/main.js backup

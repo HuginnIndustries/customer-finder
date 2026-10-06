@@ -79,9 +79,9 @@
  },
  "datasets/usgs_structures/layer16_ks_page0.json": {
   "bytes": 970,
-  "layout": "UNVERIFIED layout - capture in spike",
-  "note": "ArcGIS REST query (f=json, outSR=4326); fields measured on layer 16, envelope keys standard ArcGIS (exceededTransferLimit unverified on this server)",
-  "sha256": "dd3cc57a3af10754e2e6c1d52d5d9b41a8385caeaff8f265bed7b7a781bed6e3"
+  "layout": "as measured live 2026-10-06",
+  "note": "ArcGIS REST query (f=json, outSR=4326); attribute keys LOWER case as the live service answers them (uppercase only in fieldAliases; live smoke 2026-10-06, see live/README.md); exceededTransferLimit is absent on a last page",
+  "sha256": "234482bd5faf393762d27b0aaf0052f0265d9c46240568fdc0c60a673e76809b"
  },
  "nominatim/emporia-ks.json": {
   "bytes": 533,

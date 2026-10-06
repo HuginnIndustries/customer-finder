@@ -25,6 +25,11 @@ const CLINIC_JSON = readFileSync(
   path.resolve(import.meta.dirname, "../fixtures/sources/datasets/npi_registry/api-city-state-clinic.json"),
   "utf8",
 );
+/** Live capture 2026-10-06: `?version=2.1&enumeration_type=NPI-2&city=Emporia&state=KS&taxonomy_description=Dentist&limit=200&skip=0`. */
+const LIVE_DENTIST = readFileSync(
+  path.resolve(import.meta.dirname, "../fixtures/sources/live/npi_registry/api-emporia-ks-dentist.json"),
+  "utf8",
+);
 const RESOLVED = toResolvedLocation(nominatimFixture()[0] as Parameters<typeof toResolvedLocation>[0]);
 
 const cleanup: (() => unknown)[] = [];
@@ -103,6 +108,29 @@ async function discover(t: TestServices, types: string[]) {
 const sig = () => new AbortController().signal;
 
 describe("MS20c NPI Registry (spec-M46)", () => {
+  it("LIVE-NPI-01 live shape (result_count, string `number`, NPI-2, LOCATION address, taxonomies, official): 9 dentists", async () => {
+    const a = api(() => ({ status: 200, body: LIVE_DENTIST }));
+    const { src } = await rig({ api: a });
+    const out = await src.query(EMPORIA_AREA, [DENTIST], sig());
+    expect(out.kind).toBe("ok");
+    if (out.kind !== "ok") return;
+    expect(a.requests).toHaveLength(1); // 9 < 200: one page
+    expect(out.truncated).toBe(false);
+    expect(out.records).toHaveLength(9);
+    const cas = out.records.find((x) => x.sourceKey === "1053514521");
+    expect(cas).toMatchObject({
+      name: "CAS DDS PA",
+      street: "710 COMMERCIAL ST",
+      city: "EMPORIA",
+      state: "KS",
+      postcode: "66801",
+      contactName: "REDACTED",
+      contactTitle: "Dentist",
+      codes: { taxonomy_query: "Dentist", taxonomy_code: "1223G0001X" },
+    });
+    expect(cas?.phone).toMatch(/^\+1620\d{7}$/);
+  });
+
   it("T-NPI-01 off by default: zero NPI traffic; enabling without acknowledge → 422", async () => {
     const a = api(() => ({ status: 200, body: CLINIC_JSON }));
     const { t, src } = await rig({ api: a, enable: false });
