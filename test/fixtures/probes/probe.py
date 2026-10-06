@@ -2,7 +2,7 @@
 """spec-ddl probe: replays customer-finder migration 0001 (spec §Persisted state) in SQLite and
 checks every constraint the spec relies on. Mirrors the porting-phase port-ddl probe, pruned per
 D025/D027 (no customers table, no customer_id, no assistant values, org types as data).
-Amendment A01 (D030/D031): the original 48 checks are kept (seed-count checks re-stated for the expanded
+Amendment A01 (D038/D039): the original 48 checks are kept (seed-count checks re-stated for the expanded
 catalogue) and the A01 checks below them cover the source registry, type->source mappings, import runs,
 normalised source records with FTS5 + R*Tree, materialised classification, attribution links and the
 reference selector semantics (spec §Selector grammar) applied to the seeded mappings.
@@ -10,7 +10,12 @@ Writes only output.txt next to this file."""
 import sqlite3, pathlib, sys
 
 HERE = pathlib.Path(__file__).resolve().parent
-DDL = (HERE / "0001_init.sql").read_text(encoding="utf-8")
+# Analysis workspace: the migration sits next to this file. Implementation repo (test/fixtures/probes/): read the real
+# migration src/adapters/sqlite/migrations/0001_init.sql so the probe runs in place (A01 review F23).
+_ddl = HERE / "0001_init.sql"
+if not _ddl.exists():
+    _ddl = HERE.parents[2] / "src/adapters/sqlite/migrations/0001_init.sql"
+DDL = _ddl.read_text(encoding="utf-8")
 results = []
 ok_all = True
 
@@ -70,7 +75,7 @@ V1_QT = [("school","high schools"),("school","school district"),("school","middl
   ("event","5K runs charity walks events"),("event","trade shows conferences"),("government","municipal offices fire departments"),
   ("government","police departments parks recreation")]
 types_seeded = [r[0] for r in con.execute("SELECT id FROM org_types")]
-check(f"seed: {len(types_seeded)} org types = the v1 nine (incl. 'other') + 24 A01 types (D030)",
+check(f"seed: {len(types_seeded)} org types = the v1 nine (incl. 'other') + 24 A01 types (D038)",
       len(types_seeded) == 33 and set(V1_TYPES) <= set(types_seeded))
 qt = set(con.execute("SELECT org_type_id, template FROM query_templates"))
 check(f"seed: {len(qt)} query templates; the 22 v1 P-QT templates verbatim among them", len(qt) == 70 and set(V1_QT) <= qt)

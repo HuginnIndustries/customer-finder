@@ -71,6 +71,16 @@ def valid(source, sel):
     return False
 bad = [(t, s_, j) for t, s_, j in maps if not valid(s_, json.loads(j))]
 check(f"A01 mappings: all {len(maps)} seeded selectors validate against the selector grammar (OSM keys within the import key set)", not bad)
+# review F15: name_regex is a restricted pattern — '|'-separated literal words/phrases, matched case-insensitively as
+# substrings (no regex metacharacters, so matching is linear and needs no time budget)
+NAME_PAT = re.compile(r"^[A-Za-z0-9 '&.-]{1,40}(\|[A-Za-z0-9 '&.-]{1,40}){0,19}$")
+def name_pattern_ok(p):
+    return len(p) <= 200 and NAME_PAT.match(p) is not None
+seeded_pats = sorted({json.loads(j)["name_regex"] for _, s_, j in maps if "name_regex" in json.loads(j)})
+check(f"review F15: every seeded name_regex {seeded_pats} is a literal alternation (restricted grammar)",
+      seeded_pats and all(name_pattern_ok(p_) for p_ in seeded_pats))
+check("review F15: pathological / metacharacter patterns are refused by the grammar ('(a+)+$', 'Rot.*', 'a{1,99}')",
+      not any(name_pattern_ok(p_) for p_ in ["(a+)+$", "Rot.*", "a{1,99}", "x|" * 30, ""]))
 
 def matches(source, sel, codes, name=""):
     if source.startswith("osm"):
@@ -79,7 +89,7 @@ def matches(source, sel, codes, name=""):
         if sel["values"] != ["*"] and v not in sel["values"]: return False
         if v in sel.get("exclude_values", []): return False
         if not all(codes.get(x["key"]) in x["values"] for x in sel.get("and", [])): return False
-        return not sel.get("name_regex") or re.search(sel["name_regex"], name, re.I) is not None
+        return not sel.get("name_regex") or any(alt.lower() in name.lower() for alt in sel["name_regex"].split("|"))
     if source == "nces_ccd": return codes.get("file") == sel["file"]
     if source in ("nces_pss", "ipeds_hd"): return True
     if source == "usgs_structures": return codes.get("layer") == sel["layer"]
@@ -160,7 +170,7 @@ a.execute(SR, ("osm_extract", "node/1001", run_osm, "Lyndon Valley School", None
                None, "unknown", 1, '{"amenity":"school","gnis:feature_id":"477498"}', "amenity school"))
 a.execute(SR, ("osm_extract", "way/2001", run_osm, "Emporia High School", "Emporia", "KS", "66801", 38.42185, -96.2238, "source",
                "https://ehs.example/", "unknown", 0, '{"amenity":"school"}', "amenity school"))
-a.execute(SR, ("csv_import", "row:1", run_csv, "Cafe Ole", "Emporia", "KS", "66801", None, None, "none", None, "unknown", 0, "{}", ""))
+a.execute(SR, ("csv_import", f"csv:{run_csv}:row:1", run_csv, "Cafe Ole", "Emporia", "KS", "66801", None, None, "none", None, "unknown", 0, "{}", ""))
 check("A01 source_records: records from three sources inserted", a.execute("SELECT count(*) FROM source_records").fetchone()[0] == 5)
 check("A01 source_records: duplicate (source_id, source_key) rejected",
       raises(a, SR, ("nces_ccd", "200519000001", run_ccd, "Dup", None, None, None, None, None, "none", None, "open", 0, "{}", "")))
@@ -211,7 +221,8 @@ check("A01 prospect_records: a second primary record for one prospect rejected",
       raises(a, "INSERT INTO prospect_records(prospect_id,record_id,role) VALUES (?,3,'primary')", (pid,)))
 check("A01 contacts: provenance 'dataset' accepted (IPEDS CHFNM / NPI official / 990-N officer)",
       a.execute("INSERT INTO contacts(prospect_id,name,title,provenance,dedupe_key) VALUES (?,'Pat Example','Principal','dataset','name:pat example|principal')", (pid,)).rowcount == 1)
-# deleting an import run (CSV undo / dataset removal) cascades to records; FK-cascade deletes must also fire the FTS/R*Tree triggers
+# deleting an import run cascades to its records (DB mechanics; the app deletes import runs only for CSV undo, spec-R250);
+# FK-cascade deletes must also fire the FTS/R*Tree triggers
 a.execute("DELETE FROM import_runs WHERE id=?", (run_osm,))
 check("A01 cascade: deleting an import run removes its records", a.execute("SELECT count(*) FROM source_records WHERE source_id='osm_extract'").fetchone()[0] == 0)
 check("A01 cascade: FK-cascade delete fires the FTS5 trigger (no orphan index rows; 'valley' gone)", fts("valley") == [] and
@@ -255,5 +266,88 @@ CM = "INSERT INTO csv_mappings(name,header_fingerprint,mapping_json) VALUES (?,?
 a.execute(CM, ("CRM export", "b" * 64, '{"name":"Organization","website":"Web"}'))
 check("A01 csv_mappings: duplicate header fingerprint rejected", raises(a, CM, ("again", "b" * 64, "{}")))
 check("A01 csv_mappings: non-hex fingerprint rejected", raises(a, CM, ("x", "B" * 64, "{}")))
+# ---- review F03: CSV source keys are namespaced per import; undo of one import never touches another ------------
+b = fresh()
+IRb = IR
+b.execute(IRb, ("csv_import", "csv", None, "list-A.csv", "a" * 64, '{"name":"Organization"}', None, None, None, "succeeded", fin))
+ra = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+b.execute(IRb, ("csv_import", "csv", None, "list-B.csv", "c" * 64, '{"name":"Company"}', None, None, None, "succeeded", fin))
+rb = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+CSVR = "INSERT INTO source_records(source_id,source_key,import_run_id,name) VALUES ('csv_import',?,?,?)"
+check("review F03: a bare 'row:<n>' CSV key is rejected (keys carry their import run)", raises(b, CSVR, ("row:1", rb, "X")))
+check("review F03: a CSV key in another run's namespace is rejected", raises(b, CSVR, (f"csv:{ra}:row:2", rb, "X")))
+for n in (1, 2):
+    b.execute(CSVR, (f"csv:{ra}:row:{n}", ra, f"A{n}"))
+    b.execute(CSVR, (f"csv:{rb}:row:{n}", rb, f"B{n}"))
+check("review F03: two unrelated lists with the same row numbers coexist (4 records)",
+      b.execute("SELECT count(*) FROM source_records WHERE source_id='csv_import'").fetchone()[0] == 4)
+check("review F03: re-pointing a CSV record to another import by upsert is rejected by the key CHECK",
+      raises(b, "INSERT INTO source_records(source_id,source_key,import_run_id,name) VALUES ('csv_import',?,?,'A1') "
+                "ON CONFLICT(source_id, source_key) DO UPDATE SET import_run_id=excluded.import_run_id", (f"csv:{ra}:row:1", rb)))
+b.execute("DELETE FROM import_runs WHERE id=?", (rb,))   # Undo import B (spec-R250)
+check("review F03: undo of list B removes only B's records; list A's records survive",
+      sorted(r[0] for r in b.execute("SELECT name FROM source_records WHERE source_id='csv_import'")) == ["A1", "A2"])
+
+# ---- review F08: online-query cache membership is recorded per run, not via import_run_id --------------------------
+OQ = ("INSERT INTO import_runs(source_id,kind,url,request_hash,expires_at,status,finished_at,rows_upserted,truncated) "
+      "VALUES (?,?,?,?,?,?,?,?,?)")
+EXP = "2026-10-13T00:00:00.000Z"
+b.execute(OQ, ("osm_overpass", "online_query", "https://overpass.example/api/interpreter", "1" * 64, EXP, "succeeded", fin, 2, 0))
+q1 = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+ORr = ("INSERT INTO source_records(source_id,source_key,import_run_id,name,codes_json) VALUES ('osm_overpass',?,?,?,?) "
+       "ON CONFLICT(source_id, source_key) DO UPDATE SET import_run_id=excluded.import_run_id, name=excluded.name RETURNING id")
+n1 = b.execute(ORr, ("node/1", q1, "North School", '{"amenity":"school"}')).fetchone()[0]
+n2 = b.execute(ORr, ("node/2", q1, "Mid School", '{"amenity":"school"}')).fetchone()[0]
+b.executemany("INSERT INTO import_run_records VALUES (?,?)", [(q1, n1), (q1, n2)])
+# a second, overlapping query (school + church) re-sees node/2 and adds node/3
+b.execute(OQ, ("osm_overpass", "online_query", "https://overpass.example/api/interpreter", "2" * 64, EXP, "succeeded", fin, 2, 0))
+q2 = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+m2 = b.execute(ORr, ("node/2", q2, "Mid School", '{"amenity":"school"}')).fetchone()[0]
+n3 = b.execute(ORr, ("node/3", q2, "First Church", '{"amenity":"place_of_worship"}')).fetchone()[0]
+b.executemany("INSERT INTO import_run_records VALUES (?,?)", [(q2, m2), (q2, n3)])
+naive = b.execute("SELECT count(*) FROM source_records WHERE import_run_id=?", (q1,)).fetchone()[0]
+served = lambda run: sorted(r[0] for r in b.execute(
+    "SELECT r.source_key FROM import_run_records m JOIN source_records r ON r.id = m.record_id WHERE m.import_run_id=?", (run,)))
+check(f"review F08: after an overlapping query, import_run_id membership under-reports run 1 ({naive} of 2 — the defect)", naive == 1)
+check(f"review F08: the run's link set still serves exactly run 1's records {served(q1)}; run 2 serves {served(q2)}",
+      served(q1) == ["node/1", "node/2"] and served(q2) == ["node/2", "node/3"])
+hit_ok = lambda run: b.execute("SELECT (SELECT count(*) FROM import_run_records WHERE import_run_id=?) = rows_upserted "
+                               "FROM import_runs WHERE id=?", (run, run)).fetchone()[0] == 1
+check("review F08: cache-hit guard (link count = rows_upserted) holds for both runs", hit_ok(q1) and hit_ok(q2))
+b.execute("DELETE FROM source_records WHERE id=?", (n1,))      # a record vanishes (defensive case)
+check("review F08: a vanished record makes the guard fail, so the hit is treated as a miss (never fewer records)",
+      not hit_ok(q1) and hit_ok(q2))
+b.execute(IRb, ("csv_import", "csv", None, "list-C.csv", "d" * 64, '{"name":"Org"}', None, None, None, "succeeded", fin))
+rc_ = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+b.execute(CSVR, (f"csv:{rc_}:row:1", rc_, "C1"))
+c1 = b.execute("SELECT id FROM source_records WHERE source_key=?", (f"csv:{rc_}:row:1",)).fetchone()[0]
+check("review F08: run membership for a non-online run is rejected", raises(b, "INSERT INTO import_run_records VALUES (?,?)", (rc_, c1)))
+b.execute(OQ, ("npi_registry", "online_query", "https://npiregistry.cms.hhs.gov/api/", "3" * 64, EXP, "succeeded", fin, 0, 1))
+qn = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+check("review F08: a record of another source cannot join an online run", raises(b, "INSERT INTO import_run_records VALUES (?,?)", (qn, n3)))
+check("review F08: the truncated flag is stored on the cache run (repeated on hits)",
+      b.execute("SELECT truncated FROM import_runs WHERE id=?", (qn,)).fetchone()[0] == 1
+      and raises(b, OQ, ("npi_registry", "online_query", "https://npiregistry.cms.hhs.gov/api/", "4" * 64, EXP, "succeeded", fin, 0, 2)))
+
+# ---- review F21: dataset / region removal deletes unlinked records and marks linked ones stale ----------------------
+b.execute(IR, ("nces_ccd", "download", "https://nces.ed.gov/x.zip", None, "e" * 64, None, "2025-26 preliminary", None, None, "succeeded", fin))
+rk = b.execute("SELECT max(id) FROM import_runs").fetchone()[0]
+D1 = "INSERT INTO source_records(source_id,source_key,import_run_id,name,state) VALUES ('nces_ccd',?,?,?,'KS') RETURNING id"
+linked = b.execute(D1, ("200519000001", rk, "Emporia High School")).fetchone()[0]
+b.execute(D1, ("200519000003", rk, "Walnut School"))
+b.execute("INSERT INTO prospects(name,type,provenance,dedupe_key) VALUES ('Emporia High School','school','dataset','host:ehs.example')")
+pk = b.execute("SELECT max(id) FROM prospects").fetchone()[0]
+b.execute("INSERT INTO prospect_records(prospect_id,record_id,role) VALUES (?,?,'primary')", (pk, linked))
+b.execute("DELETE FROM source_records WHERE source_id='nces_ccd' AND state='KS' AND NOT EXISTS "
+          "(SELECT 1 FROM prospect_records pr WHERE pr.record_id = source_records.id)")
+b.execute("UPDATE source_records SET stale_since=" + NOW + " WHERE source_id='nces_ccd' AND state='KS' AND stale_since IS NULL")
+check("review F21: removal keeps the linked record (stale, link intact), deletes the unlinked one, keeps the import run",
+      b.execute("SELECT count(*), sum(stale_since IS NOT NULL) FROM source_records WHERE source_id='nces_ccd'").fetchone() == (1, 1)
+      and b.execute("SELECT record_id FROM prospect_records WHERE prospect_id=?", (pk,)).fetchone() == (linked,)
+      and b.execute("SELECT count(*) FROM import_runs WHERE id=?", (rk,)).fetchone()[0] == 1
+      and b.execute("INSERT INTO source_records_fts(source_records_fts) VALUES('integrity-check')") is not None)
+check("review F03/F08/F21: integrity_check + foreign_key_check on the second database",
+      b.execute("PRAGMA integrity_check").fetchone()[0] == "ok" and b.execute("PRAGMA foreign_key_check").fetchall() == [])
+
 check("A01 final integrity_check + foreign_key_check", a.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
       and a.execute("PRAGMA foreign_key_check").fetchall() == [])

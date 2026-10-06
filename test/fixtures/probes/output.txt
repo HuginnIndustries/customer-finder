@@ -1,11 +1,11 @@
 sqlite_version 3.53.1
 [PASS] migration applies; user_version = 1
-[PASS] seed: 33 org types = the v1 nine (incl. 'other') + 24 A01 types (D030)
+[PASS] seed: 33 org types = the v1 nine (incl. 'other') + 24 A01 types (D038)
 [PASS] seed: 70 query templates; the 22 v1 P-QT templates verbatim among them
 [PASS] integrity_check ok
 [PASS] foreign_key_check empty
 [PASS] failing migration rolls back: user_version 0
-[PASS] timestamp format ISO-8601 ms Z (2026-10-06T06:32:20.841Z)
+[PASS] timestamp format ISO-8601 ms Z (2026-10-06T07:09:51.589Z)
 [PASS] org type id must be a slug ('School' rejected)
 [PASS] org type id with dash rejected
 [PASS] user-defined org type accepted (dental_practice)
@@ -65,6 +65,8 @@ sqlite_version 3.53.1
 [PASS] A01 mappings: a JSON array selector is rejected (object required)
 [PASS] A01 mappings: an exact duplicate mapping is rejected
 [PASS] A01 mappings: all 98 seeded selectors validate against the selector grammar (OSM keys within the import key set)
+[PASS] review F15: every seeded name_regex ['Rotary|Lions|Kiwanis|Elks|VFW|American Legion'] is a literal alternation (restricted grammar)
+[PASS] review F15: pathological / metacharacter patterns are refused by the grammar ('(a+)+$', 'Rot.*', 'a{1,99}')
 [PASS] A01 reference classification: 19 research-derived code cases map to the expected types
 [PASS] A01 built-in types without a structured source are exactly ['event', 'hoa', 'other'] (web/CSV only; coverage note required)
 [PASS] A01 import_runs: succeeded download without vintage rejected (vintage shown per record)
@@ -115,6 +117,20 @@ sqlite_version 3.53.1
 [PASS] A01 api_usage: service 'crawl' still rejected
 [PASS] A01 csv_mappings: duplicate header fingerprint rejected
 [PASS] A01 csv_mappings: non-hex fingerprint rejected
+[PASS] review F03: a bare 'row:<n>' CSV key is rejected (keys carry their import run)
+[PASS] review F03: a CSV key in another run's namespace is rejected
+[PASS] review F03: two unrelated lists with the same row numbers coexist (4 records)
+[PASS] review F03: re-pointing a CSV record to another import by upsert is rejected by the key CHECK
+[PASS] review F03: undo of list B removes only B's records; list A's records survive
+[PASS] review F08: after an overlapping query, import_run_id membership under-reports run 1 (1 of 2 — the defect)
+[PASS] review F08: the run's link set still serves exactly run 1's records ['node/1', 'node/2']; run 2 serves ['node/2', 'node/3']
+[PASS] review F08: cache-hit guard (link count = rows_upserted) holds for both runs
+[PASS] review F08: a vanished record makes the guard fail, so the hit is treated as a miss (never fewer records)
+[PASS] review F08: run membership for a non-online run is rejected
+[PASS] review F08: a record of another source cannot join an online run
+[PASS] review F08: the truncated flag is stored on the cache run (repeated on hits)
+[PASS] review F21: removal keeps the linked record (stale, link intact), deletes the unlinked one, keeps the import run
+[PASS] review F03/F08/F21: integrity_check + foreign_key_check on the second database
 [PASS] A01 final integrity_check + foreign_key_check
--- A01 checks: 68 --
+-- A01 checks: 84 --
 OVERALL: PASS

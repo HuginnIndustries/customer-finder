@@ -1,0 +1,12 @@
+[PASS] pnpm pin runs: 12.9.1
+[PASS] lockfile resolved with allowBuilds present (exit 0)
+[PASS] without allowBuilds: frozen install fails with ERR_PNPM_IGNORED_BUILDS, blocked = ['@google/genai', 'protobufjs']
+[PASS] with allowBuilds {'@google/genai': false, protobufjs: false, fsevents: false}: frozen install exits 0
+[PASS] pnpm ignored-builds lists the explicit denials ['@google/genai', 'fsevents', 'protobufjs']
+[PASS] protobufjs@7.6.6 postinstall = version-scheme warning only (no build, no network, no file writes)
+[PASS] @google/genai@2.21.0 preinstall = "echo 'preinstall: no-op'" (no-op)
+[PASS] fsevents@2.3.3 (macOS, optional, dev tree) ships a prebuilt fsevents.node; its install script is a node-gyp rebuild we deny
+[PASS] better-sqlite3@13.0.3 declares no install/preinstall/postinstall script (prebuilds)
+       lockfile packages: 284 (runtime + dev, all platforms)
+       INFO default minimumReleaseAge active: rejects ['@earendil-works/pi-ai@1.0.4', '@earendil-works/pi-telemetry@1.0.4', 'electron-to-chromium@1.5.445', 'nanoid@3.3.20', 'postcss@8.5.29'] (cutoff 2026-10-05T06:59:02.721Z); passes once the pins are older than the policy window — MS0 must not commit an override
+OVERALL: PASS

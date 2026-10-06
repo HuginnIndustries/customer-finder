@@ -18,8 +18,9 @@ A standalone port of the "Customer Finder" feature from Aimbroidery
 catalogue). The analysis workspace, with all findings, probes, research notes and evidence, lives at
 `<analysis workspace>/.codecarto/`.
 
-No Aimbroidery code is copied. The v1 prompt text appears only as test fixtures (`test/fixtures/prompts/`)
-that prove the new template engine reproduces it.
+No Aimbroidery code is copied. The four v1 prompt texts appear only as test fixtures
+(`test/fixtures/prompts/v1/`, extracted byte-for-byte by the analysis probe) that prove the new template engine
+reproduces them; they never ship (D025).
 
 ## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D029, D038–D040)
 
@@ -41,12 +42,14 @@ that prove the new template engine reproduces it.
 
 | Path | What |
 |---|---|
-| `docs/spec/reimplementation-spec.md` | Opinionated build spec (amendment A01 applied): 50 modules, 201 rules, 21 milestones, 327 named acceptance tests, roadmap |
-| `docs/spec/delta-A01-data-sources-and-catalogue.md` | Amendment A01: what changed and why (key-free sources, type catalogue), old → new id mapping, decisions |
+| `docs/spec/reimplementation-spec.md` | Opinionated build spec (amendment A01 applied): 50 modules, 201 rules, 21 milestones, 339 named acceptance tests, roadmap; A01 independent-review fixes applied |
+| `docs/spec/delta-A01-data-sources-and-catalogue.md` | Amendment A01: what changed and why (key-free sources, type catalogue), old → new id mapping, decisions; §13 maps each review finding (F01–F29) to its fix |
+| `docs/research/` | The A01 research notes cited by the spec as `[osm §n]` and `[datasets §n]` |
 | `docs/spec/reverse-engineering-bundle.md` | Porting bundle: behaviour, protocols, 63-defect disposition table |
 | `docs/decisions/DECISIONS.md` | Decision log including the product rulings |
-| `src/adapters/sqlite/migrations/0001_init.sql` | Final schema incl. source registry, type → source mappings, import runs, source records with FTS5 + R*Tree; verified by a 116-case probe (`test/fixtures/probes/`) |
-| `test/fixtures/prompts/` | v1 prompt templates, shipped templates (incl. `suggest_types@1`), golden renders and v1→v2 diffs |
+| `src/adapters/sqlite/migrations/0001_init.sql` | Final schema incl. source registry, type → source mappings, import runs, source records with FTS5 + R*Tree; verified by a 132-case probe (`test/fixtures/probes/probe.py`, runs in place against this file) |
+| `test/fixtures/prompts/` | v1 oracle texts (`v1/`), v1 prompt templates, shipped templates (incl. `suggest_types@1`), golden renders and v1→v2 diffs |
+| `test/fixtures/probes/spec-toolchain/` | pnpm 12.9.1 install probe behind the build-script policy (`allowBuilds`) of the spec |
 | `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/` |
 
 ## License

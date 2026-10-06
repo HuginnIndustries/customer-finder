@@ -33,19 +33,19 @@ parser), contact-tag fill rates showing OSM is a lead seed, not a contact databa
 ([datasets §3]: NCES CCD + EDGE, IPEDS HD, NCES PSS, IRS EO BMF + 990-N, USGS Structures as the HIFLD replacement, NPI
 API).
 
-**Note for the orchestrator:** `DECISIONS.md` contains two entries numbered D038 and two numbered D039 (the
-reimplementation-spec completion entries and the later user rulings). The spec and this delta cite the user rulings as
-"D038 (user ruling …)" / "D039 (user ruling …)"; renumbering is the orchestrator's call (this delta does not edit
-DECISIONS.md).
+The user rulings are D038–D040 in `DECISIONS.md` (renumbered by the orchestrator; the duplicate-id note of the first
+A01 draft is obsolete and was removed per review F11). The independent review of this amendment and the fixes applied
+are in §13.
 
 ## 2. Evidence and verification
 
 | Probe / check | Result | What it proves |
 |---|---|---|
-| `scratch/probes/spec-ddl/` (probe.py + new probe_a01.py) | **116/116 PASS** (48 original — seed-count checks restated for the expanded catalogue — + 68 A01) | new tables, CHECKs, triggers, FTS5 (diacritics, upsert sync, integrity-check), R*Tree, FK-cascade deletes firing FTS/R*Tree triggers, seeded mappings validating against the selector grammar, 19 research-derived classification cases |
-| `scratch/probes/spec-prompts/` | **10/10 PASS** (7 original + 3 `suggest_types@1`) | v1 byte-for-byte reproduction unchanged; existing goldens unchanged; new golden + user-message golden; injection cannot close `<business_profile>` |
+| `scratch/probes/spec-ddl/` (probe.py + new probe_a01.py) | **132/132 PASS** (48 original — seed-count checks restated for the expanded catalogue — + 84 A01, of which 16 were added by the review fixes) | new tables, CHECKs, triggers, FTS5 (diacritics, upsert sync, integrity-check), R*Tree, FK-cascade deletes firing FTS/R*Tree triggers, seeded mappings validating against the selector grammar, 19 research-derived classification cases |
+| `scratch/probes/spec-prompts/` | **10/10 PASS** (7 original + 3 `suggest_types@1`) | v1 byte-for-byte reproduction unchanged and now written to `v1/*.txt` (review F06); existing goldens unchanged; new golden + user-message golden; injection cannot close `<business_profile>` |
+| `scratch/probes/spec-toolchain/` (review F02) | **9/9 PASS** | pnpm 12.9.1 with the exact pins: frozen install fails with `ERR_PNPM_IGNORED_BUILDS` without `allowBuilds` and succeeds with the deny map; what the three denied scripts do; better-sqlite3 has no install script |
 | `scratch/probes/spec-sources/` (new) | **32/32 PASS** | 21 synthetic fixtures (measured layouts) parsed by the exact pinned `osm-pbf-parser-node@1.1.4`, `csv-parse@7.0.3`, `yauzl@3.4.0` on Node 22.22.3; two-pass PBF filter result; way centre; EDGE 23-field assertion; BOM / latin1 / windows-1252 decoding; ZIP entry selection; Overpass QL text and `/api/status` parser |
-| `scratch/spec-build/assemble.py` | `problems: none` | tests defined: 327 in 33 suites: {'ARCH': 8, 'CAT': 10, 'CLI': 8, 'CONT': 19, 'CSV': 8, 'DB': 7, 'DEC': 9, 'DISC': 23, 'DOM': 17, 'DS': 15, 'E2E': 3, 'EXP': 7, 'GATE': 12, 'KIT': 5, 'LIC': 7, 'LLM': 13, 'LOC': 9, 'NPI': 4, 'OPS': 6, 'OSM': 9, 'OUT': 9, 'OVP': 10, 'PIPE': 8, 'PRM': 13, 'REL': 3, 'SEC': 8, 'SET': 13, 'SRC': 13, 'SRCH': 12, 'SRV': 14, 'SUG': 7, 'TRASH': 6, 'WEB': 12}; requirements defined: 201; modules: 50; milestones: 21 |
+| `scratch/spec-build/assemble.py` | `problems: none` | tests defined: 339 in 33 suites: {'ARCH': 8, 'CAT': 12, 'CLI': 8, 'CONT': 19, 'CSV': 9, 'DB': 7, 'DEC': 9, 'DISC': 23, 'DOM': 17, 'DS': 17, 'E2E': 3, 'EXP': 7, 'GATE': 12, 'KIT': 5, 'LIC': 7, 'LLM': 15, 'LOC': 9, 'NPI': 5, 'OPS': 6, 'OSM': 9, 'OUT': 9, 'OVP': 12, 'PIPE': 8, 'PRM': 13, 'REL': 3, 'SEC': 8, 'SET': 13, 'SRC': 15, 'SRCH': 12, 'SRV': 14, 'SUG': 7, 'TRASH': 6, 'WEB': 12}; requirements defined: 201; modules: 50; milestones: 21 |
 | `npm view` 2026-10-06 | osm-pbf-parser-node 1.1.4 (MIT, dep `pbf ^3.2.1` → 3.3.0), csv-parse 7.0.3 (MIT, 0 deps), yauzl 3.4.0 (MIT, dep `pend`), @types/yauzl 3.4.0; none has an install script | Locked Stack rows; T-ARCH-08 |
 
 **New fact found by the probe (became spec-R225 / PH19):** `osm-pbf-parser-node@1.1.4` inflates only `zlib_data`
@@ -100,11 +100,11 @@ M23, M24, M28, M30, M32, M33, M34, M35, M36.
 | spec-M40 | `src/domain/csv-import` | Encoding/delimiter sniff rules, header synonyms, value sniffers, header fingerprint, row → record, within-file dedupe |
 | spec-M41 | `src/adapters/download` | `Downloader`: HEAD validators, Range resume, SHA-256, caps, host allow-list, retries, atomic rename, cache dir |
 | spec-M42 | `src/adapters/tabular` | `TabularReader`: ZIP entry streaming (yauzl), `TextDecoder` decode, csv-parse (delimiter, BOM, header / field-count assertion) |
-| spec-M43 | `src/adapters/osm-extract` | `PbfImporter`: two-pass import in a worker thread, temp ref table, progress, cancel |
+| spec-M43 | `src/adapters/osm-extract` | `PbfImporter`: two-pass import in a worker thread (run through the injected `WorkerHost` port, review F04), temp ref table, progress, cancel |
 | spec-M44 | `src/adapters/overpass` | `ProspectSource` over a configured Overpass endpoint: status preflight, single flight, backoff, caps, cache |
 | spec-M45 | `src/adapters/datasets` | `DatasetAdapter`s: `nces_ccd` (+EDGE), `nces_pss`, `ipeds_hd`, `irs_bmf` (+990-N), `usgs_structures` |
 | spec-M46 | `src/adapters/npi-registry` | `ProspectSource` over the NPI Registry API (type 2 only, tiling, ≤ 1 req/s, cache) |
-| spec-M47 | `src/services/sources` | Source registry, enablement and opt-ins, search area, coverage, `LocalRecordSource`, sources-mode run (SM6) incl. merge and persistence, records browser, promotion, re-classification |
+| spec-M47 | `src/services/sources` | Source registry, enablement and opt-ins, search area, coverage, `LocalRecordSource`, sources-mode run (SM6) incl. merge and persistence, records browser, promotion |
 | spec-M48 | `src/services/datasets` | Import / update / remove datasets and OSM regions (SM7), vintage, stale marking, region list |
 | spec-M49 | `src/services/csv-import` | Upload, preview, mapping (save/apply), dedupe review, commit, undo |
 | spec-M50 | `src/services/type-suggest` | Suggest types (`suggest_types@1`), review list, approve/edit/reject → catalogue |
@@ -153,7 +153,7 @@ The full table is generated into the spec (§Type catalogue) from the executed D
 | spec-R224 | MUST show before starting: file size (HEAD), the measured reference cost (Kansas 116 MB: 19.3 s, 355 MB RSS with this parser) and, for bigger files, … |
 | spec-R225 | MUST run the parser in a worker thread and treat a worker `error`/non-zero exit as a failed import "Unsupported or corrupt PBF file". *observed fact* … |
 | spec-R226 | MUST keep Overpass disabled with **no default endpoint**. Enabling requires either (a) the public `https://overpass-api.de/api/interpreter` after a … |
-| spec-R227 | MUST send `User-Agent: customer-finder/<version> (+<network.contact or the repository URL>)` (never a library default) and allow **one** Overpass … |
+| spec-R227 | MUST send `User-Agent: customer-finder/<version> (+<network.contact or "local install">)` — the form of spec-R043; never a repository URL (the … |
 | spec-R228 | MUST send **one** union query per discovery run, built per §Overpass protocol: `[out:json][timeout:25];`, the area as `area(id:3600000000 + <relation … |
 | spec-R229 | MUST, before a query to `overpass-api.de`, `GET <endpoint origin>/api/status` and parse `Rate limit:`, `<n> slots available now.` and `Slot available … |
 | spec-R230 | MUST, on HTTP 429, 406, 504 or a timeout, wait at least 30 s, then retry with exponential backoff (30 s, 60 s, 120 s), at most 3 attempts per run, … |
@@ -162,7 +162,7 @@ The full table is generated into the spec (§Type catalogue) from the executed D
 | spec-R233 | MUST store elements as `osm_overpass` records with the same tag mapping (spec-R222), keep `osm3s.timestamp_osm_base` as the run's `data_timestamp` … |
 | spec-R234 | MUST ship the v1 dataset adapters of §Dataset adapters — NCES CCD school + LEA directories joined with EDGE geocodes, NCES PSS, IPEDS HD, IRS EO BMF … |
 | spec-R235 | MUST resolve artefacts at import time — the CCD files through the CCD file-listing JSON endpoint (newest school-year id), falling back to the … |
-| spec-R236 | MUST download through the Downloader (§Downloader): per-adapter fixed host allow-list, `https` only, redirects followed only to `https` on an … |
+| spec-R236 | MUST download through the Downloader (§Downloader): per-adapter host allow-list (the fixed dataset hosts, `https` only; for the OSM extract adapter … |
 | spec-R237 | MUST stream-parse (ZIP entry selected by regex and streamed with `yauzl`; bytes decoded with `TextDecoder(<adapter encoding>)`; `csv-parse` with the … |
 | spec-R238 | MUST normalise with the pure normalisers of §Record normalisation: phone → digits (US 10-digit → `+1…`), a "website" containing `@` → email, a … |
 | spec-R239 | MUST upsert in transactions of 10 000 rows keyed `(source_id, source_key)`; after a **successful** run, rows of the same scope not seen are marked … |
@@ -173,17 +173,17 @@ The full table is generated into the spec (§Type catalogue) from the executed D
 | spec-R244 | MUST import USGS Structures per state and layer (v1 layers 3, 4, 5, 14, 15, 16, 18) with `where=STATE='<ST>'`, `outFields=*`, `outSR=4326`, `f=json`, … |
 | spec-R245 | MUST never store NPPES entity-type-1 (individual) records under any path. ([datasets §1.8]; T-NPI-03) |
 | spec-R246 | MUST implement the NPI Registry as an opt-in online `ProspectSource` (`npi.enabled`, default false; enabling discloses that the area's city/state and … |
-| spec-R247 | MUST import CSV / TSV / TXT files up to 50 MB and 500 000 rows: UTF-8, else windows-1252 when UTF-8 decoding fails; BOM stripped; delimiter sniffed … |
+| spec-R247 | MUST import CSV / TSV / TXT files up to 50 MiB and 500 000 rows: UTF-8, else windows-1252 when UTF-8 decoding fails; BOM stripped; delimiter sniffed … |
 | spec-R248 | MUST map columns to `name` (required), `street`, `city`, `state`, `zip`, `phone`, `website`, `email`, `type`, `contact_name`, `contact_title`, … |
 | spec-R249 | MUST dedupe within the file (normalised name + ZIP5) and against existing prospects and records (website host, then phone digits, then normalised … |
-| spec-R250 | MUST record provenance: records `source_id = 'csv_import'`, `source_key = external_id` else `row:<n>`; one `csv` import run with file name, SHA-256, … |
+| spec-R250 | MUST record provenance: records `source_id = 'csv_import'`, `source_key = 'csv:<import run id>:row:<n>'` (n = 1-based data row; the DDL enforces the … |
 | spec-R251 | MUST treat every imported cell as untrusted text: rendered as text only (spec-R170), websites validated (spec-R238; `javascript:` dropped), formula … |
 | spec-R252 | MUST show a persistent "© OpenStreetMap contributors" credit linking to `https://www.openstreetmap.org/copyright` on every view that lists … |
 | spec-R253 | MUST, for any export that contains OSM-derived values, (a) warn before exporting: "Sharing this file outside your organisation makes it an ODbL … |
 | spec-R254 | MUST keep source records unmodified by crawling, LLM and editing steps (crawled contacts live in `contacts`; user edits live on `prospects`) and … |
 | spec-R255 | MUST show coverage messages: the type's `coverage_note`; "Unverified (2009 import)" on GNIS-flagged OSM rows; for business-category types served by … |
 | spec-R256 | MUST show dataset licence statements as researched: NCES CCD/EDGE and USGS "Public domain (U.S. federal data)"; PSS, IPEDS, IRS and CMS "U.S. federal … |
-| spec-R257 | MUST document in `docs/privacy.md`, per source, what is sent (state, file name, area, tag list, city + taxonomy), to whom, and when (only on an … |
+| spec-R257 | MUST document in `docs/privacy.md`, per source, what is sent (state, file name, area, tag list, city + taxonomy, and the identifying User-Agent … |
 | spec-R258 | MUST run dataset imports, extract imports, CSV imports, re-classification and type suggestions as operations (spec-R140) with deadlines (2 h, 2 h, 10 … |
 
 ## 5. Protocol, interface and data changes
@@ -226,7 +226,7 @@ exports get the share-alike warning, `<file>.ATTRIBUTION.txt` and the `excludeOs
 ### 5.7 Data directory
 `cache/<source>/` (downloads, `.part`, PBF scratch DB) and `imports/` (CSV uploads).
 
-## 6. DDL (migration 0001 amended in place; probe 116/116)
+## 6. DDL (migration 0001 amended in place; probe 132/132)
 
 | Table | Change |
 |---|---|
@@ -234,8 +234,9 @@ exports get the share-alike warning, `<file>.ATTRIBUTION.txt` and the `excludeOs
 | `query_templates` | seed 22 → 70 (22 v1 verbatim) |
 | `sources` (new) | registry, 11 seeded rows; kind / network / opt-in CHECKs (online kinds ⇔ opt-in); delete refused |
 | `type_source_mappings` (new) | type → source selector JSON (object); triggers refuse selectors for web_search / ai_knowledge / csv_import; 98 seeded |
-| `import_runs` (new) | every dataset / extract / online-query / CSV run: URL, bytes, SHA-256, validators, vintage, data timestamp, counts, status; vintage required on succeeded downloads; CSV needs file name + SHA-256 + mapping |
-| `source_records` (new) | normalised records, `UNIQUE(source_id, source_key)`, geo / state / website / status CHECKs, `codes_json`, `stale_since`; FTS5 external-content index + triggers; R*Tree index + triggers |
+| `import_runs` (new) | every dataset / extract / online-query / CSV run: URL, bytes, SHA-256, validators, vintage, data timestamp, counts, status; vintage required on succeeded downloads; CSV needs file name + SHA-256 + mapping; (review F08) `truncated` flag for online-query cache runs |
+| `source_records` (new) | normalised records, `UNIQUE(source_id, source_key)`, geo / state / website / status CHECKs, `codes_json`, `stale_since`; FTS5 external-content index + triggers; R*Tree index + triggers; (review F03) CSV keys must be `csv:<import_run_id>:row:<n>` |
+| `import_run_records` (new, review F08) | exact record set of each online-query run (cache hits are served from it); trigger: only online-query runs, only records of the run's own source |
 | `source_record_types` (new) | materialised classification (`via` mapping/import) |
 | `csv_mappings` (new) | saved mappings by header fingerprint |
 | `search_runs` | mode + `sources`; + `sources_json`, `more_available_count`; `prompt_version` nullable only in sources mode |
@@ -252,35 +253,37 @@ templates and goldens are unchanged.
 
 ## 8. Milestones (MS17–MS20 new; build order)
 
-MS0 → MS1 → MS2 → MS3 → MS4 → MS5 → **MS17** (source domain M37–M40, `ports/sources.ts`, fakes + fixtures — before
-any real source adapter) → MS6 → MS7 → MS8 → **MS18** (sources, catalogue mappings, CSV import, type suggestions on
-fakes) → MS9 → MS10 → MS11 → MS12 → **MS19** (Downloader, tabular reader, dataset adapters) → **MS20** (OSM extract
-importer, Overpass, NPI) → MS13 → MS14 → MS15 → MS16. MS0/MS1 unchanged in intent; ids are not renumbered (the
-Module Order table has an Order column). v0 = MS0–MS13 + MS17–MS20; v1 = v0 + MS14–MS16.
+After the review fixes (F05): MS0 → MS1 → MS2 → **MS17** (pure source domain M37–M40) → MS3 → MS4 → MS5 (ports incl.
+`ports/sources.ts` + `ports/worker.ts`, fakes + fixtures — before any real source adapter) → MS6 → MS7 → MS8 → MS9 →
+MS10 → **MS18** (sources, catalogue mappings, CSV import, type suggestions, `TabularReader` + dataset adapters on
+`FakeDownloader`) → MS11 → MS12 → **MS19** (Downloader) → **MS20** (OSM extract importer, Overpass, NPI) → MS13 → MS14
+→ MS15 → MS16. Ids are not renumbered (the Module Order table has an Order column). v0 = MS0–MS13 + MS17–MS20; v1 =
+v0 + MS14–MS16.
 
 ## 9. Tests
 
-- **T-SRC** (13): T-SRC-01 … T-SRC-13
+- **T-SRC** (15): T-SRC-01 … T-SRC-15
 - **T-SUG** (7): T-SUG-01 … T-SUG-07
 - **T-OSM** (9): T-OSM-01 … T-OSM-09
-- **T-OVP** (10): T-OVP-01 … T-OVP-10
-- **T-DS** (15): T-DS-01 … T-DS-15
-- **T-NPI** (4): T-NPI-01 … T-NPI-04
-- **T-CSV** (8): T-CSV-01 … T-CSV-08
+- **T-OVP** (12): T-OVP-01 … T-OVP-12
+- **T-DS** (17): T-DS-01 … T-DS-17
+- **T-NPI** (5): T-NPI-01 … T-NPI-05
+- **T-CSV** (9): T-CSV-01 … T-CSV-09
 - **T-LIC** (7): T-LIC-01 … T-LIC-07
 - **Extensions of existing suites:** T-ARCH-08, T-KIT-04, T-KIT-05, T-DB-07, T-CAT-05, T-CAT-06, T-CAT-07, T-CAT-08, T-CAT-09, T-CAT-10, T-CONT-19, T-CLI-08, T-E2E-03, T-SRV-14, T-WEB-10, T-WEB-11, T-WEB-12.
 - **Revised:** T-DISC-01 and T-DISC-07 (explicit `mode: web`), T-DISC-05 (AI knowledge only when chosen), T-DB-02
-  (116 cases), T-REL-03 (privacy doc per source), milestone exit gates of MS0, MS4, MS6, MS13, MS14, MS15, MS16.
+  (132 cases after the review), T-REL-03 (privacy doc per source), milestone exit gates of MS0, MS4, MS6, MS13, MS14, MS15, MS16.
 - **Verify at runtime** (research `[unverified]` items): T-OVP-04 (bbox form), T-OVP-10 (`remark`), T-DS-02 (CCD
   listing shape), T-DS-08 (EDGE LEA layout), T-DS-15 (live layouts), T-OSM-09 (benchmark), T-NPI-02 field names.
-- Totals after A01: 327 in 33 suites: {'ARCH': 8, 'CAT': 10, 'CLI': 8, 'CONT': 19, 'CSV': 8, 'DB': 7, 'DEC': 9, 'DISC': 23, 'DOM': 17, 'DS': 15, 'E2E': 3, 'EXP': 7, 'GATE': 12, 'KIT': 5, 'LIC': 7, 'LLM': 13, 'LOC': 9, 'NPI': 4, 'OPS': 6, 'OSM': 9, 'OUT': 9, 'OVP': 10, 'PIPE': 8, 'PRM': 13, 'REL': 3, 'SEC': 8, 'SET': 13, 'SRC': 13, 'SRCH': 12, 'SRV': 14, 'SUG': 7, 'TRASH': 6, 'WEB': 12}.
+- Totals after A01 and the review fixes: 339 in 33 suites: {'ARCH': 8, 'CAT': 12, 'CLI': 8, 'CONT': 19, 'CSV': 9, 'DB': 7, 'DEC': 9, 'DISC': 23, 'DOM': 17, 'DS': 17, 'E2E': 3, 'EXP': 7, 'GATE': 12, 'KIT': 5, 'LIC': 7, 'LLM': 15, 'LOC': 9, 'NPI': 5, 'OPS': 6, 'OSM': 9, 'OUT': 9, 'OVP': 12, 'PIPE': 8, 'PRM': 13, 'REL': 3, 'SEC': 8, 'SET': 13, 'SRC': 15, 'SRCH': 12, 'SRV': 14, 'SUG': 7, 'TRASH': 6, 'WEB': 12}.
 - Traceability F (research recommendations → rules/tests) and G (D038/D039 items → rules/tests) added.
 
 ## 10. Locked stack
 Runtime dependencies 9 → 12: `osm-pbf-parser-node` 1.1.4, `csv-parse` 7.0.3, `yauzl` 3.4.0 (+ dev `@types/yauzl`
 3.4.0). Rejected: native `osmium` (C++ addon), `osm-pbf-parser` / `tiny-osmpbf` / `osm-read` (stale), npm `xlsx`
 (CVE-2023-30533), `fflate` (not needed: downloads are seekable files). FTS5 and R*Tree come with better-sqlite3's
-SQLite (T-DB-07).
+SQLite (T-DB-07). Review F02: the full tree has three dependency lifecycle scripts (`protobufjs`, `@google/genai` via
+pi-ai; `fsevents` in the dev tree); `pnpm-workspace.yaml` denies all three with `allowBuilds` (spec-toolchain probe).
 
 ## 11. Spikes, unknowns, non-goals, roadmap
 - Spikes: spec-SP8 dataset layout capture, spec-SP9 Overpass live conformance (≤ 10 requests, etiquette), spec-SP10
@@ -314,4 +317,57 @@ SQLite (T-DB-07).
 16. Licence wording for federal datasets without a published licence: "U.S. federal data; no licence terms published".
 17. New milestones are numbered MS17–MS20 and placed by an Order column instead of renumbering MS ids.
 18. The repo copy of `docs/decisions/DECISIONS.md` is refreshed from the analysis workspace so the repo contains D038–D040.
+19. (review F11) D030's "9 runtime dependencies" is superseded by 12 (A01 added osm-pbf-parser-node, csv-parse, yauzl).
+20. (review fixes) Build-script policy: deny all three dependency lifecycle scripts via `allowBuilds`; no `minimumReleaseAge` override.
+21. (review fixes) Service layering S0–S3 replaces "services import no services"; adapters never import adapters (`WorkerHost` port).
+22. (review fixes) CSV record keys `csv:<run>:row:<n>`, CSV records insert-only; online-query cache membership in `import_run_records`.
+23. (review fixes) `name_regex` is a literal `|`-alternation, matched as case-insensitive substrings.
+24. (review fixes) Removal of a dataset scope / OSM region keeps linked records as stale; import runs are deleted only by CSV undo.
+25. (review fixes) Mapping edits during an import are saved and their re-classification queued (persisted marker).
+26. (review fixes) Unannounced download sizes: streaming cap = `maxDownloadBytes`, confirmed retry 10 × that; change detection by SHA-256 when validators are missing.
+
+Items 1–26 are not yet filed in `DECISIONS.md` (this delta does not edit it; the orchestrator files them as D041…).
+
+
+## 13. A01 review fixes
+
+Source: independent review `.codecarto/scratch/reviews/spec-review-A01.md` (verdict GO-WITH-FIXES: 1 blocker, 7
+majors, 16 minors, 5 nits). Every fix is in the spec part files, regenerated through `assemble.py`; machine-checkable
+text comes from executed probes (C07). Spec sections named below; rules/tests carry `[revised per A01 review Fnn]`.
+
+| Finding | Fix (spec section) |
+|---|---|
+| F01 (blocker) | §Module Order MS1 row: gate = T-LLM-01..09, T-LLM-12..15; new **T-LLM-14** (adapter reports `LlmRaw.usage`) and **T-LLM-15** (one `LlmClient` per config generation serves two calls identically) are the MS1 forms of T-LLM-10/11, whose full forms are gated in MS8. Explicit **PI-2 trigger rule**: only a failure caused by pi-ai's own behaviour (wrong request, ambient credentials used, injected fetch/abort/timeout ignored, unmappable errors), reproduced against the recorder and recorded in DECISIONS.md; adapter/test bugs and tests unreachable at MS1 never trigger PI-2. Same rule in §Rulings applied and §Spike List spec-SP1; spec-R115 cites T-LLM-14 |
+| F02 | Verified with pnpm 12.9.1 (new `scratch/probes/spec-toolchain/`): without `allowBuilds` the frozen install fails `ERR_PNPM_IGNORED_BUILDS` (`@google/genai`, `protobufjs`); with `pnpm-workspace.yaml` `allowBuilds: {"@google/genai": false, protobufjs: false, fsevents: false}` it exits 0 and `pnpm ignored-builds` lists the three. All three **denied** (protobufjs postinstall = version-scheme warning; @google/genai preinstall = `echo`; fsevents = node-gyp rebuild of a shipped prebuilt). §Project Identity (package manager, install line), §Locked Stack (new Build-script policy row; better-sqlite3 row reworded), §Repository layout, MS0 scope, T-ARCH-08 (whole lockfile), T-REL-02 (reworded), PH14, new PH28 (pnpm 12 default `minimumReleaseAge`, observed 24 h — no override committed). "No native compile" kept |
+| F03 | spec-R250 + §CSV import protocol: keys `csv:<import run id>:row:<n>`, insert-only, `external_id` in `codes_json`, re-import of the same SHA-256 needs confirmation; DDL CHECK on `source_records` enforces the run namespace; T-CSV-05 revised; new **T-CSV-09** (two lists, undo one); spec-ddl probe checks (namespace, coexistence, no re-pointing upsert, undo isolation) |
+| F04 | §Named Module Inventory ring rule rewritten: adapters never import adapters (new `WorkerHost` port, M43 no longer depends on M19); services may import services of a strictly lower layer S0–S3 (listed, with the reason); M29 uses `Store.backup(to)` / `restoreFrom(path)` (no M13 import); M22 owns queued re-classification (no upward import of M47). The assembler now checks the ring rule against every inventory dependency (0 violations) |
+| F05 | §Module Order rebuilt with a gate rule; MS17 (pure M37–M40) moved to order 4 before MS3/MS4; source ports + fakes moved into MS5 (testkit uses a test-only `test-container.ts`, no M32 dependency); MS8 builds web/AI-knowledge discovery only, sources mode lands with M47 in MS18 (`M47 (from MS18)` in M23's dependencies); MS18 moved after MS10 and gained M42 + M45 on `FakeDownloader`; MS19 = real Downloader; T-ARCH-06 → MS14; T-SET-07/08, T-OPS-05, T-LLM-10/11 → MS8; T-OPS-04 and the worker form of T-DOM-10 → MS11; T-TRASH-01 → MS9; T-OSM-08 → MS20; T-DS-07/10/13 run on real parsing in MS18. Assembler checks build order vs "Depends On" (0 inversions) |
+| F06 | spec-prompts probe writes the four v1 texts byte-for-byte (`v1/{discovery,contact,outreach,discovery_ai_knowledge}.txt`, exactly the extraction it already asserted); committed to `test/fixtures/prompts/v1/`; SHA-256 rows added to §Delta registry hash table (generated); T-PRM-01..04/06 name `templates@1/<name>@1.tmpl` (matching the repo) and the v1 files |
+| F07 | spec-R235/R236, §Downloader (5-step algorithm), SM7: compare only validators sent (`Last-Modified` alone suffices); no `Content-Length` → streaming cap, `needs_confirmation` "size not announced", confirmed cap 10 × `maxDownloadBytes`, counted bytes recorded; `If-Range` resume, no resume without validators, `200` to Range → restart; SHA-256 change detection after download (run `succeeded`, 0 rows, `error_kind = 'up_to_date'`, nothing stale); cookies never stored or sent. T-DS-03 extended; new **T-DS-16** (irs.gov shape) |
+| F08 | spec-R232/R246, §NPI protocol, §ProspectSource port: exact-key cache (canonical query), membership in new `import_run_records` table, hit = newest unexpired run's link set with a count guard (mismatch → miss), `truncated` flag repeated, online records never stale-marked, online runs never deleted, `LocalRecordSource` never serves online records. New **T-OVP-11/12**, **T-NPI-05**; T-OVP-08/T-NPI-04 revised; spec-ddl probe demonstrates the defect and the fix |
+| F09 | spec-R200 + SM6: no mode and nothing ready → `422 needs_coverage`, no run row (API table updated); new **T-SRC-14**; T-DISC-05's coverage clause moved there |
+| F10 | DDL comments and `probe.py` / spec-prompts probe: D030→D038, D031→D039 (migration and spec DDL block stay byte-identical — generated) |
+| F11 | Stale duplicate-id note removed (§1); D030's dependency count supersession and the review decisions added to §12 (items 19–26). **Not filed in DECISIONS.md** — out of this task's write scope; listed for the orchestrator |
+| F12 | T-SET-06, T-SET-09 → MS7; T-LOC-09 → MS13 (CLI) and MS15 (UI); assembler now fails on any test outside every exit gate (T-SET-05 verify-at-runtime excepted) |
+| F13 | §CLI command surface: `types edit\|delete`, `types template edit\|disable\|enable\|delete`, `types mapping edit\|enable\|disable` |
+| F14 | §Local HTTP API: `POST /api/v1/coverage {location, types[], resolved?, radiusKm?}`; new **T-SRC-15** |
+| F15 | §Selector grammar: `name_regex` is a literal `\|`-alternation (1–20 alternatives of `[A-Za-z0-9 '&.-]{1,40}`, ≤ 200 chars) matched as case-insensitive substrings — linear, no regex engine, no time budget; new **T-CAT-12**; probe checks seeds conform and metacharacter patterns are refused |
+| F16 | spec-R246 / §NPI protocol: each page is one call against `budgets.onlineSourceQueries`; T-NPI-02 runs with budget 20 and asserts the default-budget cut-off |
+| F17 | Acceptance harness defaults: web-/sources-mode service tests pass `confirm: true` unless about confirmation; T-DISC-01 explicit |
+| F18 | spec-R227 UA fallback `(+local install)` (never the private repo URL); spec-R226 recommends `network.contact`; spec-R257 lists the UA incl. `network.contact` per destination; T-OVP-02 revised |
+| F19 | spec-R236 / §Downloader: extract allow-list `{host(osm.extract.baseUrl)}`, same-host 307 to the dated file expected, `http` only for a loopback/LAN base; vintage stays the PBF header (dated name as fallback) |
+| F20 | spec-R204 / §Source planner: primary = highest-precedence record (ties → lowest id); name + provenance from it; T-SRC-06 revised |
+| F21 | spec-R239: removal deletes unlinked records, marks linked ones stale, keeps import runs (runs deleted only by CSV undo); API returns `{removed, keptLinked}`; new **T-DS-17**; probe check |
+| F22 | spec-R214: mapping edits during an import are saved, re-classification queued (`reclassify: "queued"`, persisted `state/reclassify-pending.json`); new **T-CAT-11** |
+| F23 | Research citations → `docs/research/` (notes copied into the repo); T-DB-02 / layout → `test/fixtures/probes/`; `probe.py` falls back to `src/adapters/sqlite/migrations/0001_init.sql` so it runs in place in the repo; spike reports → `docs/spikes/<id>/report.md` |
+| F24 | T-GATE-06 asserts UA and no `Cookie`; spec-R003/R086/R116 marked structural with the covering tests; spec-R127 cites T-GATE-06 |
+| F25 | CSV limit is 50 MiB everywhere (spec-R247, T-CSV-01); radius 0.5–100 (spec-R202 = config bounds) |
+| F26 | spec-R204: "the `precedence` column of `sources`" |
+| F27 | §Dataset adapters PSS note: website filled only by optional search enrichment; the crawler needs a website |
+| F28 | §Locked Stack: `@types/better-sqlite3` 9.6.0 noted as 9.x-typed; local augmentation file for newer methods |
+| F29 | spec-R226 disclosure: the cap is per install, the operators' fair share is per application. **Default 50/day kept** — changing it is an owner call (noted, not decided) |
+| Over-engineering list | §Scope Tiers: "v1 build priority" note (Overpass, NPI, 990-N/EDGE LEA joins, CSV extras, `excludeOsmValues`, records-browser promotion, suggest-types UI built last within their milestones); no scope cut, rulings unchanged |
+
+Also observed while fixing (no defect): pi-ai 1.0.4 depends on `@earendil-works/pi-telemetry@^1.0.4`; its `dist/`
+has no network call (grep) — T-ARCH-06 stays the runtime check.
 

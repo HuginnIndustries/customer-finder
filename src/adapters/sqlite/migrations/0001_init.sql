@@ -8,7 +8,7 @@
 -- 'HTTP://x' is rejected by the database as well as normalised by the application (port-H9).
 -- Requires SQLite with FTS5 and R*Tree (T-DB-07).
 
-CREATE TABLE org_types (                         -- [AUD:G] user-extensible organisation types (D025; expanded by A01/D030)
+CREATE TABLE org_types (                         -- [AUD:G] user-extensible organisation types (D025; expanded by A01/D038)
   id TEXT PRIMARY KEY
      CHECK (length(id) BETWEEN 1 AND 40 AND id GLOB '[a-z]*' AND id NOT GLOB '*[^a-z0-9_]*'),
   label TEXT NOT NULL CHECK (length(trim(label)) BETWEEN 1 AND 60),
@@ -33,7 +33,7 @@ CREATE TABLE query_templates (                   -- [AUD:G] web-search query tem
   enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0,1)),
   UNIQUE (org_type_id, template));
 
-CREATE TABLE sources (                           -- [A01] registry of discovery sources (D031); seeded rows only
+CREATE TABLE sources (                           -- [A01] registry of discovery sources (D039); seeded rows only
   id TEXT PRIMARY KEY CHECK (id GLOB '[a-z]*' AND id NOT GLOB '*[^a-z0-9_]*'),
   kind TEXT NOT NULL CHECK (kind IN ('web_search','ai_knowledge','osm_offline','osm_online','dataset','registry_api','user_list')),
   title TEXT NOT NULL, publisher TEXT NOT NULL,
@@ -49,7 +49,7 @@ CREATE TABLE sources (                           -- [A01] registry of discovery 
 CREATE TRIGGER sources_builtin BEFORE DELETE ON sources
 BEGIN SELECT RAISE(ABORT, 'sources are built in - disable instead'); END;
 
-CREATE TABLE type_source_mappings (              -- [A01] one organisation type drives every structured source (D030)
+CREATE TABLE type_source_mappings (              -- [A01] one organisation type drives every structured source (D038)
   id INTEGER PRIMARY KEY,
   org_type_id TEXT NOT NULL REFERENCES org_types(id) ON DELETE CASCADE,
   source_id TEXT NOT NULL REFERENCES sources(id),
@@ -92,8 +92,9 @@ CREATE TABLE import_runs (                       -- [A01] one row per dataset/ex
   started_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
   finished_at TEXT,
   expires_at TEXT,                                -- online_query cache expiry
+  truncated INTEGER NOT NULL DEFAULT 0 CHECK (truncated IN (0,1)),   -- online_query: response capped (e.g. NPI 1 200-row tile); repeated on cache hits
   CHECK ((status = 'running') = (finished_at IS NULL)),
-  CHECK (status <> 'succeeded' OR kind IN ('online_query','csv') OR vintage IS NOT NULL),   -- vintage per record (D031)
+  CHECK (status <> 'succeeded' OR kind IN ('online_query','csv') OR vintage IS NOT NULL),   -- vintage per record (D039)
   CHECK (kind <> 'csv' OR (file_name IS NOT NULL AND sha256 IS NOT NULL AND mapping_json IS NOT NULL AND url IS NULL)),
   CHECK (kind <> 'online_query' OR (request_hash IS NOT NULL AND expires_at IS NOT NULL)),
   CHECK (kind = 'csv' OR url IS NOT NULL));
@@ -103,8 +104,8 @@ CREATE INDEX import_runs_cache ON import_runs(source_id, request_hash, expires_a
 CREATE TABLE source_records (                    -- [A01] normalised records; never modified by crawling or LLM steps (spec-R254)
   id INTEGER PRIMARY KEY,
   source_id TEXT NOT NULL REFERENCES sources(id),
-  source_key TEXT NOT NULL CHECK (length(source_key) BETWEEN 1 AND 100),   -- NCESSCH | EIN | 'way/759911119' | NPI | csv 'row:<n>'
-  import_run_id INTEGER NOT NULL REFERENCES import_runs(id) ON DELETE CASCADE,   -- latest run that saw the row
+  source_key TEXT NOT NULL CHECK (length(source_key) BETWEEN 1 AND 100),   -- NCESSCH | EIN | 'way/759911119' | NPI | csv 'csv:<run>:row:<n>'
+  import_run_id INTEGER NOT NULL REFERENCES import_runs(id) ON DELETE CASCADE,   -- latest run that saw the row (csv: its own run, never re-pointed)
   name TEXT NOT NULL CHECK (length(trim(name)) > 0),
   alt_names TEXT,
   street TEXT, city TEXT,
@@ -127,6 +128,7 @@ CREATE TABLE source_records (                    -- [A01] normalised records; ne
   stale_since TEXT,                               -- set when a later import of the same scope no longer contains the row
   CHECK ((lat IS NULL) = (lon IS NULL)),
   CHECK ((geo_precision = 'none') = (lat IS NULL)),
+  CHECK (source_id <> 'csv_import' OR source_key GLOB ('csv:' || import_run_id || ':row:[1-9]*')),   -- keys unique per import (review F03)
   UNIQUE (source_id, source_key));
 CREATE INDEX source_records_area ON source_records(state, city);
 CREATE INDEX source_records_run ON source_records(import_run_id);
@@ -151,6 +153,16 @@ CREATE TRIGGER source_records_geo_au AFTER UPDATE OF lat, lon ON source_records 
   INSERT INTO source_records_geo SELECT NEW.id, NEW.lat, NEW.lat, NEW.lon, NEW.lon WHERE NEW.lat IS NOT NULL; END;
 CREATE TRIGGER source_records_geo_ad AFTER DELETE ON source_records BEGIN
   DELETE FROM source_records_geo WHERE id = OLD.id; END;
+
+CREATE TABLE import_run_records (                -- [A01 review F08] exact record set an online_query run returned; cache hits are served from it
+  import_run_id INTEGER NOT NULL REFERENCES import_runs(id) ON DELETE CASCADE,
+  record_id INTEGER NOT NULL REFERENCES source_records(id) ON DELETE CASCADE,
+  PRIMARY KEY (import_run_id, record_id)) WITHOUT ROWID;
+CREATE INDEX import_run_records_record ON import_run_records(record_id);
+CREATE TRIGGER import_run_records_online_only BEFORE INSERT ON import_run_records
+WHEN (SELECT kind FROM import_runs WHERE id = NEW.import_run_id) IS NOT 'online_query'
+  OR (SELECT source_id FROM import_runs WHERE id = NEW.import_run_id) IS NOT (SELECT source_id FROM source_records WHERE id = NEW.record_id)
+BEGIN SELECT RAISE(ABORT, 'run membership is recorded only for online_query runs of the record''s own source'); END;
 
 CREATE TABLE source_record_types (               -- [A01] materialised classification (spec-R214); rebuilt per source on mapping change
   record_id INTEGER NOT NULL REFERENCES source_records(id) ON DELETE CASCADE,
@@ -299,7 +311,7 @@ CREATE TABLE app_config (                        -- non-secret config only; secr
   value_json TEXT NOT NULL CHECK (json_valid(value_json)),
   updated_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')));
 
--- Built-in sources (spec §Source registry; D031). Opt-in online sources start disabled.
+-- Built-in sources (spec §Source registry; D039). Opt-in online sources start disabled.
 INSERT INTO sources (id, kind, title, publisher, licence, attribution_text, attribution_url, network, opt_in, enabled, precedence, sort_order) VALUES
   ('csv_import','user_list','Your imported lists','You','your data',NULL,NULL,'none',0,1,10,10),
   ('nces_ccd','dataset','NCES Common Core of Data: public schools and districts (with EDGE geocodes)','U.S. Department of Education, National Center for Education Statistics','Public domain (U.S. federal data)','Source: NCES Common Core of Data','https://nces.ed.gov/ccd/','fixed_host',0,1,20,20),
@@ -313,7 +325,7 @@ INSERT INTO sources (id, kind, title, publisher, licence, attribution_text, attr
   ('web_search','web_search','Web search (your API key)','Serper / SerpAPI / Google Custom Search','provider terms',NULL,NULL,'fixed_host',0,1,60,100),
   ('ai_knowledge','ai_knowledge','AI knowledge (last resort)','Your AI provider','model output - unverified',NULL,NULL,'configured_endpoint',0,1,90,110);
 
--- Starter + expanded organisation-type catalogue (editable data, NOT a vertical preset; spec-R035/R212, D025, D030).
+-- Starter + expanded organisation-type catalogue (editable data, NOT a vertical preset; spec-R035/R212, D025, D038).
 INSERT INTO org_types (id, label, plural_label, sort_order, builtin, origin, coverage_note) VALUES
   ('school','School','schools',10,1,'seed','NCES CCD/PSS list every US school; OSM school data includes 2009 GNIS imports that may be closed.'),
   ('sports_team','Sports team','sports teams',20,1,'seed','No national directory: IRS nonprofit codes N60-N69 are a proxy; OSM club=sport is rare.'),
@@ -361,7 +373,7 @@ INSERT INTO query_templates (org_type_id, template, sort_order) VALUES
   ('event','upcoming events festivals',1),('event','community events calendar',2),
   ('event','5K runs charity walks events',3),('event','trade shows conferences',4),
   ('government','municipal offices fire departments',1),('government','police departments parks recreation',2),
-  -- A01 (D030): two per new type
+  -- A01 (D038): two per new type
   ('school_district','school district offices',1),('school_district','public school districts',2),
   ('childcare','daycare centers',1),('childcare','preschools childcare',2),
   ('college','colleges universities',1),('college','community colleges technical schools',2),
