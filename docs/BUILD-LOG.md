@@ -937,7 +937,12 @@ T-OSM-08 (+ "Up to date" with no GET and no run), T-SRC-06 and T-CONT-19 re-run 
    the cache file" while the M43 dependency list names only `osm-pbf-parser-node` (better-sqlite3 belongs to the store
    adapter, and adapters never import each other). Resolution: Node's built-in `node:sqlite` (`DatabaseSync`,
    unflagged since Node 22.13, so present on the 22.19.0 floor) in the worker and for the main-thread read-back. On
-   Node 22 it prints one `ExperimentalWarning` per process; no new dependency.
+   Node 22 it prints one `ExperimentalWarning` per process; no new dependency. **Superseded (prep commit before
+   MS13):** the scratch database now uses `better-sqlite3` (already a Locked-Stack runtime pin, loads in worker
+   threads), so the CLI prints no `ExperimentalWarning` on Node 22; the ring checker lists `better-sqlite3` as an
+   `osm-extract` package (the spec's Locked-Stack row rejects `node:sqlite` for exactly this warning; the Depends On
+   cell of spec-M43 is read as "its third-party packages", conservative). Verified on the built `dist/` (Node
+   22.22.3): the synthetic PBF imports 11 records with no warning on stderr.
 2. *Back-pressure.* The `WorkerHost` port carries messages one way only, so records are not streamed through
    `postMessage`; the worker writes POIs to the scratch table and the main thread reads them back in 10 000-row pages
    awaiting the sink — memory stays bounded by the batch size.

@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
 import { HttpDownloader } from "../../src/adapters/download/index.js";
 import { UNSUPPORTED_PBF_MESSAGE, WorkerPbfImporter } from "../../src/adapters/osm-extract/index.js";
@@ -226,7 +226,7 @@ describe("MS20a OSM offline extract", () => {
                 if (p.pass === 2 && wayRefsAtPass2 < 0) {
                   const dir = s.scratch;
                   const f = readdirSync(dir).find((n) => n.startsWith(".osm-scratch-") && n.endsWith(".sqlite3"));
-                  const db = new DatabaseSync(path.join(dir, f as string), { readOnly: true });
+                  const db = new Database(path.join(dir, f as string), { readonly: true });
                   wayRefsAtPass2 = (db.prepare("SELECT count(*) AS n FROM way_refs").get() as { n: number }).n;
                   db.close();
                   cancel();

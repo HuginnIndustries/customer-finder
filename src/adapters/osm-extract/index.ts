@@ -1,13 +1,13 @@
 // spec-M43 adapters/osm-extract (A01) — the `PbfImporter` of spec §OSM offline extract (spec-R221…R225): the two-pass
 // import runs in a worker thread through the injected `WorkerHost` (review F04), keeping its state in a scratch SQLite
-// database next to the extract (`node:sqlite`, so memory stays bounded); the main thread then reads the kept POIs in
+// database next to the extract (better-sqlite3, so memory stays bounded); the main thread then reads the kept POIs in
 // batches of 10 000, maps them with the pure tag mapping of spec-M39 and awaits the sink for each batch
 // (back-pressure). A worker `error` / non-zero exit is "Unsupported or corrupt PBF file" (spec-R225, T-OSM-07); an
 // aborted signal terminates the worker (T-OSM-03). The scratch database is always removed.
 import { randomUUID } from "node:crypto";
 import { rmSync } from "node:fs";
 import path from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import Database from "better-sqlite3";
 import type { NormalisedRecord } from "../../domain/model/index.js";
 import { type OsmTags, osmElementToRecord } from "../../domain/osm/index.js";
 import type { PbfCounts, PbfFailure, PbfHeader, PbfImporter, RecordSink } from "../../ports/sources.js";
@@ -54,7 +54,7 @@ export class WorkerPbfImporter implements PbfImporter {
         if (out.error === "cancelled" || signal.aborted) throw fail({ kind: "cancelled", message: "Cancelled" });
         throw fail({ kind: "unsupported_pbf", message: UNSUPPORTED_PBF_MESSAGE });
       }
-      const db = new DatabaseSync(scratch, { readOnly: true });
+      const db = new Database(scratch, { readonly: true, fileMustExist: true });
       try {
         const page = db.prepare("SELECT seq, kind, id, tags, lat, lon FROM poi WHERE seq > ? ORDER BY seq LIMIT ?");
         let after = 0;

@@ -35,7 +35,7 @@ export const ADAPTER_PACKAGES: Record<string, readonly string[]> = {
   system: [],
   download: ["undici"],
   tabular: ["csv-parse", "yauzl"],
-  "osm-extract": ["osm-pbf-parser-node"],
+  "osm-extract": ["osm-pbf-parser-node", "better-sqlite3"],
   overpass: ["undici"],
   datasets: [],
   "npi-registry": ["undici"],

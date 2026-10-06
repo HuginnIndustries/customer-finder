@@ -7,8 +7,8 @@
 //   pass 2 (`withTags: false`) → coordinates of the referenced nodes into `coords`; then each way's bbox centre
 //                                (Overpass `out center` semantics) is written to its `poi` row.
 // Progress messages `{ pass, elements, wayRefs? }`; one result message with the header and counts.
-import { DatabaseSync } from "node:sqlite";
 import { parentPort, workerData } from "node:worker_threads";
+import Database from "better-sqlite3";
 import { createOSMStream } from "osm-pbf-parser-node";
 import { isImportablePoi, type OsmTags } from "../../domain/osm/index.js";
 
@@ -37,7 +37,7 @@ const PROGRESS_EVERY = 100_000;
 const BATCH = 10_000;
 
 const input = workerData as PbfWorkerInput;
-const db = new DatabaseSync(input.scratch);
+const db = new Database(input.scratch);
 db.exec(`PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;
   CREATE TABLE poi (seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, id INTEGER NOT NULL, tags TEXT NOT NULL, lat REAL, lon REAL);
   CREATE TABLE way_refs (way_id INTEGER NOT NULL, seq INTEGER NOT NULL, node_id INTEGER NOT NULL);
