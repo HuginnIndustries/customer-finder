@@ -230,3 +230,44 @@ committed `.v1-to-v2.diff` files recomputed exactly; every hunk mapped to a regi
 
 **Recheck items:** N4 addressed (test-only `signature.v1_lines` fixture value); N3(c) addressed (T-SUG-01 / T-PRM-13
 load the seeded catalogue by applying `0001_init.sql` to `:memory:`).
+
+## MS5 — Ports + testkit
+
+**Modules:** spec-M12 `src/ports/` — `llm`, `search`, `fetch`, `resolver`, `geocoder`, `secrets`, `clock`, `ids`,
+`logger`, `usage`, `html` (HtmlExtractor), `worker` (WorkerHost, review F04), `store` (Store, StoreOpener,
+UnitOfWork and the repositories incl. A01 `RecordsRepo`, `CatalogueRepo`, `ImportRunsRepo`, `SourcesRepo`), A01
+`sources` (ProspectSource, DatasetAdapter, Artifact, Downloader, TabularReader, PbfImporter, RecordSink). Ports import
+domain types only (`import type`; enforced by T-ARCH). spec-M36 `test/testkit/` — `FakeClock`, `SeqIds`,
+`CaptureLogger` (redaction always on, verbose gated), `MemoryUsageLedger`, `MemorySecretStore`, `FakeLlm`,
+`FakeSearch` (recorded fixtures through the real normaliser), `FakeResolver`, `FakePageFetcher` (gate URL rules +
+resolver check), `FakeGeocoder` (Nominatim fixture), `FakeProspectSource`, `FakeDownloader` (fixture set, validators,
+Range/If-Range, truncation, redirects, cap), `osm-synthetic.ts` (the elements of `emporia-synthetic.osm.pbf` and their
+normalised records), `seedRecords()`, test-only `test-container.ts` (no app-container dependency, review F05).
+Shared contract suites in `test/contract/`: T-KIT-01 search, T-KIT-02 page fetcher, T-KIT-03 secret store + geocoder,
+T-KIT-04 prospect source, T-KIT-05 downloader.
+
+**Tests:** T-KIT-01..03 (fakes), T-KIT-04 (FakeProspectSource), T-KIT-05 (FakeDownloader) + 7 harness self-checks
+(incl. the synthetic OSM records = the T-OSM-02 list). 37 new tests; suite total 110.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Downloader failures.* The spec signature is `fetchToCache(url, {maxBytes, signal}): Promise<{path, bytes,
+   sha256}>` and does not say how `needs_confirmation`, refusals and network failures are reported. Kept the signature
+   (rejection on failure) and typed the rejection: an `Error` whose `cause` is a `DownloadFailure {kind, message}`
+   (`needs_confirmation | refused | network | http_status | checksum_mismatch | cancelled`). Additive optional
+   fields: `opts.validator` (stored ETag / Last-Modified for `If-Range`), result `warnings`.
+2. *`LlmRequest` shape* is not spelled out in the spec beyond §LLM protocol; defined as `{promptId, system, user,
+   signal, timeoutMs, maxOutputTokens, temperature?}`. MS1 (pi-ai adapter, deferred per D043) implements it and may
+   extend it additively.
+3. *Repository method sets* are the spec's named repositories with the methods the spec's rules imply
+   (insert-if-new by dedupe key, fill-nulls for contacts, RETURNING ids, stale marking, scope removal, cache hit,
+   run membership). Methods may be added by later milestones; none is removed without a log entry.
+4. *`seedRecords()`* is written against the Store port at MS5; its first real use and test is at MS6 (it needs the
+   SQLite store). *TabularReader contract* (the other half of T-KIT-05) is written at MS18 with the real reader — no
+   fake TabularReader is named by the spec.
+5. *Stub web server.* T-KIT-02 runs against `FakePageFetcher` here; `stub-web-server` (node:http on 127.0.0.1)
+   arrives with FetchGate at MS11, where the same suite runs against it.
+6. *FakePageFetcher Content-Length rule:* pages are served with a Content-Length by default, so a body above the cap
+   is `too_large` without reading (gate step 6); `chunked: true` serves without one (streamed, truncated at the cap).
+
+**Recheck items:** none specific to MS5.
