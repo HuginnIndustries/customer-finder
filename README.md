@@ -7,7 +7,7 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: under construction** on branch `build/v0`: milestones MS0 complete (see
+> **Status: under construction** on branch `build/v0`: milestones MS0, MS2 complete (see
 > [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)). The build follows the milestone order in
 > [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md); MS1 (LLM-library gate) is deferred until
 > its pinned dependency clears pnpm's release-age window.

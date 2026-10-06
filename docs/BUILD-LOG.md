@@ -54,3 +54,36 @@ T-ARCH-04, T-ARCH-05, T-ARCH-07, T-ARCH-08; app/paths unit tests. 13 tests passi
 
 **Recheck items:** N1 handled (no `minimumReleaseAge*` key; detector test; frozen install verified). N2–N7 not touched
 by MS0.
+
+## MS2 — Domain I
+
+**Modules:** spec-M01 `src/domain/model` (enums mirroring the DDL CHECK lists, `OperationReport`, `SearchResult` /
+`SearchOutcome`, `LlmRaw` / `LlmCallResult` / `LlmOutcome<T>`, A01 `SearchArea` / `NormalisedRecord` /
+`SourceOutcome`, coverage statuses, SM1/SM3 transition functions, SM4/SM6 state lists), spec-M02 `src/domain/url`,
+spec-M03 `src/domain/ip-policy`, spec-M04 `src/domain/redact`, spec-M05 `src/domain/text`, spec-M06
+`src/domain/dedupe`; plus `src/domain/heuristics/denylist.ts` (the denylist part of spec-M09).
+
+**Tests:** T-DOM-01, T-DOM-02, T-DOM-03, T-DOM-04 (+ A01 record merge keys), T-DOM-05, T-DOM-11, T-DOM-12, T-DOM-13,
+T-DOM-16, T-DOM-17, text normalisers. 12 new tests; suite total 25.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-DOM-05 gated at MS2, but the denylist belongs to M09 (MS3).* Built the denylist (data + host/dot-suffix matcher)
+   at MS2 as `src/domain/heuristics/denylist.ts`; the rest of M09 lands in MS3. No later test changes.
+2. *Domain types also named in `ports`.* `NormalisedRecord`, `SearchArea`, `SourceOutcome`, `LlmRaw`, `LlmCallResult`
+   are defined in `domain/model` (domain code — M11, M38 — needs them and may not import ports); `src/ports/*` (MS5)
+   re-exports them, keeping the shapes of §ProspectSource port / §LLM protocol.
+3. *IP policy is a superset of the spec list.* Besides every range of §FetchGate step 3 (each tested), anything
+   `ipaddr.js` does not class as ordinary `unicast` is refused (e.g. IPv6 6to4 `2002::/16` and Teredo, which can tunnel
+   to non-public IPv4; IPv4 AS112/AMT). Zone ids (`fe80::1%eth0`) and non-literals are refused. Both public examples of
+   T-DOM-12 pass. Conservative for an SSRF gate.
+4. *Redactor parameter set.* Credential query/form parameters redacted wherever they appear: `api_key`, `apikey`,
+   `key`, `token`, `access_token`, `auth_token` (spec names `api_key=`/`key=`/`token=`; the others are conservative
+   additions). Secret variants covered: raw, `encodeURIComponent`, form-encoded (`+`), `encodeURI`, JSON-escaped.
+   Errors are redacted including their `cause` chain and stack.
+5. *`tel:` merge key.* An 11-digit NANP number with leading `1` is keyed without it (`+16203412365` and
+   `(620) 341-2365` both → `tel:6203412365`), otherwise the record normaliser's `+1…` form would never meet a raw
+   10-digit phone. Keys still require ≥ 10 digits.
+6. *Prospect key with an invalid website* falls back to the name key (an invalid website is never stored, spec-R093).
+
+**Recheck items:** none touched.
