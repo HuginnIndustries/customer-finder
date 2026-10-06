@@ -994,3 +994,35 @@ no record cap — `out center tags;` is unlimited and the 16 MiB cap is an error
    under a newer run never shrinks an older hit.
 5. *T-KIT-04 needs_area for real adapters* is exercised by stripping the contract's area to its label (the contract's
    area always carries a relation id and a city).
+
+### MS20c — NPI Registry (opt-in online) — closes MS20
+
+**Modules:** spec-M46 `src/adapters/npi-registry` (`NpiSource`: `needs_opt_in` unless `npi.enabled` and acknowledged;
+`needs_area` without both city and state — never `state` alone; one tile per distinct `taxonomy_description`; the
+tile cache first (spec-R232 semantics: link set, count guard, `truncated` repeated as "Results truncated — narrow the
+area"); pages `skip = 0…1000` of 200, stop on a short page, a full sixth page = the 1 200 cap → `truncated`; each page
+takes one unit of the run's `budgets.onlineSourceQueries` (exhausted → a `skipped_budget` usage row, a warning, later
+tiles not queried, partial tiles shown but never cached; nothing at all → `budget` skip); ≥ 1 s between requests on
+the injected clock; GET with the identifying User-Agent, no redirects, 2 MiB cap, connect 5 s / total 15 s; an
+`Errors` answer, an unknown shape, invalid JSON or HTTP ≠ 200 is an error, never empty (C02); `npiResultToRecord`
+drops every row whose `enumeration_type` is not `NPI-2` before reading any field (spec-R245), reads the rest with
+zod (all optional), prefers the LOCATION address, keeps ZIP5, other names as `altNames`, the authorized official as
+`contactName` / `contactTitle` (→ dataset contact on promotion, spec-R210), `codes.taxonomy_query` (the selector
+grammar) and the public NPPES page as `extra.publicPage`; one `online_query` run per tile keyed
+`sha256(endpoint + city + state + taxonomy_description)`, `npi.cacheTtlDays`).
+
+**Tests:** T-NPI-01, T-NPI-02 (budget 20: 12 paced requests, URL shape, truncated warning; default budget 10: 10
+requests then `skipped_budget`), T-NPI-03 (the NPI-1 row leaves no trace in any table, log line or report),
+T-NPI-04, T-NPI-05, a short-page / `Errors` case, and T-KIT-04 for `NpiSource`. The MS20 gate (T-OSM-01..03,
+T-OSM-05..08, T-OVP-01..12, T-NPI-01..05, T-KIT-04 real adapters, T-SRC-06 / T-CONT-19 with the real PBF) is green.
+
+**Deviations / ambiguities and resolutions**
+
+1. *City capitalisation.* The search area keeps the city lower-cased; the API is sent the conventional form
+   ("Emporia", as T-NPI-02 expects). The cache key uses the sent value.
+2. *Pacing scope.* The ≥ 1 s spacing is per `NpiSource` instance (the app holds one, so it is process-wide there) and
+   clamped to one interval, so a clock set backwards never stalls the queue.
+3. *Vintage* of an NPI tile run is the query date (the API states no data timestamp; `data_timestamp` stays null).
+4. *Directory name* `npi-registry` follows the spec-M46 module path (the ring checker's adapter allow-list).
+5. *Wiring.* Overpass, NPI and the OSM importer are constructed by the app container at MS13 (no container exists
+   yet); tests construct them through `createTestServices({online})` and `DatasetsService({osm})`.
