@@ -120,8 +120,14 @@ try {
 } finally {
   if (child && child.exitCode === null) {
     const exited = new Promise((resolve) => child.on("exit", resolve));
-    child.kill("SIGTERM");
+    // Windows: the bin runs through a shell (.cmd); end the whole tree so the server releases the database file
+    if (WIN) execFileSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+    else child.kill("SIGTERM");
     await Promise.race([exited, new Promise((resolve) => setTimeout(resolve, 5_000))]);
   }
-  rmSync(work, { recursive: true, force: true, maxRetries: 3 });
+  try {
+    rmSync(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 500 });
+  } catch (e) {
+    console.warn(`[install-check] could not remove ${work}: ${e instanceof Error ? e.message : String(e)}`);
+  }
 }
