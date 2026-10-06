@@ -1,7 +1,6 @@
 // spec-M12 ports/sources (A01) — ProspectSource, DatasetAdapter, Downloader, TabularReader, PbfImporter
 // (spec §ProspectSource port). The record / area / outcome shapes live in domain/model (pure code needs them).
 import type { NormalisedRecord, SearchArea, SourceId, SourceOutcome } from "../domain/model/index.js";
-import type { RecordsRepo } from "./store.js";
 
 export type { NormalisedRecord, SearchArea, SourceId, SourceOutcome };
 
@@ -27,6 +26,15 @@ export interface Artifact {
   encoding?: "utf-8" | "latin1" | "windows-1252";
   vintage?: string;
   sha256?: string;
+  /**
+   * MS18 additions (docs/BUILD-LOG.md §MS18): `records` artefacts are parsed into records; `join` artefacts feed
+   * `DatasetAdapter.join` (EDGE geocodes, Form 990-N). A `required` join that fails fails the run; any other join
+   * failure fails only that join (spec-R240).
+   */
+  role?: "records" | "join";
+  required?: boolean;
+  /** Rows as raw string arrays including the header row, no column assertion (CSV import of user lists). */
+  raw?: boolean;
 }
 
 /** Importable sources (datasets, OSM extract). */
@@ -38,8 +46,30 @@ export interface DatasetAdapter {
   rows(artifact: Artifact, file: string, signal: AbortSignal): AsyncIterable<Record<string, string> | string[]>;
   /** Pure; `null` = filtered. */
   normalise(row: Record<string, string> | string[], artifact: Artifact): NormalisedRecord | null;
-  /** EDGE, 990-N joins. */
-  join?(store: RecordsRepo, runId: number, signal: AbortSignal): Promise<void>;
+  /**
+   * EDGE, 990-N joins. MS18 shape (docs/BUILD-LOG.md §MS18): the adapter streams one downloaded `join` artefact and
+   * yields patches for records of this run (`keys` = the source keys the run upserted); the service applies them in
+   * its own transactions (the store's transactions are synchronous, a join streams a file).
+   */
+  join?(
+    file: { artifact: Artifact; path: string },
+    keys: ReadonlySet<string>,
+    signal: AbortSignal,
+  ): AsyncIterable<RecordPatch>;
+}
+
+/** A join's change to one record: `set` overwrites, `fill` only fills fields that are empty. */
+export interface RecordPatch {
+  sourceKey: string;
+  set?: Partial<Pick<NormalisedRecord, "lat" | "lon" | "countyFips">>;
+  fill?: Partial<Pick<NormalisedRecord, "website" | "email" | "phone" | "contactName" | "contactTitle">>;
+}
+
+/** Typed reason carried as the `cause` of an Error rejected by the TabularReader / dataset adapters. */
+export interface TabularFailure {
+  kind: "schema_drift" | "cancelled" | "unsupported";
+  /** e.g. "schema_drift: WEBSITE", "schema_drift: field count 22 != 23". */
+  message: string;
 }
 
 /** Validators and size a server sent on HEAD (none is required, review F07). */
@@ -82,11 +112,30 @@ export interface CachedFile {
 export interface Downloader {
   head(url: string, signal: AbortSignal): Promise<HeadInfo>;
   fetchToCache(url: string, opts: FetchToCacheOptions): Promise<CachedFile>;
+  /** Deletes a cached file after import unless `datasets.keepDownloads` (MS18 addition; services never touch fs). */
+  discard?(path: string): Promise<void>;
+}
+
+/** Size, SHA-256, first bytes and UTF-8 validity of a local file (CSV import sniffing, spec-R247; MS18 addition). */
+export interface FileInspection {
+  bytes: number;
+  /** True when the file is larger than the cap; nothing else was read. */
+  tooLarge: boolean;
+  sha256: string | null;
+  head: Uint8Array;
+  /** Whole file decodes as UTF-8 (fatal); else windows-1252 is used. */
+  utf8: boolean;
 }
 
 /** Contract suite: T-KIT-05. */
 export interface TabularReader {
+  /**
+   * Rows of a CSV / TXT file or of the ZIP entry matching `a.innerPath`, decoded with `a.encoding`: header files →
+   * records keyed by header (missing `expectedColumns` → TabularFailure `schema_drift`); `fieldCount` → headerless
+   * arrays of exactly that many fields; `raw` → arrays including the header row.
+   */
   rows(path: string, a: Artifact, signal: AbortSignal): AsyncIterable<Record<string, string> | string[]>;
+  inspect(path: string, opts: { maxBytes: number; headBytes: number }, signal: AbortSignal): Promise<FileInspection>;
 }
 
 export interface PbfHeader {

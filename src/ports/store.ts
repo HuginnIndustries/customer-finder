@@ -263,6 +263,20 @@ export interface RecordsRepo {
   query(q: RecordQuery): StoredRecord[];
   /** Marks rows of the scope not seen since `seenSince` as stale; returns the count (spec-R239). */
   markStale(sourceId: SourceId, scope: { state?: string; region?: string }, seenSince: Iso, at: Iso): number;
+  /**
+   * Marks rows of the scope that the successful run `importRunId` did not upsert as stale (spec-R239; clock-free
+   * form used by the dataset import, MS18). Returns the count of newly stale rows.
+   */
+  markStaleNotInRun(
+    sourceId: SourceId,
+    scope: { state?: string; region?: string },
+    importRunId: number,
+    at: Iso,
+  ): number;
+  /** Id, name and codes of every record of a source (re-classification input, spec-R214). */
+  classificationInputs(sourceId: SourceId): { id: number; name: string; codes: Record<string, string | number> }[];
+  /** True when at least one non-stale record of the source matches the area (coverage `not_imported`, spec-R201). */
+  hasRecords(sourceId: SourceId, area?: SearchArea): boolean;
   /** Replaces the `via = 'mapping'` classification of a source's records (spec-R214). */
   replaceClassification(sourceId: SourceId, rows: readonly { recordId: number; orgTypeId: string }[]): void;
   setImportTypes(rows: readonly { recordId: number; orgTypeId: string }[]): void;
@@ -320,6 +334,26 @@ export interface ImportRunsRepo {
   /** Running runs at startup → failed / interrupted. */
   failRunning(at: Iso): number;
   delete(id: number): boolean;
+  /** Newest succeeded run of the source with this file SHA-256 (CSV re-import warning, spec-R250). */
+  latestBySha256(sourceId: string, sha256: string): ImportRunRow | null;
+}
+
+export interface CsvMappingRow {
+  id: number;
+  name: string;
+  headerFingerprint: string;
+  /** target → header name (spec-R248). */
+  mapping: Record<string, string>;
+  createdAt: Iso;
+  updatedAt: Iso;
+}
+
+/** Saved CSV column mappings, auto-applied by header fingerprint (spec-R248). */
+export interface CsvMappingsRepo {
+  get(headerFingerprint: string): CsvMappingRow | null;
+  /** Insert or replace by fingerprint; returns the id. */
+  save(name: string, headerFingerprint: string, mapping: Record<string, string>): number;
+  list(): CsvMappingRow[];
 }
 
 export interface RunsRepo {
@@ -374,6 +408,12 @@ export interface ProspectsRepo {
   sourcesOf(prospectId: number): ProspectSourceRow[];
   /** Source records behind a prospect (`prospect_records`), the primary first. */
   recordsOf(prospectId: number): ProspectRecordLink[];
+  /** Prospects linked to any of these records. */
+  linkedProspects(recordIds: readonly number[]): { recordId: number; prospectId: number; role: "primary" | "merged" }[];
+  /** Prospects whose primary record belongs to the import run (created by a CSV import, spec-R250). */
+  createdByImportRun(importRunId: number): number[];
+  /** Deletes an active prospect (CSV undo of an untouched prospect, spec-R250). */
+  remove(id: number): boolean;
   addSources(
     prospectId: number,
     searchRunId: number | null,
@@ -432,6 +472,7 @@ export interface UnitOfWork {
   contacts: ContactsRepo;
   outreach: OutreachRepo;
   usage: UsageRepo;
+  csvMappings: CsvMappingsRepo;
 }
 
 export interface Store {

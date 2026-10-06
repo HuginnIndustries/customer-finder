@@ -484,3 +484,72 @@ geocode (+ a shell-style `resolve` operation wrapper) in `test/testkit/services.
 
 **Recheck items:** N3(d) handled — T-LOC-01 is tested in its service form here (no geocoder request from planning or
 running with typed text); the UI / CLI form stays with MS13 / MS15.
+
+## MS18 — (A01) Sources, catalogue mappings, CSV import, type suggestions, offline dataset parsing (on fakes)
+
+MS18 is large (≈ 75 gate tests), so it lands in three sequential sub-commits, each with `pnpm check` green and pushed;
+the last one closes the gate: **MS18a** tabular reader + dataset adapters + datasets service + CSV import, **MS18b**
+catalogue mappings / re-classification / restore, sources service (registry, search area, coverage,
+`LocalRecordSource`, records browser, promotion) and the sources mode of discovery, **MS18c** licensing / attribution
+/ export notices, type suggestions and the remaining gate tests. No network in any test: dataset adapters run on the
+`FakeDownloader` with the committed fixtures and real parsing (csv-parse 7.0.3, yauzl 3.4.0 — already pinned at MS0).
+
+### MS18a — TabularReader, dataset adapters, datasets service, CSV import
+
+**Modules:** spec-M42 `src/adapters/tabular` (`FileTabularReader`: ZIP entry by regex on the base name via yauzl,
+streaming `TextDecoder(<encoding>)`, csv-parse through `stream.pipeline`, header assertion → `schema_drift: <cols>`,
+headerless exact field count → `schema_drift: field count N != M`, raw mode for user lists, `inspect` = size cap /
+SHA-256 / first bytes / UTF-8 validity), spec-M45 `src/adapters/datasets` (`nces_ccd` school + LEA + EDGE joins,
+`nces_pss`, `ipeds_hd`, `irs_bmf` per state + Form 990-N join, `usgs_structures` REST pages through the injected
+Downloader; registry `createDatasetAdapters`), spec-M48 `src/services/datasets` (SM7 per state: run row at start,
+finalised once in every outcome, HEAD size confirmation, download, stream parse, upserts of 10 000 per transaction,
+joins, classification by mapping, stale marking committed together with success; removal of a state / OSM region with
+`{removed, keptLinked}`; history), spec-M49 `src/services/csv-import` (preview, saved mappings, dedupe review, commit
+operation, undo), `src/services/sources/persist.ts` (spec-M47 part: merged-group → prospect, dataset contacts,
+fill-null merge — shared with MS18b). Testkit: `GatedDownloader` (slow transfers), `serveDatasets` (fixture URLs),
+`test/helpers/zip.ts` (stored-ZIP writer for fixtures that the hosts ship zipped), datasets / CSV import in
+`test/testkit/services.ts`.
+
+**Tests:** T-KIT-05 (real `TabularReader` contract suite), T-DS-01, T-DS-05, T-DS-07, T-DS-08, T-DS-09, T-DS-10,
+T-DS-12, T-DS-13 (import part: cancel, 409; the "discovery during import" part is MS18b), T-DS-14, T-DS-17,
+T-CSV-01, T-CSV-03…T-CSV-09, + download-cap confirmation. 25 new tests; suite total 250.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Port additions (spec-M12, additive):* `Artifact.role` (`records` | `join`), `Artifact.required` (a required join
+   failing fails the run), `Artifact.raw` (arrays incl. header row); `TabularReader.inspect` (CSV sniffing needs size,
+   SHA-256, the first 64 KiB and whole-file UTF-8 validity, and services may not touch files); `TabularFailure` (typed
+   `cause`, like `DownloadFailure`); `Downloader.discard?` (delete after import unless `datasets.keepDownloads`);
+   `RecordsRepo.markStaleNotInRun` / `classificationInputs` / `hasRecords`; `ImportRunsRepo.latestBySha256`;
+   `ProspectsRepo.linkedProspects` / `createdByImportRun` / `remove`; `CsvMappingsRepo`.
+2. *`DatasetAdapter.join` signature.* The spec's `join(store, runId, signal)` gives the join no file and would write
+   from inside the adapter across awaits (the store's transactions are synchronous). Resolution: `join({artifact,
+   path}, keys, signal)` streams one downloaded join artefact and yields `RecordPatch`es (`set` overwrites lat/lon/
+   county, `fill` only fills website/email/phone/contact); the service applies them in its own transactions.
+3. *Deferred to MS19 (real Downloader, its gate T-DS-02/03/04/16):* the CCD file-listing lookup (MS18 uses the pinned
+   2025-26 artefacts), the HEAD-validator / SHA-256 "Up to date" decisions, and the `api_usage` `download` rows (spec
+   §Downloader: "every request is an api_usage row" — written by the Downloader adapter so a service never
+   double-counts). MS18 implements the HEAD size rule (`needs_confirmation` before any GET, confirmed cap 10 ×).
+4. *Run granularity and staleness.* One import run per (source, state), `scope_json = {"state":"KS"}` (the scope the
+   records repo removes / marks). Stale = records of the scope **not upserted by this successful run**
+   (`import_run_id <> run`) instead of a `last_seen_at` comparison — same rule, independent of clock resolution.
+5. *Joins (spec-R240):* the EDGE public-school file has a measured layout, so its drift fails the run (T-DS-05); the
+   EDGE LEA file (layout unmeasured; assumed equal to the school file) and Form 990-N (field order unverified) are
+   soft joins — a mismatch fails only that join with a warning and leaves the base records usable.
+6. *Encodings:* CCD latin1 (spec), EDGE latin1 (same publisher, assumption); PSS / IPEDS / BMF UTF-8 (unspecified; a
+   BOM is stripped) — T-DS-15 (live layouts, manual) verifies.
+7. *Counts and vintage:* `rows_rejected` = rows the adapter drops (no name, IPEDS `CYACTIVE ≠ 1`); out-of-state rows of
+   national files are not counted. Vintage = the artefact edition (CCD "2025-26 preliminary", PSS "2023-24", IPEDS
+   "HD2025"), else the newest USGS `LOADDATE`, else the HEAD `Last-Modified` date, else the download date.
+8. *CSV import specifics:* the service reads the uploaded file by path through the `TabularReader` port; mappings are
+   stored as target → header name, so a saved mapping applies to the same headers in any order (fingerprint is
+   order- and case-insensitive); rows collapsed within the file and rows the user skips produce no record; DB matches
+   are against active prospects (their own website / phone / name + ZIP5, or their linked records' keys) — a record no
+   prospect links is not offered for review (records merge later by record keys); "Keep separate" with a colliding
+   website key creates the separate prospect under the name key. A CSV `contact_name` becomes a contact with
+   provenance `dataset`, `verified 0` (the list is a structured record naming a person, spec-R210); CSV notes stay in
+   the record's `extra` (never in `prospects.notes`). Undo's "untouched" test: status `new`, no notes, no outreach, no
+   contacts other than `dataset` ones, `updated_at = created_at`; every kept prospect is reported with its reason.
+9. *Dataset contacts* (`persist.ts`) are inserted only when their dedupe key is new — an existing (e.g. manual) contact
+   is never touched (T-SRC-11), unlike `upsertContacts`' fill-nulls. Prospect descriptions use short source names
+   ("IRS EO BMF: NTEE X21", "NCES CCD: school High"); a user list gives no description.

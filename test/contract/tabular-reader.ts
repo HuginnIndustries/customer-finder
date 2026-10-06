@@ -1,0 +1,167 @@
+// T-KIT-05 shared contract suite (A01, part 2): TabularReader over the fixture set (spec-R237). Run for the real
+// reader (MS18). `make` returns the reader; ZIP fixtures that exist only as CSV are packed with test/helpers/zip.ts.
+import { createHash } from "node:crypto";
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, expect, it } from "vitest";
+import type { Artifact, TabularFailure, TabularReader } from "../../src/ports/sources.js";
+import { fixtureBytes, SOURCES_DIR, writeTemp, zipStored } from "../helpers/zip.js";
+
+const sig = () => new AbortController().signal;
+const fx = (rel: string) => path.join(SOURCES_DIR, rel);
+
+async function all(r: AsyncIterable<Record<string, string> | string[]>) {
+  const out: (Record<string, string> | string[])[] = [];
+  for await (const x of r) out.push(x);
+  return out;
+}
+
+export async function tabularFailure(p: Promise<unknown>): Promise<TabularFailure> {
+  try {
+    await p;
+  } catch (e) {
+    const cause = (e as Error).cause as TabularFailure | undefined;
+    if (cause && typeof cause.kind === "string") return cause;
+    throw e;
+  }
+  throw new Error("expected a rejection");
+}
+
+export function tabularReaderContract(name: string, make: () => TabularReader): void {
+  describe(`T-KIT-05 TabularReader contract: ${name}`, () => {
+    const tmp = mkdtempSync(path.join(tmpdir(), "cf-tab-"));
+
+    it("T-DS-12 ZIP entry chosen by regex past a SAS decoy; latin1 decoded (Escuela Peñasco Elementary)", async () => {
+      const a: Artifact = {
+        url: "https://nces.ed.gov/ccd/Data/zip/ccd_sch_029_2526_w_0a_050626.zip",
+        kind: "zip",
+        innerPath: /^ccd_sch_029_\d{4}_w_[0-9a-z]+_\w*\.csv$/,
+        encoding: "latin1",
+        expectedColumns: ["NCESSCH", "SCH_NAME", "WEBSITE"],
+      };
+      const rows = (await all(
+        make().rows(fx("datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.zip"), a, sig()),
+      )) as Record<string, string>[];
+      expect(rows.length).toBe(4);
+      expect(Object.keys(rows[0] as object).length).toBe(21);
+      expect(rows.map((r) => r.SCH_NAME)).toContain("Escuela Peñasco Elementary");
+    });
+
+    it("T-DS-12 IPEDS UTF-8 BOM stripped: the first header is exactly UNITID", async () => {
+      const rows = (await all(
+        make().rows(
+          fx("datasets/ipeds_hd/hd2025_sample.csv"),
+          { url: "https://nces.ed.gov/x.csv", kind: "csv", expectedColumns: ["UNITID", "INSTNM"] },
+          sig(),
+        ),
+      )) as Record<string, string>[];
+      expect(Object.keys(rows[0] as object)[0]).toBe("UNITID");
+      expect(rows[0]?.UNITID).toBe("999901");
+    });
+
+    it("headerless file: exact field count asserted; 22 fields → schema_drift", async () => {
+      const edge: Artifact = { url: "https://nces.ed.gov/e.txt", kind: "txt", delimiter: "|", fieldCount: 23 };
+      const rows = await all(make().rows(fx("datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_sample.TXT"), edge, sig()));
+      expect(rows.map((r) => (r as string[]).length)).toEqual([23, 23, 23]);
+      const f = await tabularFailure(
+        all(make().rows(fx("datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_drift.TXT"), edge, sig())),
+      );
+      expect(f).toEqual({ kind: "schema_drift", message: "schema_drift: field count 22 != 23" });
+    });
+
+    it("missing required column → schema_drift naming it", async () => {
+      const csv = readFileSync(fx("datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.csv"), "latin1")
+        .split("\r\n")
+        .map((l) =>
+          l
+            .split(",")
+            .filter((_, i) => i !== 13)
+            .join(","),
+        )
+        .join("\r\n");
+      const p = writeTemp(tmp, "no-website.zip", zipStored({ "ccd_sch_029_2526_w_0a_x.csv": csv }));
+      const f = await tabularFailure(
+        all(
+          make().rows(
+            p,
+            {
+              url: "https://nces.ed.gov/x.zip",
+              kind: "zip",
+              innerPath: /^ccd_sch_/,
+              expectedColumns: ["NCESSCH", "WEBSITE"],
+            },
+            sig(),
+          ),
+        ),
+      );
+      expect(f).toEqual({ kind: "schema_drift", message: "schema_drift: WEBSITE" });
+    });
+
+    it("raw mode: windows-1252 + `;` (Café Olé), TAB, and the header row included", async () => {
+      const cp = await all(
+        make().rows(
+          fx("csv/user-list-cp1252.csv"),
+          { url: "file:///u.csv", kind: "csv", raw: true, delimiter: ";", encoding: "windows-1252" },
+          sig(),
+        ),
+      );
+      expect(cp).toEqual([
+        ["Company", "Homepage", "Postcode"],
+        ["Café Olé", "cafeole.example", "66801"],
+        ["Bäckerei Prairie", "", "66801"],
+      ]);
+      const tsv = await all(
+        make().rows(fx("csv/user-list.tsv"), { url: "file:///u.tsv", kind: "csv", raw: true, delimiter: "\t" }, sig()),
+      );
+      expect(tsv[1]).toEqual(["Prairie Yoga", "prairieyoga.example", "66801"]);
+    });
+
+    it("T-DS-14 every fixture parses with the pinned libraries: row × field counts of spec-sources-output.txt", async () => {
+      const cases: [string, Partial<Artifact>, number, number][] = [
+        ["datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.csv", { encoding: "latin1" }, 4, 21],
+        ["datasets/nces_ccd/ccd_lea_029_2526_w_0a_sample.csv", { encoding: "latin1" }, 1, 13],
+        ["datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_sample.TXT", { delimiter: "|", fieldCount: 23 }, 3, 23],
+        ["datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_drift.TXT", { delimiter: "|", fieldCount: 22 }, 1, 22],
+        ["datasets/nces_pss/pss2324_pu_sample.csv", {}, 2, 19],
+        ["datasets/ipeds_hd/hd2025_sample.csv", {}, 2, 22],
+        ["datasets/irs_bmf/eo_ks_sample.csv", {}, 6, 28],
+        ["datasets/irs_990n/data-download-epostcard_sample.txt", { delimiter: "|", fieldCount: 26 }, 3, 26],
+        ["csv/user-list-utf8-bom.csv", {}, 5, 8],
+        ["csv/user-list-cp1252.csv", { encoding: "windows-1252", delimiter: ";" }, 2, 3],
+        ["csv/user-list.tsv", { delimiter: "\t" }, 1, 3],
+      ];
+      for (const [rel, opt, nRows, nFields] of cases) {
+        const rows = await all(make().rows(fx(rel), { url: "file:///x", kind: "csv", ...opt }, sig()));
+        expect(rows.length, rel).toBe(nRows);
+        for (const r of rows) expect(Array.isArray(r) ? r.length : Object.keys(r).length, rel).toBe(nFields);
+      }
+    });
+
+    it("aborted → cancelled", async () => {
+      const ac = new AbortController();
+      ac.abort();
+      const f = await tabularFailure(
+        all(make().rows(fx("datasets/irs_bmf/eo_ks_sample.csv"), { url: "file:///x", kind: "csv" }, ac.signal)),
+      );
+      expect(f.kind).toBe("cancelled");
+    });
+
+    it("inspect: size, SHA-256, head and UTF-8 validity; above the cap nothing is read", async () => {
+      const r = make();
+      const utf = await r.inspect(fx("csv/user-list-utf8-bom.csv"), { maxBytes: 1 << 20, headBytes: 16 }, sig());
+      const bytes = fixtureBytes("csv/user-list-utf8-bom.csv");
+      expect(utf).toMatchObject({
+        bytes: bytes.length,
+        tooLarge: false,
+        utf8: true,
+        sha256: createHash("sha256").update(bytes).digest("hex"),
+      });
+      expect(utf.head.length).toBe(16);
+      const cp = await r.inspect(fx("csv/user-list-cp1252.csv"), { maxBytes: 1 << 20, headBytes: 1 << 16 }, sig());
+      expect(cp.utf8).toBe(false);
+      const big = await r.inspect(fx("csv/user-list-utf8-bom.csv"), { maxBytes: 10, headBytes: 16 }, sig());
+      expect(big).toMatchObject({ tooLarge: true, sha256: null });
+    });
+  });
+}

@@ -178,4 +178,37 @@ export class FakeDownloader implements Downloader {
     renameSync(part, finalPath);
     return { path: finalPath, bytes: out.length, sha256: createHash("sha256").update(out).digest("hex"), warnings };
   }
+
+  async discard(p: string): Promise<void> {
+    rmSync(p, { force: true });
+  }
+}
+
+/** A Downloader whose transfers wait for `release()` (slow imports: T-DS-13, T-CAT-11); honours the abort signal. */
+export class GatedDownloader implements Downloader {
+  #open = false;
+  #waiters: (() => void)[] = [];
+  started = 0;
+  constructor(readonly inner: Downloader) {}
+  release(): void {
+    this.#open = true;
+    for (const w of this.#waiters.splice(0)) w();
+  }
+  head(url: string, signal: AbortSignal): Promise<HeadInfo> {
+    return this.inner.head(url, signal);
+  }
+  async fetchToCache(url: string, opts: FetchToCacheOptions): Promise<CachedFile> {
+    this.started++;
+    if (!this.#open) {
+      await new Promise<void>((resolve) => {
+        this.#waiters.push(resolve);
+        opts.signal.addEventListener("abort", () => resolve(), { once: true });
+      });
+    }
+    if (opts.signal.aborted) throw downloadError({ kind: "cancelled", message: "Cancelled" });
+    return this.inner.fetchToCache(url, opts);
+  }
+  discard(p: string): Promise<void> {
+    return this.inner.discard?.(p) ?? Promise.resolve();
+  }
 }

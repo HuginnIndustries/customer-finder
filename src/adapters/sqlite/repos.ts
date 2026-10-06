@@ -9,6 +9,8 @@ import type {
   ConfigRepo,
   ContactRow,
   ContactsRepo,
+  CsvMappingRow,
+  CsvMappingsRepo,
   ImportRunRow,
   ImportRunsRepo,
   MappingRow,
@@ -512,6 +514,28 @@ function recordsRepo(db: Db): RecordsRepo {
         )
         .run({ ...w.params, seenSince, at }).changes;
     },
+    markStaleNotInRun: (sourceId, scope, runId, at) => {
+      const w = scopeWhere(sourceId, scope);
+      return db
+        .prepare(
+          `UPDATE source_records SET stale_since = @at WHERE ${w.sql} AND import_run_id <> @runId AND stale_since IS NULL`,
+        )
+        .run({ ...w.params, runId, at }).changes;
+    },
+    classificationInputs: (sourceId) =>
+      (
+        db
+          .prepare("SELECT id, name, codes_json FROM source_records WHERE source_id = ? ORDER BY id")
+          .all(sourceId) as Row[]
+      ).map((r) => ({ id: r.id as number, name: r.name as string, codes: parse(r.codes_json, {}) })),
+    hasRecords: (sourceId, area) => {
+      const params: Row = { sourceId };
+      const where = ["r.source_id = @sourceId", "r.stale_since IS NULL"];
+      if (area) where.push(areaSql(area, params));
+      return (
+        db.prepare(`SELECT 1 FROM source_records r WHERE ${where.join(" AND ")} LIMIT 1`).get(params) !== undefined
+      );
+    },
     replaceClassification: (sourceId, rows) => {
       db.prepare(
         "DELETE FROM source_record_types WHERE via = 'mapping' AND record_id IN (SELECT id FROM source_records WHERE source_id = ?)",
@@ -681,6 +705,14 @@ function importRunsRepo(db: Db): ImportRunsRepo {
         )
         .run(at).changes,
     delete: (id) => db.prepare("DELETE FROM import_runs WHERE id = ?").run(id).changes === 1,
+    latestBySha256: (sourceId, sha256) => {
+      const r = db
+        .prepare(
+          "SELECT * FROM import_runs WHERE source_id = ? AND sha256 = ? AND status = 'succeeded' ORDER BY id DESC LIMIT 1",
+        )
+        .get(sourceId, sha256) as Row | undefined;
+      return r ? toImportRun(r) : null;
+    },
   };
 }
 
@@ -898,6 +930,26 @@ function prospectsRepo(db: Db): ProspectsRepo {
         sourceKey: r.source_key as string,
         linkedAt: r.linked_at as string,
       })),
+    linkedProspects: (recordIds) => {
+      if (recordIds.length === 0) return [];
+      const out: { recordId: number; prospectId: number; role: "primary" | "merged" }[] = [];
+      const q = db.prepare("SELECT prospect_id, role FROM prospect_records WHERE record_id = ? ORDER BY prospect_id");
+      for (const id of recordIds) {
+        for (const r of q.all(id) as Row[])
+          out.push({ recordId: id, prospectId: r.prospect_id as number, role: r.role as "primary" | "merged" });
+      }
+      return out;
+    },
+    createdByImportRun: (runId) =>
+      (
+        db
+          .prepare(
+            `SELECT pr.prospect_id FROM prospect_records pr JOIN source_records sr ON sr.id = pr.record_id
+             WHERE pr.role = 'primary' AND sr.import_run_id = ? ORDER BY pr.prospect_id`,
+          )
+          .all(runId) as Row[]
+      ).map((r) => r.prospect_id as number),
+    remove: (id) => db.prepare("DELETE FROM prospects WHERE id = ?").run(id).changes === 1,
     addSources: (prospectId, searchRunId, sources) => {
       const ins = db.prepare(
         `INSERT INTO prospect_sources(prospect_id, search_run_id, url, title, snippet, kind, provider, retrieved_at)
@@ -1086,6 +1138,37 @@ function usageRepo(db: Db): UsageRepo {
   };
 }
 
+function toCsvMapping(r: Row): CsvMappingRow {
+  return {
+    id: r.id as number,
+    name: r.name as string,
+    headerFingerprint: r.header_fingerprint as string,
+    mapping: parse(r.mapping_json, {}),
+    createdAt: r.created_at as string,
+    updatedAt: r.updated_at as string,
+  };
+}
+
+function csvMappingsRepo(db: Db): CsvMappingsRepo {
+  return {
+    get: (fp) => {
+      const r = db.prepare("SELECT * FROM csv_mappings WHERE header_fingerprint = ?").get(fp) as Row | undefined;
+      return r ? toCsvMapping(r) : null;
+    },
+    save: (name, fp, mapping) =>
+      (
+        db
+          .prepare(
+            `INSERT INTO csv_mappings(name, header_fingerprint, mapping_json) VALUES (?, ?, ?)
+             ON CONFLICT(header_fingerprint) DO UPDATE SET name = excluded.name, mapping_json = excluded.mapping_json,
+               updated_at = ${NOW_SQL} RETURNING id`,
+          )
+          .get(name, fp, JSON.stringify(mapping)) as { id: number }
+      ).id,
+    list: () => (db.prepare("SELECT * FROM csv_mappings ORDER BY name, id").all() as Row[]).map(toCsvMapping),
+  };
+}
+
 function toUsage(r: Row): UsageEntry & { at: string } {
   return {
     operationId: r.operation_id as string,
@@ -1115,5 +1198,6 @@ export function createRepos(db: Db): UnitOfWork {
     contacts: contactsRepo(db),
     outreach: outreachRepo(db),
     usage: usageRepo(db),
+    csvMappings: csvMappingsRepo(db),
   };
 }

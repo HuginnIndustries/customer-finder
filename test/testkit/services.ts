@@ -2,10 +2,14 @@
 // the test-container equivalent of the app container's service graph. Grows with each milestone.
 
 import path from "node:path";
+import { createDatasetAdapters } from "../../src/adapters/datasets/index.js";
+import { FileTabularReader } from "../../src/adapters/tabular/index.js";
 import type { Store } from "../../src/ports/store.js";
 import { BackupService } from "../../src/services/backup/index.js";
 import { CatalogueService } from "../../src/services/catalogue/index.js";
 import { ContactsService } from "../../src/services/contacts/index.js";
+import { CsvImportService } from "../../src/services/csv-import/index.js";
+import { DatasetsService } from "../../src/services/datasets/index.js";
 import { DiscoveryService } from "../../src/services/discovery/index.js";
 import { ExportService } from "../../src/services/export/index.js";
 import { GeocodeService, type ResolveOutcome } from "../../src/services/geocode/index.js";
@@ -39,6 +43,10 @@ export interface TestServices {
   backup: BackupService;
   backups: TempBackupDirectory;
   geocode: GeocodeService;
+  /** The real file-only TabularReader (spec-M42). */
+  reader: FileTabularReader;
+  datasets: DatasetsService;
+  csvImport: CsvImportService;
   /** The shell-side wrapper: Resolve as a `geocode` operation (30 s). */
   resolve(text: string): ReturnType<OperationManager["start"]> & { done: Promise<ResolveOutcome> };
   /** LLM factory calls (one per config generation). */
@@ -80,7 +88,20 @@ export async function createTestServices(
   const catalogue = new CatalogueService({ store });
   const extractor = new InProcessExtractor();
   const backups = new TempBackupDirectory(path.join(db.dir, "backups"));
+  const reader = new FileTabularReader();
   Object.assign(s, {
+    reader,
+    datasets: new DatasetsService({
+      store,
+      clock: c.clock,
+      ops,
+      downloader: c.downloader,
+      adapters: createDatasetAdapters({ reader, downloader: c.downloader }),
+      config: () => settings.current().datasets,
+      redactor: c.redactor,
+      logger: c.logger,
+    }),
+    csvImport: new CsvImportService({ store, clock: c.clock, ops, reader, catalogue, logger: c.logger }),
     settings,
     catalogue,
     extractor,
