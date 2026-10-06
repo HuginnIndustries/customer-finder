@@ -245,7 +245,7 @@ export class OverpassSource implements ProspectSource {
             retryable: r.status >= 500,
           };
         }
-        return this.#accept(r.text, endpoint, key, spec, cfg, ctx);
+        return this.#accept(r.text, endpoint, key, spec, cfg, ctx, signal);
       }
     });
   }
@@ -258,6 +258,7 @@ export class OverpassSource implements ProspectSource {
     spec: OverpassAreaSpec,
     cfg: OverpassConfig,
     ctx: SourceQueryContext,
+    signal: AbortSignal,
   ): SourceOutcome {
     let json: { elements?: unknown; remark?: unknown; osm3s?: { timestamp_osm_base?: unknown; copyright?: unknown } };
     try {
@@ -297,32 +298,44 @@ export class OverpassSource implements ProspectSource {
     const copyright = typeof json.osm3s?.copyright === "string" ? json.osm3s.copyright : null;
     const at = this.#o.clock.nowIso();
     const expires = new Date(this.#o.clock.now().getTime() + cfg.cacheTtlDays * DAY_MS).toISOString();
-    this.#o.store.transaction((tx) => {
-      const runId = tx.importRuns.start({
-        operationId: ctx.operationId,
-        sourceId: this.id,
-        kind: "online_query",
-        scope: { area: spec, ...(copyright ? { copyright } : {}) },
-        requestHash: key,
-        url: endpoint,
-        fileName: null,
-        bytes: null,
-        sha256: null,
-        etag: null,
-        lastModified: null,
-        vintage: base,
-        dataTimestamp: base,
-        mapping: null,
-        expiresAt: expires,
-      });
-      const ids = records.length > 0 ? tx.records.upsertBatch(runId, records, at) : [];
-      tx.records.linkRunRecords(runId, ids);
-      tx.importRuns.finish(
-        runId,
-        { status: "succeeded", rowsIn: records.length, rowsUpserted: ids.length, vintage: base, dataTimestamp: base },
-        at,
-      );
-    });
+    // the abort signal reaches the cache write too (A04 F12): a cancelled query never commits a run
+    if (
+      !persistUnlessCancelled(signal, () =>
+        this.#o.store.transaction((tx) => {
+          const runId = tx.importRuns.start({
+            operationId: ctx.operationId,
+            sourceId: this.id,
+            kind: "online_query",
+            scope: { area: spec, ...(copyright ? { copyright } : {}) },
+            requestHash: key,
+            url: endpoint,
+            fileName: null,
+            bytes: null,
+            sha256: null,
+            etag: null,
+            lastModified: null,
+            vintage: base,
+            dataTimestamp: base,
+            mapping: null,
+            expiresAt: expires,
+          });
+          const ids = records.length > 0 ? tx.records.upsertBatch(runId, records, at) : [];
+          tx.records.linkRunRecords(runId, ids);
+          tx.importRuns.finish(
+            runId,
+            {
+              status: "succeeded",
+              rowsIn: records.length,
+              rowsUpserted: ids.length,
+              vintage: base,
+              dataTimestamp: base,
+            },
+            at,
+          );
+        }, signal),
+      )
+    )
+      return { kind: "error", message: "Cancelled", retryable: false };
     const out: SourceOutcome = { kind: "ok", records, truncated: false, warnings: [] };
     if (base) {
       out.vintage = base;
@@ -408,5 +421,17 @@ export class OverpassSource implements ProspectSource {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
     }
+  }
+}
+
+/** Runs a cache-write transaction; false when the signal aborted it (rolled back), other errors propagate. */
+function persistUnlessCancelled(signal: AbortSignal, write: () => void): boolean {
+  if (signal.aborted) return false;
+  try {
+    write();
+    return true;
+  } catch (e) {
+    if (signal.aborted || (e as Error).name === "AbortError") return false;
+    throw e;
   }
 }

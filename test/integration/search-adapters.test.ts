@@ -169,13 +169,15 @@ describe("search adapters (MS12)", () => {
     expect(r.headers["user-agent"]).toBe(`customer-finder/${VERSION}`);
   });
 
-  it("T-SRCH-03 Google CSE request shape: key, cx, q (location not duplicated), num ≤ 10", async () => {
+  it("T-SRCH-03 Google CSE request shape (A04 F9): key in x-goog-api-key, never in the URL; cx, q (location not duplicated), num ≤ 10", async () => {
     const { s, seen } = adapter("google_cse", { status: 200, body: searchFixture("google-cse") });
     expect((await s.search(req())).kind).toBe("ok");
     await s.search(req({ num: 25 }));
     const q = new URLSearchParams((seen[0] as Seen).path.split("?")[1]);
-    expect([...q.keys()]).toEqual(["key", "cx", "q", "num"]);
-    expect([q.get("key"), q.get("cx"), q.get("q"), q.get("num")]).toEqual([KEYS.google_cse, "abc", QUERY, "5"]);
+    expect([...q.keys()]).toEqual(["cx", "q", "num"]);
+    expect([q.get("cx"), q.get("q"), q.get("num")]).toEqual(["abc", QUERY, "5"]);
+    expect((seen[0] as Seen).headers["x-goog-api-key"]).toBe(KEYS.google_cse);
+    expect((seen[0] as Seen).path).not.toContain(KEYS.google_cse);
     expect(new URLSearchParams((seen[1] as Seen).path.split("?")[1]).get("num")).toBe("10");
   });
 

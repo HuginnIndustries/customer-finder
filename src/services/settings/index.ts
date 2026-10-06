@@ -24,6 +24,7 @@ import {
   type LlmSettings,
   migrateConfig,
   validateConfig,
+  validateStoredConfig,
 } from "./config.js";
 
 export * from "./config.js";
@@ -129,7 +130,7 @@ export class SettingsService {
             : "The stored configuration cannot be read",
         );
       }
-      const v = validateConfig(m.value);
+      const v = validateStoredConfig(m.value);
       if (!v.ok) throw new ServiceError("config_error", "The stored configuration is invalid", { fields: v.errors });
       if (m.from !== CONFIG_VERSION) this.deps.store.repos.config.save(CONFIG_VERSION, v.config);
       this.#config = v.config;

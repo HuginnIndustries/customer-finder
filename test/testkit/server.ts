@@ -19,12 +19,14 @@ export interface RawRequest {
   path: string;
   headers?: Record<string, string>;
   body?: string | Uint8Array;
+  /** Send the body chunked (no Content-Length), in 64 KiB writes. */
+  chunked?: boolean;
 }
 
 export function raw(port: number, r: RawRequest): Promise<RawResponse> {
   return new Promise((resolve, reject) => {
     const headers: Record<string, string> = { host: `127.0.0.1:${port}`, ...(r.headers ?? {}) };
-    if (r.body !== undefined) headers["content-length"] = String(Buffer.byteLength(r.body));
+    if (r.body !== undefined && !r.chunked) headers["content-length"] = String(Buffer.byteLength(r.body));
     const req = http.request(
       { host: "127.0.0.1", port, method: r.method ?? "GET", path: r.path, headers, agent: false },
       (res) => {
@@ -37,8 +39,15 @@ export function raw(port: number, r: RawRequest): Promise<RawResponse> {
         res.on("error", reject);
       },
     );
-    req.on("error", reject);
-    if (r.body !== undefined) req.write(r.body);
+    req.on("error", (e: NodeJS.ErrnoException) => {
+      // the server may answer (413) and close before a chunked upload is fully written
+      if (r.chunked && (e.code === "EPIPE" || e.code === "ECONNRESET")) return;
+      reject(e);
+    });
+    if (r.body !== undefined && r.chunked) {
+      const b = Buffer.from(r.body);
+      for (let i = 0; i < b.length; i += 65_536) req.write(b.subarray(i, i + 65_536));
+    } else if (r.body !== undefined) req.write(r.body);
     req.end();
   });
 }

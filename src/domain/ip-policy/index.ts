@@ -1,6 +1,7 @@
 // spec-M03 domain/ip-policy — classify IPv4/IPv6 addresses (incl. IPv4-mapped and NAT64) as public / non-public
 // with a reason (spec §FetchGate step 3; R-SEM-01; T-DOM-12).
 import ipaddr from "ipaddr.js";
+import { parseHttpUrl, refusedHostName } from "../url/index.js";
 
 export interface IpClass {
   public: boolean;
@@ -27,6 +28,7 @@ export const NON_PUBLIC_V4: readonly (readonly [string, string])[] = [
 export const NON_PUBLIC_V6: readonly (readonly [string, string])[] = [
   ["::/128", "unspecified"],
   ["::1/128", "loopback"],
+  ["::/96", "IPv4-compatible (deprecated)"],
   ["fc00::/7", "unique local"],
   ["fe80::/10", "link-local"],
   ["ff00::/8", "multicast"],
@@ -80,4 +82,35 @@ export function classifyIp(ip: string): IpClass {
 
 export function isPublicIp(ip: string): boolean {
   return classifyIp(ip).public;
+}
+
+/** Class-2 rule of spec-R120: `http` only for a loopback / LAN host (non-public IP literal or a local host name). */
+export function isLoopbackOrLanHost(host: string): boolean {
+  const h = host.replace(/^\[(.*)\]$/, "$1");
+  const ip = classifyIp(h);
+  if (ip.reason !== "invalid address") return !ip.public;
+  return refusedHostName(h) !== null;
+}
+
+/** Cloud metadata addresses besides 169.254.0.0/16 (Alibaba 100.100.100.200, AWS IPv6 fd00:ec2::254). */
+const METADATA_ADDRESSES = new Set(["100.100.100.200", "fd00:ec2::254"]);
+
+/**
+ * Save-time rule for a configured endpoint (spec-R120 class 2, A04 F10): a valid http(s) URL without userinfo; never
+ * a link-local or cloud-metadata address (whatever the scheme); `http://` only for a loopback / LAN host. Returns the
+ * problem or null.
+ */
+export function configuredEndpointProblem(input: string): string | null {
+  const r = parseHttpUrl(input);
+  if (!r.ok) return `Not a valid http(s) URL (${r.error})`;
+  const host = r.url.host.value;
+  if (r.url.host.kind !== "domain") {
+    const ip = classifyIp(host);
+    const norm = ip.reason === "invalid address" ? host : ipaddr.process(host).toString();
+    if (/link-local/.test(ip.reason) || METADATA_ADDRESSES.has(norm) || METADATA_ADDRESSES.has(host))
+      return "Link-local and cloud-metadata addresses are not allowed";
+  }
+  if (r.url.scheme === "http" && !isLoopbackOrLanHost(host))
+    return "http:// is allowed only for a loopback or LAN host — use https://";
+  return null;
 }

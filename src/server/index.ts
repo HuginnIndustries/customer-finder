@@ -6,6 +6,7 @@ import type { App } from "../app/container.js";
 import { createHttpApp } from "./app.js";
 import { SessionStore } from "./session.js";
 import { DEFAULT_WEB_ROOT } from "./static.js";
+import { UPLOAD_PRUNE_INTERVAL_MS, UploadRegistry } from "./uploads.js";
 
 export interface RunningServer {
   port: number;
@@ -20,10 +21,15 @@ export async function startServer(
   opts: { port?: number; webRoot?: string; heartbeatMs?: number; now?: () => number } = {},
 ): Promise<RunningServer> {
   const sessions = new SessionStore(opts.now ? { now: opts.now } : {});
+  const uploads = new UploadRegistry({ dir: app.paths.imports, ...(opts.now ? { now: opts.now } : {}) });
+  // A04 F7: a long-running serve expires uploads (spec §Data directory "deleted after commit or 24 h")
+  const pruner = setInterval(() => uploads.prune(), UPLOAD_PRUNE_INTERVAL_MS);
+  pruner.unref();
   let port = 0;
   const http = createHttpApp({
     app,
     sessions,
+    uploads,
     port: () => port,
     webRoot: opts.webRoot ?? DEFAULT_WEB_ROOT,
     ...(opts.heartbeatMs !== undefined ? { heartbeatMs: opts.heartbeatMs } : {}),
@@ -46,6 +52,7 @@ export async function startServer(
     address,
     close: () =>
       new Promise<void>((resolve) => {
+        clearInterval(pruner);
         const s = server as unknown as { close(cb: () => void): void; closeAllConnections?: () => void };
         s.close(() => resolve());
         s.closeAllConnections?.();

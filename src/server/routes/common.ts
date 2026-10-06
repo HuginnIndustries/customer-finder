@@ -5,14 +5,15 @@ import type { OperationResult } from "../../services/operations/index.js";
 import { HttpError } from "../body.js";
 import type { Env } from "../security.js";
 import type { SessionStore } from "../session.js";
+import type { UploadRegistry } from "../uploads.js";
 
 export type Api = Hono<Env>;
 
 export interface RouteDeps {
   app: App;
   sessions: SessionStore;
-  /** Uploaded CSV files by upload id (`imports/<uuid>.csv`). */
-  uploads: Map<string, { path: string; fileName: string }>;
+  /** Uploaded CSV files by upload id (`imports/<uuid>.csv`); expire after 24 h (A04 F7). */
+  uploads: UploadRegistry;
 }
 
 /** `202 {operationId}` for an operation (progress over SSE, final report via GET /operations/:id). */

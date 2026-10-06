@@ -2,7 +2,7 @@
 // testable minors. F4 (complete-linkage grouping) lives in test/unit/d046-proximity.test.ts. Loopback servers and
 // in-memory keyrings only: never the internet, never the developer's OS keychain or kernel keyring.
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
@@ -22,8 +22,13 @@ import {
   UnavailableSecretStore,
 } from "../../src/adapters/secrets/index.js";
 import { createApp } from "../../src/app/container.js";
+import { classifyIp, configuredEndpointProblem } from "../../src/domain/ip-policy/index.js";
+import { MAX_SESSIONS, SESSION_IDLE_MS, SESSION_MAX_AGE_MS, SessionStore } from "../../src/server/session.js";
+import { UPLOAD_MAX_AGE_MS, UploadRegistry } from "../../src/server/uploads.js";
+import { validateConfig, validateStoredConfig } from "../../src/services/settings/config.js";
 import { CliHarness } from "../testkit/cli.js";
 import { MemoryKeyring } from "../testkit/memory-keyring.js";
+import { raw, ServerHarness } from "../testkit/server.js";
 
 const tmp = (prefix: string) => mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), prefix));
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
@@ -260,5 +265,154 @@ describe('A04 F3 a non-persistent keyring (Linux kernel keyring) is "keychain un
     expect(napiEntryOptions("win32")).toBeUndefined();
     expect(napiDescriptor("linux")).toEqual({ store: "secret-service", persistent: true });
     expect(napiDescriptor("darwin").persistent).toBe(true);
+  });
+});
+
+describe("A04 minors (D047)", () => {
+  it("A04-F5 IPv4-compatible ::/96 addresses are non-public (::127.0.0.1, ::a00:1, ::8.8.8.8)", () => {
+    for (const ip of ["::7f00:1", "::a00:1", "::a9fe:a9fe", "::808:808", "[::7f00:1]"]) {
+      expect(classifyIp(ip), ip).toEqual({ public: false, reason: "IPv4-compatible (deprecated) (::/96)" });
+    }
+    // the dotted textual form is read as IPv4-mapped by ipaddr.js and refused by that rule
+    expect(classifyIp("::127.0.0.1").public).toBe(false);
+    expect(classifyIp("::").reason).toBe("unspecified (::/128)");
+    expect(classifyIp("::1").reason).toBe("loopback (::1/128)");
+    // negative controls: mapped public IPv4 and ordinary global IPv6 stay public
+    expect(classifyIp("::ffff:93.184.215.14").public).toBe(true);
+    expect(classifyIp("2606:2800:21f:cb07:6820:80da:af6b:8b2c").public).toBe(true);
+  });
+
+  it("A04-F13 sessions expire after 12 h idle or 7 days in total; at most 32 are kept (LRU evicted)", () => {
+    let now = 1_000_000;
+    const st = new SessionStore({ now: () => now });
+    const login = () => {
+      const r = st.launch(st.launchToken);
+      if (r.kind !== "ok") throw new Error(r.kind);
+      return r.session;
+    };
+    const a = login();
+    now += SESSION_IDLE_MS - 1;
+    expect(st.get(a.id)?.id).toBe(a.id); // touched: idle clock restarts
+    now += SESSION_IDLE_MS - 1;
+    expect(st.get(a.id)?.id).toBe(a.id);
+    now += SESSION_IDLE_MS + 1;
+    expect(st.get(a.id)).toBeNull(); // idle too long
+    const b = login();
+    for (let t = 0; t < SESSION_MAX_AGE_MS; t += SESSION_IDLE_MS / 2) {
+      now += SESSION_IDLE_MS / 2;
+      if (t + SESSION_IDLE_MS / 2 < SESSION_MAX_AGE_MS) expect(st.get(b.id)?.id).toBe(b.id);
+    }
+    now += 1;
+    expect(st.get(b.id)).toBeNull(); // absolute limit even when active
+    const first = login();
+    now += 1;
+    const others = Array.from({ length: MAX_SESSIONS - 1 }, () => {
+      now += 1;
+      return login();
+    });
+    now += 1;
+    expect(st.get(first.id)?.id).toBe(first.id); // the oldest is now the most recently used
+    login();
+    expect(st.size).toBe(MAX_SESSIONS);
+    expect(st.get(first.id)?.id).toBe(first.id);
+    expect(st.get((others[0] as { id: string }).id)).toBeNull(); // the least recently used went
+  });
+
+  it("A04-F7 uploads expire after 24 h in a running server: registry entry + file, and stray old files in imports/", () => {
+    let now = Date.now();
+    const dir = tmp("cf-a04-imports-");
+    const reg = new UploadRegistry({ dir, now: () => now });
+    const f = path.join(dir, "u1.csv");
+    writeFileSync(f, "a,b\n");
+    reg.set("u1", { path: f, fileName: "list.csv" });
+    now += UPLOAD_MAX_AGE_MS - 1000;
+    expect(reg.get("u1")?.path).toBe(f);
+    now += 2000;
+    expect(reg.get("u1")).toBeNull();
+    expect(existsSync(f)).toBe(false);
+    // prune(): stray files older than 24 h go, fresh ones stay
+    now = Date.now();
+    const stray = path.join(dir, "stray.csv");
+    const fresh = path.join(dir, "fresh.csv");
+    writeFileSync(stray, "x");
+    writeFileSync(fresh, "y");
+    const old = (now - UPLOAD_MAX_AGE_MS - 60_000) / 1000;
+    utimesSync(stray, old, old);
+    reg.prune();
+    expect([existsSync(stray), existsSync(fresh)]).toEqual([false, true]);
+  });
+
+  it("A04-F7 server: an upload older than 24 h is 404 on commit and its file is gone", async () => {
+    let now = Date.now();
+    const s = new ServerHarness();
+    try {
+      await s.start({ now: () => now });
+      await s.login();
+      const up = await raw(s.port, {
+        method: "POST",
+        path: "/api/v1/imports/csv",
+        headers: { cookie: s.cookie, "x-csrf-token": s.csrf, "content-type": "text/csv", "x-file-name": "l.csv" },
+        body: "Organization,City,State\r\nOrg 1,Emporia,KS\r\n",
+      });
+      expect(up.status, up.text).toBe(200);
+      const { uploadId } = up.json<{ uploadId: string }>();
+      const file = path.join(s.app.paths.imports, `${uploadId}.csv`);
+      expect(existsSync(file)).toBe(true);
+      now += UPLOAD_MAX_AGE_MS + 60_000;
+      await s.login(); // the old session has expired meanwhile (12 h idle)
+      const r = await s.api("POST", `/api/v1/imports/csv/${uploadId}/commit`, { mapping: { name: "Organization" } });
+      expect(r.status).toBe(404);
+      expect(existsSync(file)).toBe(false);
+    } finally {
+      await s.dispose();
+    }
+  });
+
+  it("A04-F10 configured endpoints at save: http only for loopback/LAN; link-local and metadata refused", async () => {
+    const ok = [
+      "https://overpass.example.org/api/interpreter",
+      "http://localhost:11434",
+      "http://127.0.0.1:8080/api/interpreter",
+      "http://192.168.1.20:12345",
+      "http://nas.local/osm",
+      "http://[fd00::5]:8080",
+    ];
+    for (const u of ok) expect(configuredEndpointProblem(u), u).toBeNull();
+    const refused: [string, RegExp][] = [
+      ["http://example.com/api/interpreter", /http:\/\/ is allowed only for a loopback or LAN host/],
+      ["http://93.184.215.14/", /http:\/\/ is allowed only/],
+      ["http://169.254.169.254/latest/meta-data", /Link-local and cloud-metadata/],
+      ["https://169.254.169.254/", /Link-local and cloud-metadata/],
+      ["https://[fe80::1]/", /Link-local and cloud-metadata/],
+      ["http://100.100.100.200/", /Link-local and cloud-metadata/],
+      ["https://[fd00:ec2::254]/", /Link-local and cloud-metadata/],
+      ["https://user:pw@example.com/", /Not a valid http\(s\) URL \(userinfo\)/],
+    ];
+    for (const [u, why] of refused) expect(configuredEndpointProblem(u), u).toMatch(why);
+
+    // through the real save paths of the server
+    const s = new ServerHarness();
+    try {
+      await s.start();
+      await s.login();
+      const ovp = await s.api("PUT", "/api/v1/sources/overpass", {
+        mode: "custom",
+        endpoint: "http://example.com/api",
+      });
+      expect(ovp.status).toBe(422);
+      const cfg = await s.api("PUT", "/api/v1/config", { osm: { extract: { baseUrl: "http://example.com" } } });
+      expect(cfg.status).toBe(422);
+      const meta = await s.api("PUT", "/api/v1/config", { location: { nominatimEndpoint: "http://169.254.169.254/" } });
+      expect(meta.status).toBe(422);
+      const lan = await s.api("PUT", "/api/v1/config", { osm: { extract: { baseUrl: "http://192.168.1.20:8000" } } });
+      expect(lan.status, lan.text).toBe(200);
+    } finally {
+      await s.dispose();
+    }
+
+    // a config stored before A04 still loads (the rule applies at the next save; `config validate` reports it)
+    const stored = { osm: { extract: { baseUrl: "http://example.com" } } };
+    expect(validateStoredConfig(stored).ok).toBe(true);
+    expect(validateConfig(stored).ok).toBe(false);
   });
 });

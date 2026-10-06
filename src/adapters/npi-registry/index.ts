@@ -291,7 +291,10 @@ export class NpiSource implements ProspectSource {
         continue;
       }
       if (full) truncated = true;
-      this.#persist(ctx, key, { city, state, taxonomy_description: taxonomy }, tile, full, cfg.cacheTtlDays);
+      if (
+        !this.#persist(ctx, key, { city, state, taxonomy_description: taxonomy }, tile, full, cfg.cacheTtlDays, signal)
+      )
+        return cancelled;
       push(tile);
       okTiles++;
     }
@@ -310,36 +313,40 @@ export class NpiSource implements ProspectSource {
     tile: readonly NormalisedRecord[],
     truncated: boolean,
     ttlDays: number,
-  ): void {
+    signal: AbortSignal,
+  ): boolean {
     const at = this.#o.clock.nowIso();
     const uniq = [...new Map(tile.map((r) => [r.sourceKey, r])).values()];
-    this.#o.store.transaction((tx) => {
-      const runId = tx.importRuns.start({
-        operationId: ctx.operationId,
-        sourceId: this.id,
-        kind: "online_query",
-        scope,
-        requestHash: key,
-        url: this.endpoint,
-        fileName: null,
-        bytes: null,
-        sha256: null,
-        etag: null,
-        lastModified: null,
-        vintage: at.slice(0, 10),
-        dataTimestamp: null,
-        mapping: null,
-        expiresAt: new Date(this.#o.clock.now().getTime() + ttlDays * DAY_MS).toISOString(),
-        truncated,
-      });
-      const ids = uniq.length > 0 ? tx.records.upsertBatch(runId, uniq, at) : [];
-      tx.records.linkRunRecords(runId, ids);
-      tx.importRuns.finish(
-        runId,
-        { status: "succeeded", rowsIn: tile.length, rowsUpserted: ids.length, truncated, vintage: at.slice(0, 10) },
-        at,
-      );
-    });
+    // the abort signal reaches the cache write too (A04 F12): false = cancelled, nothing committed
+    return persistUnlessCancelled(signal, () =>
+      this.#o.store.transaction((tx) => {
+        const runId = tx.importRuns.start({
+          operationId: ctx.operationId,
+          sourceId: this.id,
+          kind: "online_query",
+          scope,
+          requestHash: key,
+          url: this.endpoint,
+          fileName: null,
+          bytes: null,
+          sha256: null,
+          etag: null,
+          lastModified: null,
+          vintage: at.slice(0, 10),
+          dataTimestamp: null,
+          mapping: null,
+          expiresAt: new Date(this.#o.clock.now().getTime() + ttlDays * DAY_MS).toISOString(),
+          truncated,
+        });
+        const ids = uniq.length > 0 ? tx.records.upsertBatch(runId, uniq, at) : [];
+        tx.records.linkRunRecords(runId, ids);
+        tx.importRuns.finish(
+          runId,
+          { status: "succeeded", rowsIn: tile.length, rowsUpserted: ids.length, truncated, vintage: at.slice(0, 10) },
+          at,
+        );
+      }, signal),
+    );
   }
 
   #record(
@@ -450,5 +457,17 @@ export class NpiSource implements ProspectSource {
       clearTimeout(timer);
       signal.removeEventListener("abort", onAbort);
     }
+  }
+}
+
+/** Runs a cache-write transaction; false when the signal aborted it (rolled back), other errors propagate. */
+function persistUnlessCancelled(signal: AbortSignal, write: () => void): boolean {
+  if (signal.aborted) return false;
+  try {
+    write();
+    return true;
+  } catch (e) {
+    if (signal.aborted || (e as Error).name === "AbortError") return false;
+    throw e;
   }
 }

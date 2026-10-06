@@ -39,10 +39,9 @@ import { WorkerHtmlExtractor } from "../adapters/system/html-extractor.js";
 import { JsonlLogger } from "../adapters/system/logger.js";
 import { ThreadWorkerHost } from "../adapters/system/worker-host.js";
 import { FileTabularReader } from "../adapters/tabular/index.js";
-import { classifyIp } from "../domain/ip-policy/index.js";
+import { isLoopbackOrLanHost } from "../domain/ip-policy/index.js";
 import { isServiceError, ServiceError } from "../domain/model/index.js";
 import { Redactor } from "../domain/redact/index.js";
-import { refusedHostName } from "../domain/url/index.js";
 import type { Clock } from "../ports/clock.js";
 import type { IdGen } from "../ports/ids.js";
 import type { Logger } from "../ports/logger.js";
@@ -165,13 +164,7 @@ export function appVersion(): string {
   }
 }
 
-/** Class-2 rule of spec-R120: `http` only for a loopback / LAN host (non-public IP literal or a local host name). */
-export function isLoopbackOrLanHost(host: string): boolean {
-  const h = host.replace(/^\[(.*)\]$/, "$1");
-  const ip = classifyIp(h);
-  if (ip.reason !== "invalid address") return !ip.public;
-  return refusedHostName(h) !== null;
-}
+export { isLoopbackOrLanHost };
 
 /** Delegating SecretStore so the backend can be switched while services hold the reference (spec-R022). */
 class SwitchableSecretStore implements SecretStore {

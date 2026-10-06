@@ -113,7 +113,7 @@ describe("MS14 local server — port-H3 hardening", () => {
     expect((await raw(s.port, { path: "/assets/x.js", headers: { host: `localhost:${s.port}` } })).status).toBe(404);
   });
 
-  it("T-SRV-03 launch: no cookie 401; wrong token 403; right token 303 + HttpOnly SameSite=Strict cookie; 6 wrong tokens in a minute → 429", async () => {
+  it("T-SRV-03 launch: no cookie 401; wrong token 403; right token 303 + HttpOnly SameSite=Strict cookie; 6 wrong tokens in a minute → 429 (A04 F6: the right token still works)", async () => {
     const s = await server();
     expect((await raw(s.port, { path: "/api/v1/prospects" })).status).toBe(401);
     expect((await raw(s.port, { path: "/" })).status).toBe(401);
@@ -130,18 +130,22 @@ describe("MS14 local server — port-H3 hardening", () => {
     for (let i = 0; i < 6; i++) codes.push((await raw(fresh.port, { path: `/launch?token=bad${i}` })).status);
     expect(codes).toEqual([403, 403, 403, 403, 403, 429]);
     const right = new URL(fresh.srv.launchUrl).searchParams.get("token") as string;
-    expect((await raw(fresh.port, { path: `/launch?token=${right}` })).status).toBe(429);
+    // A04 F6: a third-party page cannot lock the genuine launch link out — only wrong tokens are refused while limited
+    expect((await raw(fresh.port, { path: `/launch?token=${right}` })).status).toBe(303);
+    expect((await raw(fresh.port, { path: "/launch?token=bad7" })).status).toBe(429);
   });
 
-  it("T-SRV-03 lockout window: after a minute the right token works again", async () => {
+  it("T-SRV-03 lockout window: after a minute wrong tokens get 403 again; the right token works throughout", async () => {
     let now = 1_000_000;
     const s = new ServerHarness();
     live.push(s);
     await s.start({ now: () => now });
     for (let i = 0; i < 6; i++) await raw(s.port, { path: `/launch?token=bad${i}` });
     const token = new URL(s.srv.launchUrl).searchParams.get("token") as string;
-    expect((await raw(s.port, { path: `/launch?token=${token}` })).status).toBe(429);
+    expect((await raw(s.port, { path: "/launch?token=bad9" })).status).toBe(429);
+    expect((await raw(s.port, { path: `/launch?token=${token}` })).status).toBe(303);
     now += 61_000;
+    expect((await raw(s.port, { path: "/launch?token=bad10" })).status).toBe(403);
     expect((await raw(s.port, { path: `/launch?token=${token}` })).status).toBe(303);
   });
 
@@ -253,6 +257,15 @@ describe("MS14 local server — port-H3 hardening", () => {
     expect(r.status).toBe(422);
     const h = { cookie: s.cookie, "x-csrf-token": s.csrf, "content-type": "application/json" };
     expect((await raw(s.port, { method: "POST", path: "/api/v1/prospects", headers: h, body: big })).status).toBe(413);
+    // A04 (review F11/M10): the same body chunked — no Content-Length to check, only the streaming cap can stop it
+    const chunked = await raw(s.port, {
+      method: "POST",
+      path: "/api/v1/prospects",
+      headers: h,
+      body: big,
+      chunked: true,
+    });
+    expect(chunked.status).toBe(413);
     const bad = await s.api("POST", "/api/v1/prospects", { name: 5 });
     expect(bad.status).toBe(422);
     expect(bad.json<{ error: { fields: { path: string }[] } }>().error.fields.map((f) => f.path)).toContain("name");
@@ -407,6 +420,14 @@ describe("MS14 local server — port-H3 hardening", () => {
       body: csv,
     });
     expect(up.status, up.text.slice(0, 300)).toBe(200);
+    // A04 (review F11/M11): the CSV route refuses any other content type (415), even with the CSRF token
+    const asJson = await raw(s.port, {
+      method: "POST",
+      path: "/api/v1/imports/csv",
+      headers: { cookie: s.cookie, "x-csrf-token": s.csrf, "content-type": "application/json", "x-file-name": "x.csv" },
+      body: header,
+    });
+    expect(asJson.status).toBe(415);
     const preview = up.json<{
       uploadId: string;
       suggestedMapping: Record<string, string>;

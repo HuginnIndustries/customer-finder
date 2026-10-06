@@ -15,6 +15,7 @@ import { sourcesRoutes } from "./routes/sources.js";
 import { decorate, type Env, errorBody, securityMiddleware } from "./security.js";
 import { SESSION_COOKIE, type SessionStore } from "./session.js";
 import { asset, indexHtml } from "./static.js";
+import { UploadRegistry } from "./uploads.js";
 
 export interface HttpAppOptions {
   app: App;
@@ -22,6 +23,8 @@ export interface HttpAppOptions {
   port: () => number;
   webRoot: string;
   heartbeatMs?: number;
+  /** The upload registry (default: a new one over `imports/`). */
+  uploads?: UploadRegistry;
 }
 
 export function createHttpApp(o: HttpAppOptions): Hono<Env> {
@@ -44,7 +47,7 @@ export function createHttpApp(o: HttpAppOptions): Hono<Env> {
     return c.body(a.body as unknown as ArrayBuffer, 200, { "Content-Type": a.type });
   });
 
-  const deps: RouteDeps = { app, sessions, uploads: new Map() };
+  const deps: RouteDeps = { app, sessions, uploads: o.uploads ?? new UploadRegistry({ dir: app.paths.imports }) };
   settingsRoutes(h, deps);
   catalogueRoutes(h, deps);
   sourcesRoutes(h, deps);

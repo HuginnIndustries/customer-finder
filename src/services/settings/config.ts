@@ -1,6 +1,7 @@
 // spec-M21 settings — the config object (spec §Config object): zod schema with the documented defaults and bounds,
 // cross-field rules (spec-R012, R013, R014, A01 Overpass / NPI rules) and the pure, versioned migration (spec-R023).
 import { z } from "zod";
+import { configuredEndpointProblem } from "../../domain/ip-policy/index.js";
 import { LLM_PROVIDERS, SEARCH_PROVIDERS } from "../../domain/model/index.js";
 import { parseHttpUrl } from "../../domain/url/index.js";
 
@@ -16,11 +17,22 @@ const int = (min: number, max: number, def: number) => z.number().int().min(min)
 const text = (max: number, def = "") => z.string().max(max).default(def);
 const list = z.array(z.string().max(200)).max(12).default([]);
 
-/** http(s) URL without userinfo (spec-R013); loopback / LAN allowed (configured-endpoint class). */
+/**
+ * A configured endpoint (spec-R013, R120 class 2), validated at save (A04 F10): http(s) without userinfo; `http://`
+ * only for a loopback / LAN host; never a link-local or cloud-metadata address.
+ */
 export const HttpUrlSchema = z.string().superRefine((v, ctx) => {
-  const r = parseHttpUrl(v);
-  if (!r.ok) ctx.addIssue({ code: "custom", message: `Not a valid http(s) URL (${r.error})` });
+  const problem = loadingStoredConfig ? basicUrlProblem(v) : configuredEndpointProblem(v);
+  if (problem) ctx.addIssue({ code: "custom", message: problem });
 });
+
+/** Set only while a stored config is loaded: the A04 save-time endpoint rule never locks an older install out. */
+let loadingStoredConfig = false;
+
+function basicUrlProblem(v: string): string | null {
+  const r = parseHttpUrl(v);
+  return r.ok ? null : `Not a valid http(s) URL (${r.error})`;
+}
 
 const LlmSchema = z.strictObject({
   provider: z.enum(LLM_PROVIDERS).nullable().default(null),
@@ -236,6 +248,19 @@ export function validateConfig(candidate: unknown): ConfigValidation {
     ok: false,
     errors: r.error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message })),
   };
+}
+
+/**
+ * Validation of the config read back at start-up: the same schema, except that configured endpoints only need to be
+ * valid http(s) URLs (the A04 save-time rule applies to every later save; `config validate` reports it).
+ */
+export function validateStoredConfig(candidate: unknown): ConfigValidation {
+  loadingStoredConfig = true;
+  try {
+    return validateConfig(candidate);
+  } finally {
+    loadingStoredConfig = false;
+  }
 }
 
 export type MigrationResult =

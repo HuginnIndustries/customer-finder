@@ -12,6 +12,7 @@ import {
 } from "../../src/adapters/npi-registry/index.js";
 import { isServiceError, type SearchArea } from "../../src/domain/model/index.js";
 import type { SourceSelector } from "../../src/ports/sources.js";
+import type { Store } from "../../src/ports/store.js";
 import { toResolvedLocation } from "../../src/services/geocode/index.js";
 import { EMPORIA_AREA, prospectSourceContract, type SourceScenario } from "../contract/prospect-source.js";
 import type { FakeClock } from "../testkit/fake-clock.js";
@@ -69,7 +70,9 @@ interface Rig {
   src: NpiSource;
   clock: FakeClock;
 }
-async function rig(opts: { api?: MockApi; endpoint?: string; enable?: boolean } = {}): Promise<Rig> {
+async function rig(
+  opts: { api?: MockApi; endpoint?: string; enable?: boolean; wrapStore?: (s: Store) => Store } = {},
+): Promise<Rig> {
   let src: NpiSource | null = null;
   const c = createTestContainer();
   const t = await createTestServices({
@@ -81,7 +84,7 @@ async function rig(opts: { api?: MockApi; endpoint?: string; enable?: boolean } 
         version: "0.0.0-test",
         clock: c.clock,
         usage,
-        store,
+        store: opts.wrapStore ? opts.wrapStore(store) : store,
         redactor: c.redactor,
         ...(opts.api ? { dispatcher: opts.api.agent } : {}),
         ...(opts.endpoint ? { endpoint: `${opts.endpoint}/api/` } : {}),
@@ -209,6 +212,40 @@ describe("MS20c NPI Registry (spec-M46)", () => {
       expect(JSON.stringify(r.report)).not.toContain(trace);
     }
     expect(npiResultToRecord(JSON.parse(CLINIC_JSON).results[1], "Clinic*")).toBeNull();
+    // A04 (review F11/M20): an NPI-1 row that DOES carry an organization_name (sole proprietor) is still dropped —
+    // only the enumeration_type filter can stop it (the missing-name guard does not apply)
+    const withOrg = JSON.parse(CLINIC_JSON) as { results: Record<string, unknown>[] };
+    const npi1 = withOrg.results[1] as { basic: Record<string, string> };
+    npi1.basic.organization_name = "SAM INDIVIDUAL SOLE PRACTICE";
+    expect(npiResultToRecord(npi1, "Clinic*")).toBeNull();
+    const rig2 = await rig({ api: api(() => ({ status: 200, body: JSON.stringify(withOrg) })) });
+    const r2 = await discover(rig2.t, ["healthcare"]);
+    expect(r2.report.status, JSON.stringify(r2.report)).toBe("succeeded");
+    const recs2 = rig2.t.store.repos.records.query({ sourceIds: ["npi_registry"], includeStale: true });
+    expect(recs2.map((x) => x.sourceKey)).toEqual(["1999999901"]);
+    expect(JSON.stringify(recs2)).not.toContain("SOLE PRACTICE");
+  });
+
+  it("A04-F12 the abort signal reaches the cache write: cancelled at the write → 'Cancelled', no run committed", async () => {
+    const ac = new AbortController();
+    const { t, src } = await rig({
+      api: api(() => ({ status: 200, body: CLINIC_JSON })),
+      // the user cancels exactly when the cache write starts (the transaction must see the signal)
+      wrapStore: (store) =>
+        new Proxy(store, {
+          get(target, prop, recv) {
+            if (prop !== "transaction") return Reflect.get(target, prop, recv);
+            return (fn: Parameters<Store["transaction"]>[0], signal?: AbortSignal) => {
+              ac.abort();
+              return target.transaction(fn, signal);
+            };
+          },
+        }),
+    });
+    const out = await src.query(EMPORIA_AREA, [CLINIC], ac.signal);
+    expect(out).toEqual({ kind: "error", message: "Cancelled", retryable: false });
+    expect(t.store.repos.importRuns.list({ sourceId: "npi_registry", limit: 10 })).toEqual([]);
+    expect(t.store.repos.records.query({ sourceIds: ["npi_registry"], includeStale: true })).toEqual([]);
   });
 
   it("T-NPI-04 mapping and cache: clinic → healthcare, official → dataset contact on promotion; second run 0 requests", async () => {

@@ -230,7 +230,11 @@ export class SerpApiSearch extends FixedHostSearch {
   }
 }
 
-/** Google CSE: `GET https://www.googleapis.com/customsearch/v1?key=…&cx=…&q=…&num=min(n,10)` (location not added). */
+/**
+ * Google CSE: `GET https://www.googleapis.com/customsearch/v1?cx=…&q=…&num=min(n,10)` with the key in the
+ * `x-goog-api-key` header (Google APIs' documented header form of the API key; spec-R128 "header auth where the
+ * provider supports it", A04 F9) — never in the URL. Location not added.
+ */
 export class GoogleCseSearch extends FixedHostSearch {
   readonly id = "google_cse" as const;
   readonly #cx: string;
@@ -239,8 +243,8 @@ export class GoogleCseSearch extends FixedHostSearch {
     this.#cx = opts.googleCx ?? "";
   }
   protected build(req: SearchRequest): Built {
-    const q = new URLSearchParams({ key: this.key, cx: this.#cx, q: req.query, num: String(Math.min(req.num, 10)) });
-    return { method: "GET", path: `/customsearch/v1?${q.toString()}`, headers: {} };
+    const q = new URLSearchParams({ cx: this.#cx, q: req.query, num: String(Math.min(req.num, 10)) });
+    return { method: "GET", path: `/customsearch/v1?${q.toString()}`, headers: { "x-goog-api-key": this.key } };
   }
 }
 
