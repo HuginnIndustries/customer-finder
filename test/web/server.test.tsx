@@ -1,6 +1,6 @@
 // MS15 Web UI against the REAL local server (the app container in a temp dir behind the port-H3 middleware; the
 // browser-like fetch of browser-fetch.tsx): T-WEB-11 (CSV wizard with the UTF-8-BOM fixture), T-WEB-12 (type
-// suggestions review with FakeLlm), the MS1 placeholder error in the suggestions view. Node environment + happy-dom
+// suggestions review with FakeLlm), the real pi-ai adapter's error paths in the suggestions view (MS1). Node environment + happy-dom
 // globals per test (dom.tsx): the server modules need Node module semantics.
 import { readFileSync } from "node:fs";
 import path from "node:path";
@@ -10,6 +10,7 @@ import { CatalogueView } from "../../web/src/views/catalogue.js";
 import { CsvWizard } from "../../web/src/views/csv-wizard.js";
 import { CliHarness } from "../testkit/cli.js";
 import { FakeLlm } from "../testkit/fake-llm.js";
+import { LlmRecorderServer, recorderLlmFactory } from "../testkit/llm-recorder-server.js";
 import { ServerHarness } from "../testkit/server.js";
 import { browserFetch } from "./browser-fetch.js";
 import { installDom } from "./dom.js";
@@ -194,15 +195,31 @@ describe("MS15 web views on the real server", () => {
     expect(byText(row, ".badge", "AI-suggested")).not.toBeNull();
   });
 
-  it("MS1 placeholder: without an installed AI provider the suggestions view shows the 'not installed yet' error", async () => {
-    // the real container's LLM factory (no test hook) is the MS1 placeholder adapter
+  it("MS1: the suggestions view shows the real pi-ai adapter's provider error (recorder 401), never an empty answer", async () => {
+    const rec = await LlmRecorderServer.start();
+    live.push({ dispose: () => rec.close() });
+    rec.setDefault({ kind: "status", status: 401, body: { error: { message: "invalid x-api-key" } } });
+    const h = new CliHarness({ llmFactory: recorderLlmFactory(rec) });
+    await configureLlm(h);
+    await h.ok(["config", "set", "llm.model", '"claude-sonnet-4-5"']);
+    const { api } = await realServer(h);
+    const m = mount(api, <CatalogueView />);
+    mounted.push(m);
+    (await button(m.root, "Suggest types")).click();
+    const err = await waitFor(() => byText(m.root, "[role=alert]", /AI provider error/i), 10_000);
+    expect(text(err)).toMatch(/AI provider error \(anthropic\): 401/);
+    expect(rec.requests).toHaveLength(1);
+  });
+
+  it("MS1: with the production LLM factory a model unknown to pi-ai is a visible 'not ready' error (no request)", async () => {
+    // the real container's LLM factory (no test hook); "claude-test" is not in pi-ai's catalogue, so nothing is sent
     const h = new CliHarness({ llmFactory: undefined });
     await configureLlm(h);
     const { api } = await realServer(h);
     const m = mount(api, <CatalogueView />);
     mounted.push(m);
     (await button(m.root, "Suggest types")).click();
-    const err = await waitFor(() => byText(m.root, "[role=alert]", /not installed/i), 10_000);
-    expect(text(err)).toContain("AI provider support is not installed in this build yet");
+    const err = await waitFor(() => byText(m.root, "[role=alert]", /not ready/i), 10_000);
+    expect(text(err)).toContain("AI provider not ready: the model is not known for this provider");
   });
 });

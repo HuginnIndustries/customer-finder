@@ -196,8 +196,16 @@ export interface LlmRaw {
   status?: number;
   usage?: { input: number; output: number };
 }
-/** `not_installed`: this build has no LLM adapter yet (placeholder until MS1; adapters/llm-unavailable). */
-export type LlmConfigCause = "no_provider" | "missing_api_key" | "unknown_model" | "invalid_base_url" | "not_installed";
+/**
+ * `unsupported_provider` (MS1 addition, spec-R118): the provider's pi-ai adapter refuses the injected redirect-safe
+ * fetch (Google Generative AI), so it is not offered until handled (docs/BUILD-LOG.md §MS1).
+ */
+export type LlmConfigCause =
+  | "no_provider"
+  | "missing_api_key"
+  | "unknown_model"
+  | "invalid_base_url"
+  | "unsupported_provider";
 export type LlmCallResult =
   | { kind: "config_error"; cause: LlmConfigCause; provider?: string }
   | { kind: "raw"; raw: LlmRaw };

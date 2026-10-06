@@ -53,12 +53,6 @@ const LOCKED_RUNTIME: Record<string, string> = {
   "csv-parse": "7.0.3",
   yauzl: "3.4.0",
 };
-/**
- * Pins deferred to the milestone that first needs them, because pnpm 12's default 24 h minimumReleaseAge rejects
- * them today and the repo commits no override (orchestrator D043; docs/BUILD-LOG.md MS0). MS1 empties this list and
- * the count below becomes 12.
- */
-const DEFERRED_RUNTIME = new Set(["@earendil-works/pi-ai"]);
 
 describe("architecture (MS0)", () => {
   it("T-ARCH-01 ring rule: no violations in src/ and web/; domain has no node:* import", () => {
@@ -296,9 +290,8 @@ describe("architecture (MS0)", () => {
     for (const name of new Set(scripted)) expect(allow.get(name), `${name} has a lifecycle script`).toBe("false");
     expect(runtimeGyp).toEqual([]);
 
-    // runtime dependency set = Locked Stack (12) minus the pins deferred by D043 until they age past 24 h
-    const expected = Object.fromEntries(Object.entries(LOCKED_RUNTIME).filter(([n]) => !DEFERRED_RUNTIME.has(n)));
-    expect(pkg.dependencies).toEqual(expected);
-    expect(Object.keys(pkg.dependencies).length + DEFERRED_RUNTIME.size).toBe(12);
+    // runtime dependency set = the Locked Stack, exactly 12 (pi-ai joined at MS1 once it aged past pnpm's 24 h window)
+    expect(pkg.dependencies).toEqual(LOCKED_RUNTIME);
+    expect(Object.keys(pkg.dependencies).length).toBe(12);
   });
 });

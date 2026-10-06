@@ -82,7 +82,7 @@ export function helpText(): string {
     ...lines,
     "",
     "Global flags: --json (machine output), --yes (confirm), --help",
-    "Data directory: $CUSTOMER_FINDER_HOME or the platform default. AI features need an LLM adapter (MS1).",
+    "Data directory: $CUSTOMER_FINDER_HOME or the platform default. AI features use your own provider key (config set llm.provider / llm.model; secret set llm:<provider>).",
     "",
   ].join("\n");
 }

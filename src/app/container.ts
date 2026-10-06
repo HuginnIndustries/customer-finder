@@ -5,9 +5,9 @@
 // dataset adapters, OSM extract importer, Overpass, NPI, logger), the services, crash recovery of `running` search
 // and import runs, the re-classification queue, and (long-running shells) the trash retention timer.
 //
-// The LLM client is the placeholder `adapters/llm-unavailable` until MS1 brings the pi-ai adapter (D043): replace
-// `defaultLlmFactory` below. `AppOptions.test` exists for the test suites only (in-memory keyring, MockAgent
-// dispatcher, stub resolver, scripted LLM); the shells never set it.
+// The LLM client is `adapters/llm-pi` over the pinned pi-ai (MS1), one per config generation. `AppOptions.test` exists
+// for the test suites only (in-memory keyring, MockAgent dispatcher, stub resolver, scripted LLM or the real adapter
+// pointed at the 127.0.0.1 recorder); the shells never set it.
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Dispatcher } from "undici";
@@ -15,7 +15,7 @@ import { createDatasetAdapters, DATASET_HOSTS } from "../adapters/datasets/index
 import { HttpDownloader } from "../adapters/download/index.js";
 import { FetchGate, type FetchGateOptions } from "../adapters/fetch-gate/index.js";
 import { NominatimGeocoder } from "../adapters/geocoder-nominatim/index.js";
-import { UnavailableLlmClient } from "../adapters/llm-unavailable/index.js";
+import type { PiLlmClient } from "../adapters/llm-pi/index.js";
 import { NpiSource } from "../adapters/npi-registry/index.js";
 import { WorkerPbfImporter } from "../adapters/osm-extract/index.js";
 import { OverpassSource } from "../adapters/overpass/index.js";
@@ -44,6 +44,7 @@ import { isServiceError, ServiceError } from "../domain/model/index.js";
 import { Redactor } from "../domain/redact/index.js";
 import type { Clock } from "../ports/clock.js";
 import type { IdGen } from "../ports/ids.js";
+import type { LlmClient } from "../ports/llm.js";
 import type { Logger } from "../ports/logger.js";
 import type { Resolver } from "../ports/resolver.js";
 import type { SecretSlot, SecretStore } from "../ports/secrets.js";
@@ -196,8 +197,31 @@ function ensureDir(dir: string): void {
   if (POSIX) chmodSync(dir, 0o700);
 }
 
-/** The production LLM factory until MS1: a visible `config_error` ("not installed"), never an empty result. */
-const defaultLlmFactory: LlmFactory = (llm) => new UnavailableLlmClient(llm.provider ?? "anthropic", llm.model ?? "");
+/**
+ * The production LLM factory (spec-R110): the pi-ai adapter for this config generation. pi-ai and its provider SDKs
+ * load on the first call (dynamic import), so commands that never call the LLM start without them (≈ 170 ms and
+ * 35 MB at `--version`, measured at MS1). One wrapper = one adapter instance per generation.
+ */
+const defaultLlmFactory: LlmFactory = (llm, ctx) => {
+  let inner: Promise<PiLlmClient> | null = null;
+  const client: LlmClient = {
+    provider: llm.provider ?? "anthropic",
+    model: llm.model ?? "",
+    async complete(req) {
+      try {
+        inner ??= import("../adapters/llm-pi/index.js").then((m) => new m.PiLlmClient(llm, ctx.secrets));
+        return await (await inner).complete(req);
+      } catch (e) {
+        // never reject (C02): a failed module load is a visible provider error, not an empty result
+        return {
+          kind: "raw",
+          raw: { stopReason: "error", text: "", errorMessage: `the AI library failed to load: ${String(e)}` },
+        };
+      }
+    },
+  };
+  return client;
+};
 
 export async function createApp(opts: AppOptions): Promise<App> {
   const t = opts.test ?? {};

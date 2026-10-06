@@ -30,7 +30,6 @@ export const ADAPTER_PACKAGES: Record<string, readonly string[]> = {
   "fetch-gate": ["undici"],
   search: ["undici"],
   "llm-pi": ["@earendil-works/pi-ai"],
-  "llm-unavailable": [],
   secrets: ["@napi-rs/keyring"],
   "geocoder-nominatim": ["undici"],
   system: [],

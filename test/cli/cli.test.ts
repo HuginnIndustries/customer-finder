@@ -1,6 +1,6 @@
 // MS13 exit gate (CLI shell, spec-M33 over the app container spec-M32): T-CLI-01..05, T-CLI-07, T-CLI-08, T-LOC-09
 // (CLI), T-LOC-01 (CLI form), T-DS-04 (CLI half), the secret-store startup path ("keychain unavailable", spec-R021) and
-// the LLM placeholder until MS1. T-CLI-06 (CLI ↔ HTTP parity) needs the server and is gated at MS14 (recheck N3e).
+// the real LLM adapter's error paths (MS1). T-CLI-06 (CLI ↔ HTTP parity) needs the server and is gated at MS14 (recheck N3e).
 // Every run is in-process against the real container in a temp data directory: in-memory keychain, one MockAgent for
 // the fixed hosts (net connect disabled), a scripted LLM. Harness default (recheck N5): `--mode web` with Serper
 // configured unless the row says otherwise — without a mode and with nothing imported, discover is `needs_coverage`.
@@ -13,6 +13,7 @@ import { createApp } from "../../src/app/container.js";
 import { CliHarness } from "../testkit/cli.js";
 import { BMF_KS_URL, serveDatasets } from "../testkit/dataset-fixtures.js";
 import { FakeLlm } from "../testkit/fake-llm.js";
+import { LlmRecorderServer, recorderLlmFactory } from "../testkit/llm-recorder-server.js";
 import { BrokenKeyring } from "../testkit/memory-keyring.js";
 
 const LOC = "Springfield, IL";
@@ -373,23 +374,49 @@ describe("MS13 CLI shell", () => {
     });
   });
 
-  it("LLM placeholder until MS1: a configured provider fails visibly with config_error 'not installed' (never empty, C02)", async () => {
+  it("real LLM adapter, production factory (no test hook): a model unknown to pi-ai and an unsupported provider fail visibly before any request (C02)", async () => {
     const h = harness({ llmFactory: undefined });
     serveSerper(h, () => ({ status: 200, body: ORG_RESULTS }));
-    await configureWeb(h);
+    await configureWeb(h); // llm.model "claude-test" is not in pi-ai 1.0.4's Anthropic catalogue
     const t = await h.run(["test", "llm", "--json"]);
     expect(t.code).toBe(3);
     expect(t.json<{ report: { error: { message: string } } }>().report.error.message).toBe(
-      "AI provider not ready: AI provider support is not installed in this build yet",
+      "AI provider not ready: the model is not known for this provider",
     );
     const d = await h.run(["discover", "--location", LOC, "--mode", "web", "--json"]);
     expect(d.code).toBe(3);
-    expect(d.json<{ report: { status: string; error: { kind: string; message: string } } }>().report).toMatchObject({
-      status: "failed",
-      error: {
-        kind: "config_error",
-        message: "AI provider not ready: AI provider support is not installed in this build yet",
-      },
-    });
+    expect(d.out + d.err).toContain("AI provider not ready: the model is not known for this provider");
+    expect(d.out + d.err).not.toContain("No prospects found");
+    await h.ok(["config", "set", "llm.provider", '"google"']);
+    const g = await h.run(["test", "llm", "--json"]);
+    expect(g.code).toBe(3);
+    expect(g.json<{ report: { error: { message: string } } }>().report.error.message).toMatch(
+      /^AI provider not ready: this provider cannot be used directly in this build/,
+    );
+  });
+
+  it("real LLM adapter against the recorder: an invalid key is a visible provider error (exit 1), never 'no results'", async () => {
+    const rec = await LlmRecorderServer.start();
+    try {
+      const h = harness({ llmFactory: recorderLlmFactory(rec) });
+      serveSerper(h, () => ({ status: 200, body: ORG_RESULTS }));
+      await configureWeb(h);
+      await h.ok(["config", "set", "llm.model", '"claude-sonnet-4-5"']);
+      rec.setDefault({ kind: "status", status: 401, body: { error: { message: `invalid x-api-key ${LLM_KEY}` } } });
+      const t = await h.run(["test", "llm", "--json"]);
+      expect(t.code).toBe(1);
+      const msg = t.json<{ report: { error: { message: string } } }>().report.error.message;
+      expect(msg).toMatch(/^AI provider error \(anthropic\): 401 /);
+      expect(msg).not.toContain(LLM_KEY);
+      const d = await h.run(["discover", "--location", LOC, "--mode", "web", "--yes", "--json"]);
+      expect(d.code).toBe(1);
+      expect(d.out + d.err).toMatch(/AI provider error \(anthropic\): 401/);
+      expect(d.out + d.err).not.toContain("No prospects found");
+      expect(d.out + d.err).not.toContain(LLM_KEY);
+      expect(rec.requests.length).toBe(2);
+      expect(rec.requests.every((r) => r.headers["x-api-key"] === LLM_KEY)).toBe(true);
+    } finally {
+      await rec.close();
+    }
   });
 });

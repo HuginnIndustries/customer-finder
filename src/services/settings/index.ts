@@ -64,6 +64,11 @@ export type SearchReadiness =
   | { ok: false; message: string; reason: "not_configured" | "missing_key" | "missing_cx" };
 
 const KEYLESS: ReadonlySet<string> = new Set(["openai_compatible"]);
+/**
+ * Providers the LLM adapter cannot serve (MS1, spec-R118: pi-ai's Google adapter refuses an injected fetch). Mirrors
+ * `adapters/llm-pi` FETCH_REFUSING_PROVIDERS so readiness names the cause before asking for a key.
+ */
+export const UNSUPPORTED_LLM_PROVIDERS: ReadonlySet<string> = new Set(["google"]);
 
 export function isSecretSlot(slot: string): slot is SecretSlot {
   const [kind, id] = slot.split(":");
@@ -216,6 +221,7 @@ export class SettingsService {
       return r;
     };
     if (!c.provider) return fail("no_provider");
+    if (UNSUPPORTED_LLM_PROVIDERS.has(c.provider)) return fail("unsupported_provider", c.provider);
     if (!c.model) return fail("unknown_model", c.provider);
     if (KEYLESS.has(c.provider)) {
       if (!c.baseUrl) return fail("invalid_base_url", c.provider);

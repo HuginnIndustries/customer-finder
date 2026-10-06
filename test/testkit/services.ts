@@ -19,7 +19,7 @@ import { GeocodeService, type ResolveOutcome } from "../../src/services/geocode/
 import { OperationManager } from "../../src/services/operations/index.js";
 import { OutreachService } from "../../src/services/outreach/index.js";
 import { PipelineService } from "../../src/services/pipeline/index.js";
-import { type Config, SettingsService } from "../../src/services/settings/index.js";
+import { type Config, type LlmFactory, SettingsService } from "../../src/services/settings/index.js";
 import { SourcesService } from "../../src/services/sources/index.js";
 import { TrashService } from "../../src/services/trash/index.js";
 import { TypeSuggestService } from "../../src/services/type-suggest/index.js";
@@ -84,6 +84,8 @@ export async function createTestServices(
     /** Real adapters from MS11 on: the FetchGate and the worker extractor. */
     fetcher?: PageFetcher;
     extractor?: HtmlExtractor;
+    /** MS1: replaces the fake LLM factory (e.g. the real pi-ai adapter against the recorder, `recorderLlmFactory`). */
+    llmFactory?: LlmFactory;
     /** MS20: real online adapters (Overpass, NPI) built from the test's store, usage ledger and settings. */
     online?: (deps: {
       store: Store;
@@ -106,9 +108,9 @@ export async function createTestServices(
     ops,
     usage,
     logger: c.logger,
-    llmFactory: () => {
+    llmFactory: (llm, ctx) => {
       (s as TestServices).llmBuilds++;
-      return c.llm;
+      return opts.llmFactory ? opts.llmFactory(llm, ctx) : c.llm;
     },
     searchFactory: () => c.search,
   });

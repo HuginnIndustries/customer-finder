@@ -372,7 +372,7 @@ failure classification, template CRUD. 33 new tests; suite total 157.
 
 **Recheck items:** none in scope (N3c: the catalogue is now read through the store).
 
-## MS8 — Discovery (web and AI-knowledge modes) — gate pending T-LLM-10/11 → MS1
+## MS8 — Discovery (web and AI-knowledge modes) — gate closed at MS1 (T-LLM-10/11 full forms)
 
 **Modules:** spec-M23 `src/services/discovery` (plan without network; mode rules — `web` only when chosen and a
 search provider is configured, `ai_knowledge` only when chosen and disclosed, no mode → `mode: null` / run `422
@@ -1039,7 +1039,7 @@ Locked-Stack runtime pin; loads in worker threads), so the CLI prints no `Experi
 checker lists `better-sqlite3` for `osm-extract`. All OSM tests unchanged and green; the built `dist/` imports the
 synthetic PBF without a warning (also asserted by the MS13 child-process test). Suite total unchanged (454 + 4 skipped).
 
-## MS13 — CLI shell (v0 complete) — gate closed except T-CLI-06 (→ MS14, recheck N3e) and the MS1 parts
+## MS13 — CLI shell (v0 complete) — gate closed (T-CLI-06 at MS14, recheck N3e; the MS1 parts at MS1)
 
 **Modules:** spec-M32 `src/app/` — `container.ts` (the composition root: data directory 0700, instance lock for
 writers / read-only database without lock for readers, store with pre-migration backups into `backups/`, the secret
@@ -1417,4 +1417,79 @@ is, correctly, never written).
 8. *F12* is tested for NPI only; Overpass uses the identical `persistUnlessCancelled` helper.
 
 Nothing from the D047 list was skipped.
+
+## MS1 — LLM-library gate (PI-1 confirmed) — gate closed (T-LLM-01..09, T-LLM-12..15; + T-LLM-10/11 full, T-E2E-01 recorder, T-SEC-03 LLM half)
+
+Run by the scheduled MS1 job once `@earendil-works/pi-ai@1.0.4` (published 2026-10-05T21:44:42Z) was past pnpm 12's
+default 24 h `minimumReleaseAge` (pre-flight 2026-10-06T22:10Z: tree clean and in sync at 81489f2, `pnpm check` 561 + 4
+skipped). Evidence: [`docs/spikes/spec-SP1/report.md`](spikes/spec-SP1/report.md).
+
+**Dependency:** `@earendil-works/pi-ai` **1.0.4** exact (runtime dependency 12 of 12; its `@earendil-works/pi-telemetry`
+resolves to 1.0.4, also > 24 h old). `pnpm add` passed under the default release-age policy and wrote **no**
+`minimumReleaseAge*` key; `CI=true pnpm install --frozen-lockfile` in a scratch copy of the tree exits 0. Build-script
+policy unchanged: `pnpm ignored-builds` lists exactly `@google/genai`, `fsevents`, `protobufjs` as explicitly denied
+(the two pi-ai scripts are now in the tree, as the MS0 policy anticipated). T-ARCH-08 now demands the full 12-pin set
+(`DEFERRED_RUNTIME` removed).
+
+**Modules:** spec-M16 `src/adapters/llm-pi` (`PiLlmClient`: one `MutableModels` per config generation from
+`createModels({credentials, authContext})` with the read-only `SecretStore` bridge (`modify` / `delete` throw) and the
+locked `AuthContext`; only the configured provider is registered — the pi-ai built-in of that id, or for
+`openai_compatible` a `createProvider()` descriptor over `openAICompletionsApi()`; configuration resolved before any
+request; the key passed explicitly on every call with `signal`, `timeoutMs`, `maxRetries`, `maxTokens`, `temperature`;
+a per-call `fetch` wrapper with `redirect: "error"`; `AssistantMessage` → `LlmRaw` with usage, parsed HTTP status,
+named transport failures (`timeout`, `network error`, `redirect refused`) and the message redacted + truncated to 500;
+never rejects). `test/testkit/llm-recorder-server.ts` (spec-M36) + `recorderLlmFactory` (the real adapter pointed at the
+recorder for container / services tests). `app/container.ts`: `defaultLlmFactory` builds the real adapter (lazy —
+see 4); `adapters/llm-unavailable` deleted. `createTestServices({llmFactory})` hook.
+
+**Tests:** `test/integration/llm-pi.test.ts` — the pin, T-LLM-01 (both wire protocols), T-LLM-02, T-LLM-03, T-LLM-04,
+T-LLM-05 (adapter **and** the library-level lock-out: `getAuth` undefined with env sentinels set, `completeSimple`
+without key → "not configured", zero requests), T-LLM-06, T-LLM-07, T-LLM-08, T-LLM-09, T-LLM-12 (14-row outcome
+table), T-LLM-13 (307 and 302; plus the fetch-refusing provider), the spec-SP1 per-provider custom-fetch row (7
+offered providers, counted fetch), T-LLM-14, T-LLM-15, spec-R112 / R113 cases, read-only bridge. Pending tests closed:
+**T-LLM-10** and **T-LLM-11** full forms (`test/integration/discovery.test.ts`, real pi-ai through the test services:
+`api_usage` row 321 / 54 tokens; Test Connection + discovery identical path / `x-api-key` / model, one instance, a new
+generation → a new instance); **T-E2E-01** now runs discover → contacts → draft through real pi-ai against the recorder
+(3 requests, key header, model; `usage --group-by service` shows 300 / 60 tokens); **T-SEC-03 LLM half** (CLI: a 307
+from the LLM endpoint → "redirect refused", the second server sees nothing, the key is in no output); the CLI
+placeholder test → production-factory error paths (unknown model, unsupported provider: exit 3) + a recorder 401
+(exit 1, never "No prospects found"); the UI "not installed yet" test → the suggestions view shows the real adapter's
+"AI provider error (anthropic): 401 …" (recorder) and, with the production factory, "AI provider not ready: the model
+is not known for this provider". Suite: **585 passed, 4 skipped** (was 561 + 4).
+
+**Mutation check** (scratch harness, content restore asserted): `redirect: "error"` removed → T-LLM-13 fails;
+`AuthContext.env` reading `process.env` → T-LLM-05 fails; `maxRetries` forced to 2 → T-LLM-03; redaction removed →
+T-LLM-02; `timeoutMs` dropped → T-LLM-07; `signal` dropped → T-LLM-06; usage dropped → T-LLM-14; google offered →
+T-LLM-13. 8 / 8 killed.
+
+**PI-1 / PI-2:** PI-1 confirmed, PI-2 **not** triggered — no gate test failed because of pi-ai's own behaviour
+(details and the raw observations in the spike report). Adapter mappings needed (status from the message text,
+transport-failure names) are adapter work, which the trigger rule excludes.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Google Gemini not offered (spec-R118, T-LLM-13).* pi-ai's `google-generative-ai` adapter throws "Custom fetch is
+   not supported" when a fetch is injected — documented library behaviour, not a PI-2 trigger. Conservative reading of
+   spec-R118 ("not offered until handled"): `LlmConfigCause` gains `unsupported_provider` (replacing the placeholder's
+   `not_installed`); the adapter and `SettingsService.llm()` refuse `google` before any key read or request; the web UI
+   no longer lists it (a stored `google` value is shown as "not supported in this build"); `google` stays in the config
+   enum so a stored config still loads. Gemini is reachable through OpenRouter. Recorded as D048.
+2. *Unknown model = not in pi-ai's catalogue* (spec-R112) for built-in providers. The catalogue is static per pi-ai
+   release, so a model newer than 1.0.4 is refused with "the model is not known for this provider" until pi-ai is
+   updated (or the user goes through `openai_compatible` / OpenRouter). `openai_compatible` accepts any model id.
+3. *`openai_compatible` request fields:* `max_tokens` (not `max_completion_tokens`), no `store`, no `developer` role,
+   no `reasoning_effort` (pi-ai's URL-based auto-detection would send the OpenAI-cloud set to a LAN server); asserted
+   by T-LLM-08. The model descriptor uses `contextWindow` 128 000 / `maxTokens` 200 000 (only `maxOutputTokens` from
+   the config is sent).
+4. *Lazy load.* A static import of pi-ai raised `--version` from 0.19 s / 94 MB to 0.37 s / 130 MB (it loads every
+   provider SDK). The container's factory returns a thin per-generation wrapper that `import()`s `adapters/llm-pi` on
+   the first `complete()` and then reuses one `PiLlmClient`; a failed module load is a visible provider error.
+   Startup is back to 0.19 s. The production-factory CLI / UI tests exercise this path.
+5. *Error messages:* the HTTP status is parsed from pi-ai's `errorMessage` (`401 {…}`, `429: {…}`, `… (403): …`);
+   "Connection error." is shown as `network error: the provider could not be reached (Connection error.)`, "Request
+   timed out." as `timeout after N s (…)`, a refused redirect as `redirect refused: … credentials are never forwarded`.
+6. *Requests carry SDK telemetry headers* (`x-stainless-*` OS / arch / runtime versions) and pi's `User-Agent` to the
+   configured provider only — documented in docs/privacy.md (MS16); no third party is contacted.
+7. *Tests never reach a real provider:* every real-adapter test uses the recorder (built-in base URL replaced) or a
+   configuration that fails before any request; the production factory is only exercised on such configurations.
 

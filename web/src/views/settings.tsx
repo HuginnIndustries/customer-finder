@@ -26,10 +26,13 @@ import { useAction, useApi, useLoad, useOperation } from "../state.js";
 
 type Config = ConfigView["config"];
 
+/**
+ * The providers offered (MS1): `google` is stored-config compatible but not offered — pi-ai's Google adapter refuses
+ * the app's redirect-safe fetch (spec-R118); Gemini models are reachable through OpenRouter.
+ */
 export const LLM_PROVIDERS = [
   "anthropic",
   "openai",
-  "google",
   "openrouter",
   "groq",
   "xai",
@@ -236,6 +239,7 @@ function LlmSection(props: { v: ConfigView; onSaved: () => void }) {
                   {p}
                 </option>
               ))}
+              {llm.provider === "google" && <option value="google">google (not supported in this build)</option>}
             </select>
           )}
         </Field>

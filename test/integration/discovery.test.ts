@@ -1,5 +1,5 @@
-// MS8 exit gate (fake LLM): T-DISC-01..23, T-OPS-05, T-SET-07, T-SET-08. T-LLM-10 / T-LLM-11 (full forms) need the
-// real pi-ai adapter of MS1 and are pending (docs/BUILD-LOG.md §MS8, D044).
+// MS8 exit gate: T-DISC-01..23, T-OPS-05, T-SET-07, T-SET-08 on the fake LLM; T-LLM-10 / T-LLM-11 (full forms, closed
+// at MS1) run the real pinned pi-ai adapter against the 127.0.0.1 llm-recorder-server through the test services.
 // Harness defaults (spec §Acceptance Scenarios): `mode: web` with a configured FakeSearch and `confirm: true` unless
 // the row says otherwise.
 import { afterEach, describe, expect, it } from "vitest";
@@ -15,10 +15,13 @@ import { FakeLlm } from "../testkit/fake-llm.js";
 import { FakePageFetcher } from "../testkit/fake-page-fetcher.js";
 import { FakeResolver } from "../testkit/fake-resolver.js";
 import { FakeSearch } from "../testkit/fake-search.js";
+import { LlmRecorderServer, recorderLlmFactory } from "../testkit/llm-recorder-server.js";
 import { configureProviders, createTestServices, type TestServices } from "../testkit/services.js";
 import { createTestContainer } from "../testkit/test-container.js";
 
 const LOC = "Springfield, IL";
+/** A model id in pi-ai 1.0.4's Anthropic catalogue (the real adapter refuses unknown models, spec-R112). */
+const REAL_MODEL = "claude-sonnet-4-5";
 const PUBLIC_IP = "93.184.216.34";
 const live: TestServices[] = [];
 afterEach(() => {
@@ -57,6 +60,11 @@ async function setup(
     fetcher?: PageFetcher;
     resolver?: FakeResolver;
     providers?: Parameters<typeof configureProviders>[1];
+    llmFactory?: Parameters<typeof createTestServices>[0] extends infer O
+      ? O extends { llmFactory?: infer F }
+        ? F
+        : never
+      : never;
   } = {},
 ): Promise<TestServices> {
   const resolver = opts.resolver ?? new FakeResolver(Object.fromEntries(ORGS.map((o) => [o.host, [PUBLIC_IP]])));
@@ -71,7 +79,9 @@ async function setup(
     fetcher: fetcher as FakePageFetcher,
     search: opts.search ?? new FakeSearch("serper", { body: orgResults }),
   });
-  const t = await createTestServices({ container: c });
+  const t = await createTestServices(
+    opts.llmFactory ? { container: c, llmFactory: opts.llmFactory } : { container: c },
+  );
   live.push(t);
   await configureProviders(t, opts.providers ?? {});
   return t;
@@ -664,5 +674,68 @@ describe("operations and settings through discovery (MS8)", () => {
     });
     expect(agg.find((x) => x.key === "llm")).toMatchObject({ requests: 1, ok: 1, inputTokens: 10, outputTokens: 20 });
     expect(agg.find((x) => x.key === "search")?.requests).toBe(8);
+  });
+
+  it("T-LLM-10 usage (full form): a discovery run through real pi-ai → api_usage row with the recorder's token counts", async () => {
+    const rec = await LlmRecorderServer.start();
+    try {
+      const factory = recorderLlmFactory(rec);
+      const t = await setup({ llmFactory: factory });
+      t.settings.update((cfg) => {
+        cfg.llm.model = REAL_MODEL;
+      });
+      const answer = llmItems(ORGS.slice(0, 2));
+      rec.reply({
+        kind: "text",
+        text: answer.kind === "raw" ? answer.raw.text : "",
+        usage: { input: 321, output: 54 },
+      });
+      const r = await started(t);
+      expect(r.report.status).toBe("succeeded");
+      expect(r.value?.prospectIds).toHaveLength(2);
+      expect(rec.requests).toHaveLength(1);
+      const llmRows = t.store.repos.usage.forOperation(r.operationId).filter((u) => u.service === "llm");
+      expect(llmRows).toHaveLength(1);
+      expect(llmRows[0]).toMatchObject({ provider: "anthropic", outcome: "ok", inputTokens: 321, outputTokens: 54 });
+      expect(t.discovery.history(1)[0]?.spend.inputTokens).toBe(321);
+    } finally {
+      await rec.close();
+    }
+  });
+
+  it("T-LLM-11 one client for test and feature (full form): Test Connection then discovery → identical URL, auth header, model; same instance", async () => {
+    const rec = await LlmRecorderServer.start();
+    try {
+      const factory = recorderLlmFactory(rec);
+      const t = await setup({ llmFactory: factory });
+      t.settings.update((cfg) => {
+        cfg.llm.model = REAL_MODEL;
+      });
+      const answer = llmItems(ORGS.slice(0, 1));
+      rec.reply(
+        { kind: "text", text: "OK", usage: { input: 5, output: 1 } },
+        { kind: "text", text: answer.kind === "raw" ? answer.raw.text : "", usage: { input: 50, output: 10 } },
+      );
+      expect((await t.settings.testLlm().done).value).toEqual({ ok: true, message: "Connection successful" });
+      expect((await started(t)).report.status).toBe("succeeded");
+      expect(factory.clients).toHaveLength(1);
+      expect(t.llmBuilds).toBe(1);
+      const [test, disc] = rec.requests;
+      expect(test?.path).toBe(disc?.path);
+      expect(test?.headers["x-api-key"]).toBeDefined();
+      expect(test?.headers["x-api-key"]).toBe(disc?.headers["x-api-key"]);
+      expect((test?.json as { model?: string } | undefined)?.model).toBe(REAL_MODEL);
+      expect((disc?.json as { model?: string } | undefined)?.model).toBe(REAL_MODEL);
+      // a config change is a new generation → a new client
+      t.settings.update((cfg) => {
+        cfg.llm.maxOutputTokens = 2048;
+      });
+      rec.reply({ kind: "text", text: "OK" });
+      expect((await t.settings.testLlm().done).value?.ok).toBe(true);
+      expect(factory.clients).toHaveLength(2);
+      expect(factory.clients[1]?.id).not.toBe(factory.clients[0]?.id);
+    } finally {
+      await rec.close();
+    }
   });
 });
