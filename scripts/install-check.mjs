@@ -24,7 +24,7 @@ const work = mkdtempSync(path.join(tmpdir(), "cf-install-check-"));
 const log = (m) => console.log(`[install-check] ${m}`);
 
 function run(cmd, args, opts = {}) {
-  return execFileSync(WIN && !cmd.endsWith(".exe") ? `${cmd}.cmd` : cmd, args, {
+  return execFileSync(WIN && !/\.(exe|cmd)$/i.test(cmd) ? `${cmd}.cmd` : cmd, args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     shell: WIN,
