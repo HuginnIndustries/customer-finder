@@ -87,3 +87,50 @@ T-DOM-16, T-DOM-17, text normalisers. 12 new tests; suite total 25.
 6. *Prospect key with an invalid website* falls back to the name key (an invalid website is never stored, spec-R093).
 
 **Recheck items:** none touched.
+
+## MS17 — Source domain (pure, A01)
+
+**Modules:** spec-M37 `src/domain/catalogue` (zod selector grammar per source, `validateSelector` with field errors,
+OSM import key set + `man_made=works` / `place=farm`, literal `name_regex` matcher, `matchSelector` /
+`classifyRecord`, coverage-status rules and area requirements, US state ↔ USPS table), spec-M38
+`src/domain/records` (record name/website/phone/email/ZIP/state/status normalisers, `finaliseRecord`,
+`groupByMergeKeys` (transitive over `host:`/`tel:`/`nz:`), `mergeGroup` with precedence, primary record and
+`field_sources`), spec-M39 `src/domain/osm` (import predicate, tag mapping, GNIS / chain flags, bbox centre, Overpass
+QL builder, `/api/status` parser, area-id rule, ODbL constants and URL builders, Geofabrik region rules), spec-M40
+`src/domain/csv-import` (UTF-8 → windows-1252 decode with BOM strip, delimiter sniff, header synonyms + value
+sniffing, header fingerprint, row → record with `csv:<run>:row:<n>` keys, within-file dedupe, type-value mapping).
+
+**Tests:** T-OSM-04 (pure mapping + import predicate over the fixture tags), T-DS-06 (pure normalisers + pure merge),
+T-CAT-06 (selector validation, pure part; all 98 seeded selectors validate; the 19 spec-ddl reference classification
+cases), T-CAT-12 (pure part, incl. 100 000 × 200-char linear scan), T-CSV-02 (pure suggestions), plus CSV sniffing /
+row → record over the user-list fixtures, the Overpass QL builder against the probe's committed example query,
+the status parser against both status fixtures, and coverage-status rules. 11 new tests; suite total 36.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Fixture tags for T-OSM-04 at MS17.* The PBF parser is an adapter (MS20), so the pure test uses the node/way tags
+   exactly as `test/fixtures/probes/spec-sources/build_fixtures.py` writes them (copied into the test). The real
+   parse is T-OSM-02 at MS20.
+2. *Expected phone values.* The spec's `+162****0102` / `+162****2365` are masked in the document; the normaliser
+   rule (10 digits → `+1…`) gives `+16205550102` / `+16203412365`, which the tests assert.
+3. *Codes conventions for the matcher* (the spec defines selector JSON, not the record `codes` keys): OSM = all tags;
+   `nces_ccd` `{file, level}`; `nces_pss` `{level}`; `ipeds_hd` `{sector}`; `irs_bmf` `{ntee, subsection,
+   classification, foundation, filing_req}`; `usgs_structures` `{layer, fcode}`; `npi_registry` `{taxonomy_query}` —
+   the same keys the spec-ddl probe's reference classifier uses. The adapters (MS18/MS19) write these keys.
+4. *Selector strictness.* Selectors are strict objects (unknown fields → 422), `irs_bmf` needs at least one positive
+   criterion (an `exclude_ntee_prefix` alone is refused), `ipeds_hd` `sector` 0–9, USGS layers limited to the v1 set.
+   `osm_overpass` accepts any well-formed tag (spec-R214); `and` / `exclude_values` lists are capped (5 / 50).
+5. *Coverage-status precedence* (not stated by the spec): `disabled` → `needs_opt_in` (an opt-in source that is not
+   enabled) → `needs_area` → `not_imported` (local sources only) → `ready`. Area requirements: datasets need a state;
+   the OSM extract needs a bbox or a state; Overpass needs a relation id or a bbox; NPI needs city + state; CSV lists
+   are never blocked on area.
+6. *Overpass QL details not shown in the example:* `*` values → `["k"]`; `exclude_values` → `["k"!~"^(…)$"]`;
+   `name_regex` → `["name"~"…",i]` with `.` escaped; bbox coordinates rounded to 7 decimals. The canonical line order
+   (de-duplicated, sorted) reproduces the probe's example byte-for-byte.
+7. *CSV header fingerprint canonical form:* SHA-256 (WebCrypto global, no `node:*` import) of
+   `JSON.stringify(sorted lower-cased trimmed headers)`; the spec fixes only "SHA-256 of the sorted lower-cased
+   headers".
+8. *Region refusal:* whole-continent and `north-america/us` paths are refused with "Choose a state".
+9. M38 imports the state table from M37 (both pure domain, same milestone); the inventory lists M38 → M02/M05/M06.
+
+**Recheck items:** none touched.
