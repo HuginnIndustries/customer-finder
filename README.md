@@ -21,7 +21,7 @@ catalogue). The analysis workspace, with all findings, probes, research notes an
 No Aimbroidery code is copied. The v1 prompt text appears only as test fixtures (`test/fixtures/prompts/`)
 that prove the new template engine reproduces it.
 
-## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D032)
+## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D029, D038–D040)
 
 | | |
 |---|---|

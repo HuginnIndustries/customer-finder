@@ -4,7 +4,7 @@ variant: opinionated
 template: templates/reimplementation-spec-opinionated.md
 selection: strategic-alignment-hook (run by the orchestrator with the user, 2026-10-06; not auto-default)
 project: customer-finder
-rulings_applied: [D024 FF:B local web app (CLI FF:C as test shell), D025 AUD:G no preset, D026 LOC:1 Nominatim resolve-button, D027 OQ3-a..d boundary, D028 name customer-finder Apache-2.0, D029 PI-1 pi-ai 1.0.4 + opinionated variant, D030 (user ruling spec-PP7) expanded editable type catalogue + AI type suggestions, D031 (user ruling) key-free data sources in v1, D032 (user ruling) repo HuginnIndustries/customer-finder]
+rulings_applied: [D024 FF:B local web app (CLI FF:C as test shell), D025 AUD:G no preset, D026 LOC:1 Nominatim resolve-button, D027 OQ3-a..d boundary, D028 name customer-finder Apache-2.0, D029 PI-1 pi-ai 1.0.4 + opinionated variant, D038 (user ruling spec-PP7) expanded editable type catalogue + AI type suggestions, D039 (user ruling) key-free data sources in v1, D040 (user ruling) repo HuginnIndustries/customer-finder]
 amendments: [A01]   # findings/reimplementation-spec/delta-A01-data-sources-and-catalogue.md (2026-10-06)
 source_snapshot: TheAmericanMaker/Aimbroidery @ afa24164 (source/, read-only)
 primary_input: findings/porting/reverse-engineering-bundle.md (compression boundary)
@@ -19,7 +19,7 @@ date_utc: 2026-10-06
 | Field | Value |
 |---|---|
 | **Project name** | `customer-finder` (repository and npm package name; D028) |
-| **Repository** | `github.com/HuginnIndustries/customer-finder` (private; D032, supersedes the location part of D028); local clone `<local clone>`; pushes only with the user's approval |
+| **Repository** | `github.com/HuginnIndustries/customer-finder` (private; D040, supersedes the location part of D028); local clone `<local clone>`; pushes only with the user's approval |
 | **CLI command** | `customer-finder` (subcommands in §CLI command surface; `customer-finder serve` starts the local web app) |
 | **Primary language / runtime** | TypeScript (ES2023 target, ESM only) on **Node.js ≥ 22.19.0** (`engines.node: ">=22.19.0"`, floor set by pi-ai 1.0.4 and undici 8.11.2); development pin `.nvmrc` = `24.21.0` (Node 24 LTS "Krypton", 2026-09-07); CI matrix 22.19.0 + 24.21.0 |
 | **Form factor** | **FF:B** local web app: one Node process, HTTP server bound to `127.0.0.1` only, browser UI; **FF:C** CLI built first as the test shell (D024) |
@@ -34,7 +34,7 @@ date_utc: 2026-10-06
 
 `customer-finder` is a standalone, local-first prospecting tool for **any small business** (D025). The user
 describes their business once (what they sell, to whom, the region they serve, the tone of their emails), brings
-their own LLM key, and then — **without any paid API key** (D031, amendment A01):
+their own LLM key, and then — **without any paid API key** (D039, amendment A01):
 
 1. **Discovers** organisations near a location from **key-free sources** by default: an OpenStreetMap regional extract
    downloaded once and searched offline, public datasets imported into local SQLite (NCES public and private
@@ -43,7 +43,7 @@ their own LLM key, and then — **without any paid API key** (D031, amendment A0
    rate-limited Overpass API for small areas and the CMS NPI Registry for healthcare organisations. One editable
    catalogue of organisation types (33 built-in, user-extensible, with an AI "suggest types from my business
    profile" helper whose suggestions the user approves) maps each type to web-search templates, OSM tags and
-   dataset codes, so one type drives every source (D030). Records are merged across sources, linked to their
+   dataset codes, so one type drives every source (D038). Records are merged across sources, linked to their
    source rows (vintage, publisher, licence; ODbL attribution for OSM) and saved with no LLM call. A paid search
    provider (Serper, SerpAPI, Google CSE) remains optional: it fills missing websites and powers a separate
    "web" mode in which the LLM extracts prospects from search snippets; an explicitly disclosed "AI knowledge"
@@ -111,9 +111,9 @@ Every decision-tagged item of the bundle was pruned mechanically against the use
 | `[OQ3-c]` | **D027: drafts + copy/mailto + manual mark-sent** | SM3 drafts-only variant (`drafted → sent → replied/bounced`) | `sending`/`failed` states, SMTP config |
 | `[OQ3-d]` | **D027: single local user** | — | `created_by` everywhere |
 | `[OQ3-e]` | via D026 | see LOC | ctr-A11/A12 replaced by T-LOC-* |
-| spec-PP7 (catalogue) | **D030** (user ruling): expand beyond the v1 eight, users add/edit types and templates, AI suggestions with approval | 33 built-in types (§Type catalogue), `type_source_mappings`, `suggest_types@1` (spec-R212…R219) | the "eight v1 types only" reading of spec-R035 (revised) |
-| data sources | **D031** (user ruling): key-free sources in v1 (OSM offline + Overpass, public datasets, CSV import); paid search = optional enrichment; AI knowledge last; SearXNG roadmap | `sources` mode as the default (spec-R199…R258), §Key-free Sources and Catalogue | web search as the primary discovery path (spec-R053 revised); state registries and SearXNG → §Roadmap |
-| repository | **D032** (user ruling) | §Project Identity: `HuginnIndustries/customer-finder`, private | — |
+| spec-PP7 (catalogue) | **D038** (user ruling): expand beyond the v1 eight, users add/edit types and templates, AI suggestions with approval | 33 built-in types (§Type catalogue), `type_source_mappings`, `suggest_types@1` (spec-R212…R219) | the "eight v1 types only" reading of spec-R035 (revised) |
+| data sources | **D039** (user ruling): key-free sources in v1 (OSM offline + Overpass, public datasets, CSV import); paid search = optional enrichment; AI knowledge last; SearXNG roadmap | `sources` mode as the default (spec-R199…R258), §Key-free Sources and Catalogue | web search as the primary discovery path (spec-R053 revised); state registries and SearXNG → §Roadmap |
+| repository | **D040** (user ruling) | §Project Identity: `HuginnIndustries/customer-finder`, private | — |
 | `[PI-1/PI-2]` | **D029: PI-1** `@earendil-works/pi-ai@1.0.4` exact, behind own `LlmClient` | PI-2 kept only as the documented fallback if the MS1 gate fails (§Spike List spec-SP1) | `/compat` entry point (temporary upstream) |
 
 ## Named Module Inventory
@@ -290,15 +290,15 @@ tests that enforce it (§Acceptance Scenarios). Rules are *design* unless an evi
 - **spec-R032** MUST keep organisation types, query templates and (A01) per-source mappings as data (`org_types`,
   `query_templates`, `type_source_mappings`), seeded by migration 1 with the catalogue of §Type catalogue. Users may
   add, edit, reorder and disable types, templates and mappings; `other` cannot be deleted; a type referenced by any
-  prospect cannot be deleted (409 "Type in use — disable it instead"). [revised per A01 §4.2] (D025, D030;
+  prospect cannot be deleted (409 "Type in use — disable it instead"). [revised per A01 §4.2] (D025, D038;
   T-CAT-01..10)
 - **spec-R033** MUST constrain type ids to `[a-z][a-z0-9_]{0,39}` and labels to 1–60 characters. (T-DB-*)
 - **spec-R034** MUST offer the LLM all enabled types (sort order) plus `other`, and map any decoded type that is not
   in the catalogue to `other`. (ctr-A09; T-DEC-03, T-PRM-13)
 - **spec-R035** MUST seed the eight v1 organisation categories (+ `other`) with their 22 query templates verbatim
   (bundle §P-QT) **and** the 24 A01 types of §Type catalogue as editable, generic data. None contains vertical
-  wording; this is a starter catalogue, not a preset. [revised per A01 §4.2: spec-PP7 answered by D030 — expand
-  beyond the eight; was SHOULD + eight only] (D025, D030; T-CAT-05)
+  wording; this is a starter catalogue, not a preset. [revised per A01 §4.2: spec-PP7 answered by D038 — expand
+  beyond the eight; was SHOULD + eight only] (D025, D038; T-CAT-05)
 
 ### D. Location input (LOC:1, D026)
 
@@ -342,7 +342,7 @@ tests that enforce it (§Acceptance Scenarios). Rules are *design* unless an evi
   `sources` by default whenever spec-R200 finds a ready source; `web` only when the user selects it and a search
   provider is configured; `ai_knowledge` only when the user selects it (offered last, after the coverage actions of
   spec-R201), disclosed before the run, rows marked. No mode ever falls back to another on failure. (M1.11, ctr-A05,
-  ctr-A06, ctr-D03, D031; T-DISC-05, T-DISC-06, T-SRC-02)
+  ctr-A06, ctr-D03, D039; T-DISC-05, T-DISC-06, T-SRC-02)
 - **spec-R054** [revised per A01 §3] MUST insert the `search_runs` row at start (`running`) and finalise it in every outcome, in all three
   modes
   (`succeeded | empty | failed | cancelled`), so every run, including empty, failed and cancelled ones, appears in
@@ -610,10 +610,10 @@ tests that enforce it (§Acceptance Scenarios). Rules are *design* unless an evi
   porting evidence §1); T-ARCH-06 asserts no egress at startup.
 
 
-### P. Key-free prospect sources (A01; D031)
+### P. Key-free prospect sources (A01; D039)
 
 Origin for this group and the next six: amendment A01 (`delta-A01-data-sources-and-catalogue.md`), user rulings
-**D030** (catalogue) and **D031** (data sources). External facts are cited as `[osm §n]` =
+**D038** (catalogue) and **D039** (data sources). External facts are cited as `[osm §n]` =
 `.codecarto/scratch/research/osm-overpass.md` and `[datasets §n]` = `.codecarto/scratch/research/public-datasets.md`;
 claims those notes mark `[unverified]` keep the mark here and name the test or spike that checks them.
 
@@ -621,14 +621,14 @@ claims those notes mark `[unverified]` keep the mark here and name the test or s
   *structured* key-free source through one `ProspectSource` port (§ProspectSource port): local records (OSM extract,
   datasets, imported CSV lists; served from SQLite), Overpass (online, opt-in) and the NPI Registry (online,
   opt-in). Web search and AI knowledge stay discovery modes with their own pipeline (SM4), because they need LLM
-  extraction. (D031; T-SRC-01, T-KIT-04)
+  extraction. (D039; T-SRC-01, T-KIT-04)
 - **spec-R200** MUST make `sources` the default discovery mode whenever at least one enabled source is *ready* for a
   selected type and the area (§Source planner); `web` (paid search + LLM) and `ai_knowledge` run only when the user
-  chooses them. The plan names the mode. A source failure never falls back to another mode. (D031; T-SRC-02)
+  chooses them. The plan names the mode. A source failure never falls back to another mode. (D039; T-SRC-02)
 - **spec-R201** MUST report per-type coverage in every sources-mode plan: each mapped source with status `ready |
   not_imported | disabled | needs_opt_in | needs_area | no_mapping`, the type's `coverage_note`, and for a type with no
   ready source the actions "Import a dataset", "Import the OpenStreetMap extract", "Enable Overpass", "Use web
-  search", "Import a list". Uncovered types are listed, never silently dropped. (D031; T-SRC-03)
+  search", "Import a list". Uncovered types are listed, never silently dropped. (D039; T-SRC-03)
 - **spec-R202** MUST derive the search area per §Search area: a resolved location (Nominatim bbox, centre, OSM
   relation id, US state code) or free text of the form `<city>, <ST>`; optional `sources.radiusKm` (0–100, default
   `null` = the resolved bbox). Local dataset queries need a US state; with none the plan marks dataset sources
@@ -667,18 +667,18 @@ claims those notes mark `[unverified]` keep the mark here and name the test or s
   (spec-R076/R078 rules: never overwrite). ([datasets §1.4, §1.6, §1.8]; T-SRC-11)
 - **spec-R211** MUST seed `prospects.website` from the record (validated per spec-R238) so that Find contacts (SM5)
   starts at the organisation's own site through the FetchGate; the crawler, not a search API, is the primary
-  contact-finding path. (D031; T-CONT-19)
+  contact-finding path. (D039; T-CONT-19)
 
-### Q. Organisation-type catalogue and source mappings (A01; D030)
+### Q. Organisation-type catalogue and source mappings (A01; D038)
 
 - **spec-R212** MUST seed the catalogue of §Type catalogue (generated from the DDL seed): the v1 nine types with their
   22 templates verbatim plus the 24 A01 types, each non-`other` type with ≥ 2 web templates and, where the research
   found one, mappings to every structured source. Every type, template and mapping is editable, can be disabled,
-  and can be deleted under spec-R032's rules. (D030; T-CAT-05)
+  and can be deleted under spec-R032's rules. (D038; T-CAT-05)
 - **spec-R213** MUST store per-source query definitions as `type_source_mappings` rows whose `selector_json` is
   validated against the source's schema in §Selector grammar (zod, on create and update; 422 with field errors), and
   offer add / edit / enable / disable / delete of mappings in the API, CLI and UI. Web-search templates stay in
-  `query_templates`; `web_search`, `ai_knowledge` and `csv_import` take no selectors (DDL trigger). (D030; T-CAT-06,
+  `query_templates`; `web_search`, `ai_knowledge` and `csv_import` take no selectors (DDL trigger). (D038; T-CAT-06,
   T-CAT-09)
 - **spec-R214** MUST re-classify the affected source's local records whenever a mapping of that source is created,
   changed, enabled, disabled or deleted, and when a type is deleted: one `reclassify` operation per source rebuilds
@@ -690,13 +690,13 @@ claims those notes mark `[unverified]` keep the mark here and name the test or s
 - **spec-R216** MUST offer "Restore built-in types": re-insert missing seeded types, templates and mappings by id /
   natural key without changing edited or user-created rows. (T-CAT-10)
 
-### R. AI type suggestions (A01; D030; C02, C04, C05)
+### R. AI type suggestions (A01; D038; C02, C04, C05)
 
 - **spec-R217** MUST offer **Suggest types from my business profile**: it requires spec-R030's profile, makes one LLM
   call with `suggest_types@1` (§Prompt `suggest_types@1`), decodes up to 8 suggestions and returns them for review;
   **nothing is saved** until the user approves a suggestion (approve as-is, edit then approve, or reject). Approved
   new types get `origin = 'suggested'`; an approved existing type is enabled and its approved queries added.
-  (D030; T-SUG-01, T-SUG-06)
+  (D038; T-SUG-01, T-SUG-06)
 - **spec-R218** MUST validate every suggestion field (§Decoder `suggest_types`): slug ids, label lengths, web queries
   1–200 code points without `{{` or line breaks, OSM tags only `key=value` with a key from the allow-list; a
   suggestion whose id exists becomes `enable_existing`; dataset-code mappings are never taken from the model (the
@@ -806,7 +806,7 @@ claims those notes mark `[unverified]` keep the mark here and name the test or s
   (*open question* A01-OQ1 → spec-SP8); until captured, a layout mismatch fails only that join with
   `schema_drift` and leaves the base records usable. ([datasets §1.3, §1.6]; T-DS-08, T-DS-09)
 - **spec-R241** MUST show with every record and every prospect it backs: source title, publisher, vintage and licence
-  statement (spec-R256). (D031; T-LIC-03)
+  statement (spec-R256). (D039; T-LIC-03)
 - **spec-R242** MUST show the IRS caveats wherever BMF-derived records appear for `church`-type results and in the
   coverage panel: "Churches are not required to apply for IRS recognition, so many are missing from this list" and
   "IRS addresses are filing (often headquarters) addresses". ([datasets §1.5]; T-LIC-04)
@@ -2129,7 +2129,7 @@ exclusion and `shop=vacant` exclusion.
 
 Seed totals: 33 types, 70 web templates (22 v1 verbatim + 48 A01), 98 source mappings (38 OSM selectors mirrored for Overpass + 22 dataset/registry mappings).
 
-Mapping sources (D030 "one type drives every source"): OSM tags from [osm §4] (grades R/M/N there; noisy selectors are
+Mapping sources (D038 "one type drives every source"): OSM tags from [osm §4] (grades R/M/N there; noisy selectors are
 combined with a POI key, e.g. the civic-club name pattern only on `club=*` / `amenity=*`); NCES/IPEDS/IRS/USGS/NPI
 codes from [datasets §2.3]. HOAs and events have no key-free structured source in the research, so they are web/CSV
 only and say so in their coverage note.
@@ -2255,7 +2255,7 @@ telephone_number}`, `addresses[]` (`address_purpose` LOCATION preferred, `addres
 
 ### Prompt `suggest_types@1` (spec-M10, spec-M11, spec-M50; C04)
 
-New prompt (no v1 counterpart; D030). Slots: `business.kind_phrase`, `business.offering_phrase` (as §Prompt
+New prompt (no v1 counterpart; D038). Slots: `business.kind_phrase`, `business.offering_phrase` (as §Prompt
 templates), `catalogue.type_lines` (one `- <id>: <label> (enabled|disabled)` line per type except `other`, sort order),
 `suggest.max_items` (`8`), `osm.allowed_keys` (`amenity, shop, office, craft, healthcare, club, leisure, tourism,
 sport, man_made`). System prompt (shipped):
@@ -2457,9 +2457,9 @@ None of these may be started without a spec amendment; their sources are *not* i
 
 | # | Item | Evidence | Why not v1 | Pre-condition / design note |
 |---|---|---|---|---|
-| RM1 | **State business registries** via a generic Socrata adapter (`/api/views/{id}.json` schema, `/resource/{id}.csv?$where=…&$limit=…`): TX Sales Tax Permit Holders (888 901 rows, NAICS, public domain), TX Franchise Taxpayers, CO Business Entities (public domain), NY Active Corporations; FL Sunbiz quarterly fixed-width later; CA/TX SOS bulk out of scope (paid) | [datasets §1.9] | D031 routes registries to the roadmap; mostly LLC shells and registered-agent addresses with no phone/website (low signal); one config per state | NAICS → type mapping table; per-state licence display (some unstated); dataset selector kind `socrata` |
+| RM1 | **State business registries** via a generic Socrata adapter (`/api/views/{id}.json` schema, `/resource/{id}.csv?$where=…&$limit=…`): TX Sales Tax Permit Holders (888 901 rows, NAICS, public domain), TX Franchise Taxpayers, CO Business Entities (public domain), NY Active Corporations; FL Sunbiz quarterly fixed-width later; CA/TX SOS bulk out of scope (paid) | [datasets §1.9] | D039 routes registries to the roadmap; mostly LLC shells and registered-agent addresses with no phone/website (low signal); one config per state | NAICS → type mapping table; per-state licence display (some unstated); dataset selector kind `socrata` |
 | RM2 | **State child-care licensing lists** (TX HHSC CCL with phone/website/email, CC0; NY regulated programs with lat/lon) on the same Socrata adapter | [datasets §1.11] | per-state adapters; national coverage needs ≈ 50 configs `[unverified per state]` | RM1's adapter |
-| RM3 | **Self-hosted SearXNG** as a keyless `SearchProvider` (configured endpoint, class 2) | D031 (roadmap) | user-run service; response shape and result quality not researched | capture fixtures like spec-SP2; same normaliser contract (T-KIT-01) |
+| RM3 | **Self-hosted SearXNG** as a keyless `SearchProvider` (configured endpoint, class 2) | D039 (roadmap) | user-run service; response shape and result quality not researched | capture fixtures like spec-SP2; same normaliser contract (T-KIT-01) |
 | RM4 | **CMS Hospital General Information** CSV (5 419 hospitals, phone, ownership) | [datasets §1.8a] | ranked v1 by the research but the exact CSV download URL was not recorded and the licence is unstated; hospitals are already covered by USGS layer 14, NPI and OSM | record the metastore download URL in spec-SP8 |
 | RM5 | **NPPES monthly file** streaming filter (type 2, selected states) for offline healthcare coverage | [datasets §1.8] | 1.16 GB ZIP, ≈ 7–9 GB CSV `[unverified estimate]`; the API covers v1 | stream-unzip with yauzl, keep `Entity Type Code = 2`; never type 1 (spec-R245) |
 | RM6 | **CCD membership** join (enrolment per school, 213 MB ZIP) | [datasets §1.1] | size; v1 uses grade span / LEVEL as the size hint | streaming aggregate on `NCESSCH` |
@@ -2607,11 +2607,11 @@ Real `@earendil-works/pi-ai@1.0.4` against `llm-recorder-server` (emulates OpenA
 | T-CAT-02 | Delete in-use type | type referenced by a prospect | 409 "Type in use — disable it instead" |
 | T-CAT-03 | Protect `other` | delete `other` | 409 |
 | T-CAT-04 | Disable | disable `sports_team` | not planned, not offered to the LLM; existing rows keep it |
-| T-CAT-05 | Expanded seed (A01, D030) | fresh database | 33 types (v1 nine + 24); 70 templates incl. the 22 v1 verbatim; every non-`other` type ≥ 2 templates; mappings equal §Type catalogue (generated table compared with the DB) |
+| T-CAT-05 | Expanded seed (A01, D038) | fresh database | 33 types (v1 nine + 24); 70 templates incl. the 22 v1 verbatim; every non-`other` type ≥ 2 templates; mappings equal §Type catalogue (generated table compared with the DB) |
 | T-CAT-06 | Mapping validation (A01) | add `{"key":"craft","values":["sign_maker"]}` to a custom type for `osm_overpass`; `{"key":"building","values":["yes"]}` for `osm_extract`; `{"key":"Foo Bar"}`; `{"ntee_prefix":["X2!"]}` for `irs_bmf`; any selector for `web_search` | first saved; second 422 "This tag is not kept by the offline import"; third and fourth 422 with field errors; fifth 422 |
 | T-CAT-07 | Re-classification (A01) | local records for `amenity=dentist`; add a mapping of that tag to custom type `dental_practice`; then delete it | `reclassify` operation runs; records appear under the type, then disappear; one transaction per source |
 | T-CAT-08 | Coverage view (A01) | catalogue with `hoa` and a disabled `nces_pss` source | `hoa` shows its note and "no structured source"; `school` shows `nces_pss: disabled` |
-| T-CAT-09 | One type drives every source (A01, D030) | type `school`; plan in `web` mode and in `sources` mode | web plan uses the `school` templates; sources plan lists `osm_extract amenity=school`, `nces_ccd file=school`, `nces_pss all` |
+| T-CAT-09 | One type drives every source (A01, D038) | type `school`; plan in `web` mode and in `sources` mode | web plan uses the `school` templates; sources plan lists `osm_extract amenity=school`, `nces_ccd file=school`, `nces_pss all` |
 | T-CAT-10 | Restore built-ins (A01) | delete unreferenced `veterinary`; edit `school` label; restore | `veterinary` with templates and mappings back; `school` label keeps the edit |
 
 ### Operations and settings (MS7)
@@ -3126,21 +3126,21 @@ diagnoses.
 | [datasets §2.5] CSV import: parse, mapping templates, dedupe, provenance, undo | spec-R247…R251 | T-CSV-01..08 |
 | [datasets §3 dropped / later] HIFLD, Pub 78, Census API, paid SOS bulk; registries, SearXNG | §Roadmap, spec-NG17 | — |
 
-### Traceability G — user rulings D030 / D031 → rules and tests
+### Traceability G — user rulings D038 / D039 → rules and tests
 
 | Ruling item | Rules | Tests |
 |---|---|---|
-| D030 expanded catalogue beyond the v1 eight | spec-R035, R212 | T-CAT-05 |
-| D030 add / edit / disable types and per-source query definitions | spec-R032, R213, R214, R216 | T-CAT-06, T-CAT-07, T-CAT-10 |
-| D030 one type → web templates, OSM tags, dataset codes | spec-R213, §Selector grammar | T-CAT-09, T-DS-10 |
-| D030 AI "suggest types", user-approved, versioned prompt, decoder, untrusted input | spec-R217…R219 | T-SUG-01..07, T-WEB-12 |
-| D031 OSM offline (default) + Overpass opt-in | spec-R220…R233 | T-OSM-01..09, T-OVP-01..10 |
-| D031 public datasets in local SQLite with FTS5 | spec-R234…R245 | T-DS-01..15, T-DB-07, T-SRC-10 |
-| D031 CSV import of user lists | spec-R247…R251 | T-CSV-01..08, T-WEB-11 |
-| D031 paid search = optional enrichment; AI knowledge last resort | spec-R053, R200, R207 | T-SRC-02, T-SRC-09, T-DISC-05 |
-| D031 crawler = main contact path, seeded by records | spec-R211 | T-CONT-19, T-E2E-03 |
-| D031 SearXNG / state registries → roadmap | §Roadmap RM1–RM3 | — |
-| D031 attribution, vintage, verify flag, coverage gaps | spec-R241, R242, R252…R256 | T-LIC-01..07 |
+| D038 expanded catalogue beyond the v1 eight | spec-R035, R212 | T-CAT-05 |
+| D038 add / edit / disable types and per-source query definitions | spec-R032, R213, R214, R216 | T-CAT-06, T-CAT-07, T-CAT-10 |
+| D038 one type → web templates, OSM tags, dataset codes | spec-R213, §Selector grammar | T-CAT-09, T-DS-10 |
+| D038 AI "suggest types", user-approved, versioned prompt, decoder, untrusted input | spec-R217…R219 | T-SUG-01..07, T-WEB-12 |
+| D039 OSM offline (default) + Overpass opt-in | spec-R220…R233 | T-OSM-01..09, T-OVP-01..10 |
+| D039 public datasets in local SQLite with FTS5 | spec-R234…R245 | T-DS-01..15, T-DB-07, T-SRC-10 |
+| D039 CSV import of user lists | spec-R247…R251 | T-CSV-01..08, T-WEB-11 |
+| D039 paid search = optional enrichment; AI knowledge last resort | spec-R053, R200, R207 | T-SRC-02, T-SRC-09, T-DISC-05 |
+| D039 crawler = main contact path, seeded by records | spec-R211 | T-CONT-19, T-E2E-03 |
+| D039 SearXNG / state registries → roadmap | §Roadmap RM1–RM3 | — |
+| D039 attribution, vintage, verify flag, coverage gaps | spec-R241, R242, R252…R256 | T-LIC-01..07 |
 ## Spike List
 
 Up-front because two of them gate the build. Reports go to `.codecarto/scratch/spikes/<id>/report.md` (template
@@ -3218,13 +3218,13 @@ Up-front because two of them gate the build. Reports go to `.codecarto/scratch/s
   (spec-SP3/spec-PP6); (4) Crawl4AI policy (sem-OQ1; postponed); (5) output quality of the `@2` prompts for non-
   embroidery businesses — no model was run in any phase (spec-SP5/spec-PP5); (6) toolchain combination TS 7 + Vite 8
   + preset-vite (spec-SP7); (7) keychain on headless platforms (spec-SP6/spec-PP4); (8) the starter catalogue reading
-  of D025 awaits user confirmation (spec-PP7 — closed by D030 in A01); (9) inherited and moot for the port: webview CSP and Tauri panic
+  of D025 awaits user confirmation (spec-PP7 — closed by D038 in A01); (9) inherited and moot for the port: webview CSP and Tauri panic
   behaviour (mech-OQ1, proto-OQ1).
 - **Coverage disposition:** COMPLETE for the reimplementation-spec rubric. Residual unknowns are runtime or external
   facts, each tracked by an id.
 
-**Amendment A01 (2026-10-06; D030, D031, D032).** Inputs: the two research notes (`scratch/research/osm-overpass.md`,
-`scratch/research/public-datasets.md`, read in full), D030–D032, C01–C07. New evidence: the **spec-sources probe**
+**Amendment A01 (2026-10-06; D038, D039, D040).** Inputs: the two research notes (`scratch/research/osm-overpass.md`,
+`scratch/research/public-datasets.md`, read in full), D038–D040, C01–C07. New evidence: the **spec-sources probe**
 (`scratch/probes/spec-sources/`: 21 synthetic fixtures built from the measured layouts and parsed by the exact pinned
 `osm-pbf-parser-node@1.1.4`, `csv-parse@7.0.3`, `yauzl@3.4.0` on Node 22.22.3 — 32/32 checks; it found that the PBF
 parser throws an uncaught exception on non-zlib blobs, which produced spec-R225); the **spec-ddl A01 section** (68 new
@@ -3244,7 +3244,7 @@ reading. Full delta: `findings/reimplementation-spec/delta-A01-data-sources-and-
 | sem-OQ1 | needs-runtime-test (inherited, open) | Crawl4AI redirect / private-target / final-URL policy | Crawl4AI postponed (spec-NG9); spec-SP4/spec-PP3 before any enablement |
 | spec-PP2 | spike (post_pipeline) | pi-ai 1.0.4 executed semantics | MS1 gate, not runnable in an analysis phase |
 | spec-PP5 | spike (post_pipeline) | Quality of `@2` prompts across verticals | Needs model runs |
-| spec-PP7 | **closed by D030** (user ruling) | Starter catalogue: expand beyond the eight v1 types, editable, with AI suggestions | Applied by A01 (spec-R035 revised, spec-R212…R219) |
+| spec-PP7 | **closed by D038** (user ruling) | Starter catalogue: expand beyond the eight v1 types, editable, with AI suggestions | Applied by A01 (spec-R035 revised, spec-R212…R219) |
 | A01-OQ1 | needs-fixture-capture | Form 990-N bulk file field order (fields known, order assumed), EDGE LEA geocode layout, CCD listing JSON shape, USGS `exceededTransferLimit`, NPI field names and taxonomy strings other than `Clinic*` | spec-SP8; tests T-DS-02, T-DS-08, T-DS-15, T-NPI-02 verify at runtime |
 | A01-OQ2 | needs-runtime-test | Overpass: global `[bbox:…]` form, `Slot available after` exact text, JSON `remark` on errors, POST acceptance | spec-SP9; T-OVP-04/05/10 |
 | A01-OQ3 | external | Licence terms of PSS, IPEDS, IRS and CMS data are not stated on their pages [datasets] | shown as "U.S. federal data; no licence terms published" (spec-R256) |
@@ -3257,7 +3257,7 @@ reading. Full delta: `findings/reimplementation-spec/delta-A01-data-sources-and-
 
 None — this is the last phase of `pipeline-full-with-deep-audit`. Follow-up work is `post_pipeline` (handoff):
 spec-PP1 provider fixture capture, spec-PP2 pi-ai runtime gate, spec-PP3 Crawl4AI policy, spec-PP4 keychain matrix,
-spec-PP5 prompt quality evaluation, spec-PP6 Nominatim capture (spec-PP7 closed by D030). A01 adds spikes spec-SP8
+spec-PP5 prompt quality evaluation, spec-PP6 Nominatim capture (spec-PP7 closed by D038). A01 adds spikes spec-SP8
 dataset layout capture, spec-SP9 Overpass live conformance and spec-SP10 extract import benchmark.
 
 | ID | Target Phase | Description | Deferred Reason |
