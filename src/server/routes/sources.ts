@@ -157,6 +157,16 @@ export function sourcesRoutes(api: Api, { app, uploads }: RouteDeps): void {
       throw e;
     }
   });
+  // MS15 (spec-R249 dedupe review): the rows of an upload that match an active prospect under a confirmed mapping;
+  // nothing is written. The service method existed for the CLI's --dry-run; the UI needs it before the commit.
+  api.post("/api/v1/imports/csv/:uploadId/matches", async (c) => {
+    const up = uploads.get(c.req.param("uploadId"));
+    if (!up) throw new HttpError(404, "not_found", "Unknown upload (uploads expire after 24 h)");
+    const b = await readJson(c, z.strictObject({ mapping: Mapping }));
+    return c.json({
+      matches: await app.csvImport.matches({ path: up.path, fileName: up.fileName, mapping: b.mapping }),
+    });
+  });
   api.post("/api/v1/imports/csv/:uploadId/commit", async (c) => {
     const up = uploads.get(c.req.param("uploadId"));
     if (!up) throw new HttpError(404, "not_found", "Unknown upload (uploads expire after 24 h)");

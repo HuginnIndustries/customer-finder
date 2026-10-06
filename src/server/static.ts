@@ -1,5 +1,6 @@
 // spec-M34 server/static — the UI shell: `/` (session required, CSP) and `/assets/*` from the Vite build (`dist/web`,
-// MS15). Until MS15 a placeholder page is served. Paths are confined to the web root (no traversal, no dotfiles).
+// MS15, `pnpm build`). Without a build a placeholder page is served. Paths are confined to the web root (no traversal,
+// no dotfiles).
 import { existsSync, readFileSync, statSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -19,8 +20,9 @@ const TYPES: Record<string, string> = {
 
 export const PLACEHOLDER_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>customer-finder</title></head>
-<body><h1>customer-finder</h1><p>The local server is running. The web interface arrives with the next build (MS15);
-until then use the <code>customer-finder</code> CLI or the JSON API under <code>/api/v1</code>.</p></body></html>
+<body><h1>customer-finder</h1><p>The local server is running, but the web interface was not built
+(<code>pnpm build</code> writes it to <code>dist/web</code>). Use the <code>customer-finder</code> CLI or the JSON API
+under <code>/api/v1</code>.</p></body></html>
 `;
 
 export function indexHtml(webRoot: string): string {

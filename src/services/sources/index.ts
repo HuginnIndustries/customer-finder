@@ -87,6 +87,14 @@ export const OVERPASS_DISCLOSURE =
   "about 50 requests per day is a fair share, commercial use belongs on a self-hosted or paid Overpass server, and no " +
   "reliability is promised. This app's cap is per install, but the fair share is shared by every install of " +
   "customer-finder. Setting a contact (network.contact) lets the operators reach you.";
+/**
+ * What enabling the NPI Registry sends (spec-R246, R257), shown with the opt-in before the acknowledgement (MS15).
+ */
+export const NPI_DISCLOSURE =
+  "The NPI Registry is an online CMS service (npiregistry.cms.hhs.gov). Enabling it sends the area's city and state " +
+  "and the type's taxonomy description (for example \"Dentist\") to CMS with each query, together with this app's " +
+  "identifying User-Agent (including network.contact when set). Only organisation records (NPI-2) are kept; " +
+  "individual practitioners are never stored.";
 export const isOsmSource = (id: string): boolean => OSM_SOURCES.has(id);
 
 export interface SourceStatement {
@@ -230,6 +238,9 @@ export class SourcesService {
       scopes: this.#scopes(s.id),
       attribution: s.attributionText ? { text: s.attributionText, url: s.attributionUrl } : null,
       classificationPending: pending.has(s.id),
+      // the opt-in disclosure travels with the source so the UI shows it before the acknowledgement (MS15)
+      ...(s.id === "osm_overpass" ? { disclosure: OVERPASS_DISCLOSURE } : {}),
+      ...(s.id === "npi_registry" ? { disclosure: NPI_DISCLOSURE } : {}),
     };
   }
 

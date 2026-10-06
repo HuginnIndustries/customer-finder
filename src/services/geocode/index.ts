@@ -71,7 +71,7 @@ export function editLocation(sel: LocationSelection, text: string): LocationSele
 }
 
 export interface ResolveValue {
-  candidates: (GeoCandidate & { shortName: string })[];
+  candidates: (GeoCandidate & { shortName: string; resolved: ResolvedLocation })[];
   attribution: { text: string; url: string };
 }
 
@@ -141,7 +141,12 @@ export class GeocodeService {
         },
       };
     }
-    const candidates = out.candidates.map((c) => ({ ...c, shortName: canonicalShortName(c) }));
+    // `resolved`: the stored resolution of each candidate, so a shell (the web UI, MS15) sends it back unchanged
+    const candidates = out.candidates.map((c) => ({
+      ...c,
+      shortName: canonicalShortName(c),
+      resolved: toResolvedLocation(c),
+    }));
     return {
       report: {
         status: candidates.length > 0 ? "succeeded" : "empty",

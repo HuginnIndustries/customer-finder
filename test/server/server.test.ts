@@ -376,6 +376,7 @@ describe("MS14 local server — port-H3 hardening", () => {
       ["DELETE", "/api/v1/osm/regions"],
       ["POST", "/api/v1/imports/csv"],
       ["POST", "/api/v1/imports/csv/x/commit"],
+      ["POST", "/api/v1/imports/csv/x/matches"],
       ["POST", "/api/v1/imports/1/undo"],
       ["POST", "/api/v1/records/promote"],
     ];
@@ -684,5 +685,40 @@ describe("MS14 T-CLI-06 shell parity", () => {
     expect(viaCli).toHaveLength(3);
     expect(strip(viaHttp)).toEqual(strip(viaCli));
     expect(cliH.llm.requests[0]?.user).toBe(httpH.llm.requests[0]?.user);
+  });
+});
+
+describe("MS15 API additions for the web UI", () => {
+  it("MS15 opt-in disclosures travel with GET /sources; geocode candidates carry their stored resolution", async () => {
+    const h = new CliHarness();
+    const nominatim = readFileSync(
+      path.resolve(import.meta.dirname, "../fixtures/sources/nominatim/emporia-ks.json"),
+      "utf8",
+    );
+    h.agent
+      .get("https://nominatim.openstreetmap.org")
+      .intercept({ path: (p) => p.startsWith("/search?"), method: "GET" })
+      .reply(() => ({
+        statusCode: 200,
+        data: nominatim,
+        responseOptions: { headers: { "content-type": "application/json" } },
+      }))
+      .persist();
+    const s = await server(h);
+    await s.login();
+    const list = (await s.api("GET", "/api/v1/sources")).json<{ id: string; disclosure?: string }[]>();
+    const byId = new Map(list.map((x) => [x.id, x.disclosure]));
+    expect(byId.get("osm_overpass")).toMatch(/^The public Overpass server \(overpass-api\.de\) is run by volunteers/);
+    expect(byId.get("npi_registry")).toMatch(/city and state and the type's taxonomy description .* to CMS/);
+    expect(byId.get("nces_ccd")).toBeUndefined();
+    const op = (await s.api("POST", "/api/v1/geocode", { text: "Emporia, KS" })).json<{ operationId: string }>();
+    const done = await s.finished<{ candidates: { shortName: string; resolved: Record<string, unknown> }[] }>(
+      op.operationId,
+    );
+    const c = done.value.candidates[0];
+    expect(c?.resolved).toMatchObject({ osm_type: "relation", short_name: c?.shortName, state_code: "KS" });
+    // the resolution is accepted back unchanged by the plan route (ResolvedSchema)
+    const plan = await s.api("POST", "/api/v1/discovery/plan", { location: c?.shortName, resolved: c?.resolved });
+    expect(plan.status).toBe(200);
   });
 });

@@ -1242,3 +1242,96 @@ into `docs/decisions/DECISIONS.md`.
 **Tests:** `test/unit/d046-proximity.test.ts` (4 cases) and `LIVE-D046-01` on the live USGS Emporia fixture (no live
 fixture holds an OSM copy — the Overpass capture is `food_drink` — so the OSM side is seeded at the live offsets).
 Mutation: proximity pass removed → the unit merge case and LIVE-D046-01 fail.
+
+## MS15 — Web UI — gate closed (T-WEB-01..12, T-E2E-02, T-LOC-09 UI, T-LIC-01/02 UI; T-LIC-03/04/05 UI parts)
+
+**Modules:** spec-M35 `web/` (Preact 10.29.8, built by Vite 8.3.2 with `@preact/preset-vite` 2.10.6 into `dist/web/`,
+served by M34 at `/` and `/assets/*`): `index.html`, `styles.css` (system fonts only, AA-contrast colours, visible
+focus, reduced motion), `src/main.tsx`, `src/api.ts` (the only API door: same-origin `fetch`, the CSRF token in
+`sessionStorage` only and in `X-CSRF-Token` on every state-changing request with one refresh on a stale token, the
+spec-R157 envelope → `ApiError`, CSV upload as `text/csv`, SSE progress read from a streamed `fetch` with a polling
+fallback, `keepalive` cancels), `src/state.ts` (hash routing, `useAction` pending / error / done that always re-enables
+its control, `useLoad` with a sequence guard, `useOperation` that cancels with `keepalive` and drops late answers when
+its view unmounts), `src/components/{ui,attribution}.tsx` (validated external links, labelled fields, modal / confirm
+dialogs with Escape and focus, progress and report views; OSM credit and badges, provenance badges incl. "AI
+suggestion — not from a search result", source statements, IRS caveats, coverage notes with the openstreetmap.org
+link), `src/views/` — `prospects` (status chips, filters, list + detail modal), `prospect-detail` (fields as text,
+status, notes, contacts with verified / AI-extracted / dataset marks, Find contacts, drafts with Copy subject / Copy
+body / Open in email app / Mark sent·replied·bounced, trash), `discover` (Resolve with the endpoint disclosure, types,
+mode, plan with coverage and the per-kind estimate before running, confirmation above the threshold, SSE progress with
+Cancel, results with badges and OSM credit, run history), `records` (records browser with statements, OSM badges, GNIS
+label, promotion), `sources` (datasets / OSM regions import·update·remove with progress and the size confirmation,
+Overpass and NPI opt-in dialogs with disclosure + required acknowledgement, other sources, coverage panel, import
+history with CSV undo, attribution list), `csv-wizard` (upload, preview as text, mapping, fixed type or type column,
+duplicate review Merge / Keep separate / Skip, re-import confirmation), `catalogue` (types, templates, mappings with
+selector JSON, restore built-ins, AI suggestions with Approve / Edit / Reject and the "AI-suggested" marker), `trash`,
+`settings` (every spec-R177 section incl. write-only keys, connection tests, secret-storage switch, export with the
+ODbL warning first + attribution file, backup, usage, provider health). Toolchain: `vite.config.ts` (root `web/`,
+out `dist/web`, no module-preload polyfill, no inlined assets), `web/tsconfig.json` (DOM lib, `jsxImportSource`
+preact; `pnpm typecheck` / `check` run it), `pnpm build` ends with `vite build`, Vitest includes `*.test.tsx` (Oxc JSX
+automatic / preact). Server additions (no CSP / CSRF / Host change): see deviations 3–5.
+
+**Tests:** `test/web/components.test.tsx` (T-WEB-01, T-WEB-02 incl. `ftp:`, T-WEB-03 cancel-on-close + the stale
+detail response, T-WEB-04, T-WEB-05, T-WEB-06, T-LIC-01 UI in detail / list / records browser, T-LIC-03/04 UI
+statements and IRS caveats, T-LIC-05 UI coverage notes / GNIS label), `test/web/views.test.tsx` (T-WEB-07, T-WEB-08
+client- and server-side confirmation, T-LOC-09 UI, T-WEB-09, T-WEB-10, T-LIC-02 UI, the app shell / launch hint),
+`test/web/server.test.tsx` on the real server (T-WEB-11 with the UTF-8-BOM fixture, T-WEB-12 with FakeLlm, the MS1
+placeholder error in the suggestions view), `test/web/e2e.test.tsx` (T-E2E-02), `test/server/server.test.ts` (MS15 API
+additions; the new matches route joins the T-SRV-14 CSRF list). 25 new tests; suite total 536 passed, 4 skipped.
+Mutation checks (restored by content): CSRF header dropped from `api.ts` → T-E2E-02, T-WEB-11, T-WEB-12 fail; the
+unmount cancel removed from `useOperation` → T-WEB-03 fails; the scheme check removed from `httpHost` → T-WEB-02
+fails; the client-side confirmation bypassed → T-WEB-08 fails; the acknowledgement no longer required → T-WEB-10
+fails; the detail sequence guard removed → the stale-response T-WEB-03 case fails.
+
+**Pending MS1:** T-E2E-02 and T-WEB-12 run the real server with the scripted FakeLlm (the CliHarness hook), like
+T-E2E-01; with MS1 the "not installed yet" placeholder test is replaced by the real adapter's error path.
+
+**Dependencies (dev, exact Locked-Stack pins):** `preact` 10.29.8, `vite` 8.3.2, `@preact/preset-vite` 2.10.6,
+`@babel/core` 7.29.7 (the preset's peer), `happy-dom` 20.14.5. Every lockfile package was older than 24 h at install
+(npm publish times checked for all 219 entries; youngest `magic-string` 1.4.3 at 32 h), so `pnpm install
+--frozen-lockfile` passes pnpm 12's default `minimumReleaseAge` with no override. No new build scripts: Vite 8's
+bundler (`rolldown` 1.2.12) and `lightningcss` 1.33.0 ship prebuilt platform binaries as optional dependencies,
+`esbuild` is not in the tree; `pnpm ignored-builds` still lists only the three denied packages (T-ARCH-08 green).
+
+**Manual smoke (built `dist/`):** `CUSTOMER_FINDER_HOME=$TMPDIR/cf-ui node dist/cli/main.js serve --no-open` printed
+`http://127.0.0.1:<port>/launch?token=…`; with curl: `/launch` → 303 + `cf_session` (HttpOnly, SameSite=Strict); `/`
+with the cookie → 200 HTML carrying the exact spec-R155 CSP, `nosniff`, `no-referrer`, `DENY`; the page references
+one module script `/assets/index-*.js` and one stylesheet `/assets/style-*.css` (no inline script, style or handler,
+no external origin), both 200 with `text/javascript` / `text/css`; `/` without the cookie → 401 launch page; a foreign
+Host → 403; `GET /api/v1/session` with the cookie returned the CSRF token. No browser was available, so rendering was
+verified by the happy-dom tests above, not visually.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Browser test tooling.* The Locked Stack pins only `happy-dom` (no Testing Library, no headless browser): views are
+   rendered with Preact's own `render` into happy-dom and driven with DOM events (`test/web/kit.tsx`). Files that also
+   run the real server in-process stay in Vitest's node environment and install happy-dom globals per test
+   (`test/web/dom.tsx`) — Vitest's web transform gives `import.meta.url` an http URL, which breaks the server modules.
+2. *T-E2E-02 "built UI".* The Vite build of `web/` is served by the real server from a temp web root and checked (CSP,
+   one same-origin module script, one stylesheet, no inline script / style / handlers, no external origin, assets with
+   the right types). The flow itself is driven by the same UI modules mounted in happy-dom (happy-dom does not
+   execute the module bundle with a cookie-carrying fetch); every request goes through a browser-like fetch (Host,
+   session cookie from `/launch`, `Origin`, `Sec-Fetch-Site: same-origin`) and the real port-H3 middleware.
+3. *New route `POST /api/v1/imports/csv/:uploadId/matches` `{mapping}` → `{matches}`.* spec-R249 asks the UI for a
+   per-match Merge / Keep separate / Skip choice and the commit takes `decisions`, but the API table has no way to list
+   the matches before committing. The route exposes the existing read-only `CsvImportService.matches` (the CLI
+   `--dry-run` path); it writes nothing and sits behind the full CSRF / Origin / JSON checks (added to T-SRV-14).
+4. *Opt-in disclosures in `GET /sources`.* The Overpass disclosure was returned only by `PUT /sources/overpass`, i.e.
+   after the opt-in; `SourceView.disclosure` is now filled for `osm_overpass` and `npi_registry` (new
+   `NPI_DISCLOSURE`: city + state + taxonomy description to CMS, identifying User-Agent, NPI-2 only) so the dialog
+   shows the text before the acknowledgement (spec-R226, R246).
+5. *Geocode candidates carry `resolved`.* The UI cannot compute the stored `ResolvedLocation` (state table in the
+   domain); `POST /geocode` values now include `resolved` per candidate, which the UI sends back unchanged to
+   `discovery/plan` / `runs` (`ResolvedSchema` accepts it — asserted).
+6. *Export notices in the UI (spec-R253).* CSV: the `X-Export-Notice` header triggers the warning dialog before
+   anything is saved; JSON: the envelope's OSM attribution entry carries the warning text. The attribution file
+   offered with the download is composed from `GET /api/v1/attribution` (ODbL statement, export date, newest OSM data
+   timestamp, other sources' statements) — BUILD-LOG MS14 deviation 9 anticipated this.
+7. *Routing and layout.* Hash routes (`#/prospects/12`, `#/settings/privacy`): the server serves only `/`. Catalogue
+   and Sources & data are their own views; their Settings sections link there (one primary action per view,
+   spec-R178). Mapping selectors are entered as JSON and validated by the server (422 field errors shown).
+8. *SSE.* Progress is read from a streamed `fetch` of `GET …/events` (CSP `connect-src 'self'`, same cookie) instead of
+   `EventSource`, with polling of `GET /operations/:id` as the fallback; the final event's report / value end it.
+9. *No state-reset effects.* Editable sections are keyed by their stored values and the discovery plan is invalidated
+   in the input handlers (not in effects), so a late effect can never overwrite what the user typed (found as a
+   T-WEB-06 flake under load).

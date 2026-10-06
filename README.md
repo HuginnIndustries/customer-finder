@@ -7,17 +7,18 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: under construction** on branch `build/v0`: **v0 (CLI) is usable** — milestones MS0, MS2–MS14 and
-> MS17–MS20 are complete (see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)): the domain kernel, SQLite store, key-free
-> sources (OpenStreetMap extract, NCES/IPEDS/IRS/USGS datasets, opt-in Overpass and NPI, CSV lists), the SSRF-safe
-> fetch gate, search and Nominatim adapters, OS-keychain secrets, and the `customer-finder` CLI over the real app
-> container (MS13), and the hardened local server with its JSON API (MS14; the browser UI is MS15). **AI features are not available yet:** the LLM library milestone (MS1) waits for its pinned
-> dependency to clear pnpm's release-age window; until then every AI call (contact extraction, drafts, type
-> suggestions, web and AI-knowledge discovery) fails visibly with "AI provider support is not installed in this build
-> yet". Next: MS1 (AI provider), MS15 (web UI), MS16 (release). The build follows
+> **Status: under construction** on branch `build/v0`: **v0 (CLI) and the browser UI are usable** — milestones MS0,
+> MS2–MS15 and MS17–MS20 are complete (see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)): the domain kernel, SQLite
+> store, key-free sources (OpenStreetMap extract, NCES/IPEDS/IRS/USGS datasets, opt-in Overpass and NPI, CSV lists),
+> the SSRF-safe fetch gate, search and Nominatim adapters, OS-keychain secrets, the `customer-finder` CLI over the
+> real app container (MS13), the hardened local server with its JSON API (MS14) and the web UI on top of it (MS15:
+> Preact + Vite, served from `dist/web`). **AI features are not available yet:** the LLM library milestone (MS1)
+> waits for its pinned dependency to clear pnpm's release-age window; until then every AI call (contact extraction,
+> drafts, type suggestions, web and AI-knowledge discovery) fails visibly with "AI provider support is not installed
+> in this build yet". Next: MS1 (AI provider), MS16 (release). The build follows
 > [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md).
 
-## Try it (CLI, pre-release)
+## Try it (pre-release)
 
 From a clone of the repository (Node ≥ 22.19, pnpm via corepack):
 
@@ -41,12 +42,18 @@ node dist/cli/main.js sources npi on --acknowledge                  # … switch
 node dist/cli/main.js records search --q valley
 node dist/cli/main.js export prospects --csv prospects.csv
 node dist/cli/main.js backup
-node dist/cli/main.js serve --no-open                        # local server on 127.0.0.1; prints the one-time launch link
+node dist/cli/main.js serve                                  # web UI: local server on 127.0.0.1, opens the launch link
 node dist/cli/main.js open --no-open                         # prints the launch link of the running server
 ```
 
-The server's browser interface arrives with MS15; until then `/` shows a placeholder and the JSON API under
-`/api/v1` is usable after opening the launch link (session cookie + `X-CSRF-Token` from `GET /api/v1/session`).
+**Web UI.** `node dist/cli/main.js serve` starts the local server on `127.0.0.1` (random port), prints a one-time
+launch link and opens it in your browser (`--no-open`: print only; `customer-finder open` prints the link of a running
+server again). The link sets a session cookie for that server start; the UI then offers Prospects (pipeline list and
+detail: contacts, outreach drafts with copy / email / mark sent, notes), Discover (plan and call estimate first, live
+progress), Records, Sources & data (dataset and OpenStreetMap imports, Overpass / NPI opt-ins, CSV import wizard,
+coverage, attribution), Types (templates, source mappings, AI suggestions), Trash and Settings (AI provider, search,
+business profile, location, privacy, secret storage, export / backup, usage, provider health). The UI loads nothing
+from other sites (no fonts, CDNs or analytics) and runs under a strict Content-Security-Policy.
 
 `--json` gives machine output on every command; exit codes: 0 ok, 1 failed, 2 usage, 3 configuration, 4 busy, 130
 cancelled. Contact finding, drafts and type suggestions need an AI provider and arrive with MS1.
