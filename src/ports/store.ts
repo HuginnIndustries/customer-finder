@@ -421,12 +421,20 @@ export interface Store {
   transaction<T>(fn: (tx: UnitOfWork) => T, signal?: AbortSignal): T;
   /** Online backup to `toPath`, then `integrity_check` of the copy (spec-R099). */
   backup(toPath: string): Promise<{ path: string; bytes: number }>;
-  /** Offline restore (instance lock held by the caller, spec-R101). */
-  restoreFrom(path: string): Promise<void>;
   close(): void;
 }
 
 export interface StoreOpener {
   /** Single-flight: concurrent calls share one connection and one migration run (T-DB-05). */
   open(path: string, opts?: { readOnly?: boolean; backupDir?: string }): Promise<Store>;
+  /**
+   * Offline restore (spec-R101): no store may be open on `dbPath` (the caller holds the instance lock). The candidate
+   * must carry customer-finder's `application_id`, pass `integrity_check` and have `user_version` ≤ the supported
+   * version; the current file is backed up to `backupDir` first.
+   */
+  restore(
+    dbPath: string,
+    candidatePath: string,
+    opts: { backupDir: string },
+  ): Promise<{ preRestoreBackup: string | null }>;
 }

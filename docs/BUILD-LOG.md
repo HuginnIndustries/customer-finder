@@ -271,3 +271,50 @@ T-KIT-04 prospect source, T-KIT-05 downloader.
    is `too_large` without reading (gate step 6); `chunked: true` serves without one (streamed, truncated at the cap).
 
 **Recheck items:** none specific to MS5.
+
+## MS6 — Store
+
+**Modules:** spec-M13 `src/adapters/sqlite/` — `index.ts` (migration loader for `migrations/NNNN_*.sql`, runner:
+each migration in one `BEGIN IMMEDIATE` transaction with `user_version` and, for migration 1, `application_id =
+1129727566` as its last statements; automatic pre-migration backup; refusal of newer / foreign / unmarked-but-non-empty
+databases; SQLite ≥ 3.45.0 check; PRAGMAs `foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000`,
+`synchronous=NORMAL`; single-flight opener; online backup converted to a single rollback-journal file and
+integrity-checked; offline restore with identity checks and a pre-restore backup), `repos.ts` (config, catalogue,
+sources, records incl. FTS5 query / R*Tree prefilter / batched upserts / stale marking / classification / run-membership
+links / scope removal, import runs incl. the online-query cache hit with the review-F08 guard, search runs, prospects,
+contacts, outreach, usage). `build` now copies `src/adapters/sqlite/migrations/` to `dist/` (verified: the built
+module opens a store and seeds 33 types).
+
+**Tests:** T-DB-01, T-DB-02 (all **132** spec-ddl probe cases ported from `probe.py` + `probe_a01.py` and replayed
+through the real store: 48 + 84, asserted by count), T-DB-03..07, plus repository behaviour (seedRecords through the
+real store, records area/FTS/stale/removal, cache hit + guard, prospects/contacts/outreach/runs/usage/config/catalogue
+round-trips, transaction rollback on throw and on abort, backup + restore refusals, read-only open). 13 new tests;
+suite total 123.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Store port: restore moved from `Store` to `StoreOpener.restore(dbPath, candidate, {backupDir})`.* Restore is
+   offline (spec-R101) — no store may be open on the file — so it cannot be a method of an open store. It refuses
+   while the opener holds the file open ("busy").
+2. *Pre-migration backup* (spec-R100) is taken whenever a pending migration meets a database that already has schema
+   objects; a brand-new empty file has nothing to back up. Backups go to `<db dir>/backups/` unless `backupDir` is
+   given (the app passes the data-dir `backups/` at MS13/MS14).
+3. *Foreign database rule:* `application_id` ≠ customer-finder's is foreign; `application_id = 0` is accepted only for
+   an empty database (`user_version 0`, no schema objects) — an unmarked database with tables is refused rather than
+   migrated over.
+4. *Probe port (T-DB-02):* the Python reference selector validator / classifier in `probe_a01.py` is replaced by the
+   real domain module (`validateSelector` + `osmSelectorKept`, `classifyRecord`), which the probe text names as the
+   reference semantics; the same 98 seeded selectors and 19 code cases pass. The probe's `fresh()` connections are
+   real `:memory:` stores opened by the opener (migration runner + PRAGMAs).
+5. *`alt_names`* are stored newline-separated (plain text for FTS5), read back as an array.
+6. *Area query* (records repo): with a bbox → R*Tree prefilter (±1e-4° slack for 32-bit floats) plus an exact
+   lat/lon check, or records without coordinates matching state + (city or ZIP5) (spec-R203); without a bbox →
+   state + city/ZIP only. The source-specific "area satisfied" rules stay in the domain (M37) / LocalRecordSource (MS18).
+7. *`seedRecords()`* writes extract/dataset records as a succeeded `download` run (placeholder Geofabrik URL and the
+   fixture's header timestamp as vintage, as the import-run CHECKs require) and CSV records as a `csv` run; online
+   sources are refused (their records reach runs only through their own query runs, review F08).
+8. *SQLite `fillNulls`* (contacts) compares the row before/after to report whether anything changed (spec-R076: manual
+   values are never overwritten).
+
+**Recheck items:** N3(c) — the catalogue tests from MS3 still read the seed through `test/helpers/catalogue.ts`
+(raw migration on `:memory:`); from MS7 the catalogue service reads it through this store.
