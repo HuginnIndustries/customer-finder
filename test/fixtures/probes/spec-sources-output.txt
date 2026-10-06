@@ -1,0 +1,34 @@
+[PASS] fixtures built (21 files, MANIFEST.json with sha256 + layout status)
+[PASS] pinned versions installed {'osm-pbf-parser-node': '1.1.4', 'csv-parse': '7.0.3', 'yauzl': '3.4.0', 'pbf': '3.3.0'}
+[PASS] node verifier exits 0
+node v22.22.3; pbf (transitive) 3.3.0
+[PASS] PBF header osmosis_replication_timestamp -> vintage 2026-10-04T20:20:21Z
+[PASS] two-pass filter keeps exactly the 9 named POI nodes + 2 named POI ways
+[PASS] unnamed bench, disused:amenity, place=town, man_made=tower and building-only way are excluded
+[PASS] POI relation counted and skipped (v1 imports nodes and ways only)
+[PASS] way centre = bbox centre of its resolved node refs (Overpass `out center` semantics)
+[PASS] dense-node coordinates decoded at 1e-7 granularity
+[PASS] contact:* tags survive for the website/phone fallback chain
+[PASS] non-zlib OSMData blob: parser throws ('inflating raw not implemented'); contained only because it ran in a worker thread
+[PASS] csv-parse ccd: 4 rows x 21 fields
+[PASS] csv-parse lea: 1 rows x 13 fields
+[PASS] csv-parse edge: 3 rows x 23 fields
+[PASS] csv-parse edge_drift: 1 rows x 22 fields
+[PASS] csv-parse pss: 2 rows x 19 fields
+[PASS] csv-parse ipeds: 2 rows x 22 fields
+[PASS] csv-parse bmf: 6 rows x 28 fields
+[PASS] csv-parse n990: 3 rows x 26 fields
+[PASS] csv-parse user_utf8: 5 rows x 8 fields
+[PASS] csv-parse user_cp1252: 2 rows x 3 fields
+[PASS] csv-parse user_tsv: 1 rows x 3 fields
+[PASS] EDGE headerless file asserts 23 fields; the 22-field drift file is detectable
+[PASS] IPEDS UTF-8 BOM stripped (first header is exactly 'UNITID')
+[PASS] user CSV UTF-8 BOM stripped (first header 'Organization')
+[PASS] windows-1252 user list decodes 'Café Olé' via TextDecoder('windows-1252')
+[PASS] yauzl picks the CSV entry by regex past a SAS decoy
+[PASS] CCD latin-1 text decoded through the ZIP stream ('Escuela Peñasco Elementary')
+[PASS] Overpass QL: one union query, measured header [out:json][timeout:25], area id 3600000000+129669, out center tags
+[PASS] /api/status parser: measured format -> {'rate_limit': 2, 'free': 2, 'wait_s': None}; wait variant -> {'rate_limit': 4, 'free': 0, 'wait_s': 45}
+[PASS] Overpass fixture carries osm3s.timestamp_osm_base + ODbL copyright string
+[PASS] NPI fixture: exactly one NPI-2 organisation survives the type-2 filter
+OVERALL: PASS

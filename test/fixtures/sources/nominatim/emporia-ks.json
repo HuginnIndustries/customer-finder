@@ -1,0 +1,27 @@
+[
+ {
+  "place_id": 1,
+  "osm_type": "relation",
+  "osm_id": 129669,
+  "lat": "38.4040054",
+  "lon": "-96.1816230",
+  "category": "boundary",
+  "type": "administrative",
+  "addresstype": "town",
+  "display_name": "Emporia, Lyon County, Kansas, 66801, United States",
+  "boundingbox": [
+   "38.3179320",
+   "38.4407080",
+   "-96.2420610",
+   "-96.1405250"
+  ],
+  "address": {
+   "town": "Emporia",
+   "county": "Lyon County",
+   "state": "Kansas",
+   "postcode": "66801",
+   "country": "United States",
+   "country_code": "us"
+  }
+ }
+]

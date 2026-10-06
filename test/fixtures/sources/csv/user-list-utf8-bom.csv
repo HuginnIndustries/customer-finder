@@ -1,0 +1,6 @@
+﻿Organization,Web,Phone,City,State,Postal,Contact,Notes
+Emporia High School,ehs.example,620-341-2365,Emporia,Kansas,66801,Pat Coach,met at expo
+Café Olé,https://cafeole.example,620 555 0140,Emporia,KS,66801-1234,,
+"=HYPERLINK(""https://evil.example"",""click"")",javascript:alert(1),,Emporia,KS,66801,,
+,https://noname.example,,Emporia,KS,66801,,missing name
+Emporia High School,,,Emporia,KS,66801,,duplicate within file

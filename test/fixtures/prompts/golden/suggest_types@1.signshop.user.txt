@@ -1,0 +1,6 @@
+<business_profile>
+Kind: a sign and banner shop
+Offering: custom signs and banners
+Examples: storefront signs, event banners, vehicle graphics
+Region: Emporia, KS
+</business_profile>

@@ -1,0 +1,16 @@
+{
+  "name": "node",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "type": "commonjs",
+  "dependencies": {
+    "csv-parse": "7.0.3",
+    "osm-pbf-parser-node": "1.1.4",
+    "yauzl": "3.4.0"
+  }
+}

@@ -1,0 +1,6 @@
+Connected as: 1079486426
+Current time: 2026-10-06T05:16:02Z
+Announced endpoint: lambert.openstreetmap.de/
+Rate limit: 4
+Slot available after: 2026-10-06T05:16:47Z, in 45 seconds.
+Currently running queries (pid, space limit, time limit, start time):

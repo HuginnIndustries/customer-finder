@@ -1,0 +1,128 @@
+{
+ "csv/user-list-cp1252.csv": {
+  "bytes": 84,
+  "layout": "as measured by research",
+  "note": "windows-1252, semicolon",
+  "sha256": "3afd4ccc3dcd0c8e19f00a6d1f476a7f8ed04fd9d2c25bff998d11703f7e22eb"
+ },
+ "csv/user-list-utf8-bom.csv": {
+  "bytes": 431,
+  "layout": "as measured by research",
+  "note": "UTF-8 with BOM, comma, CRLF; includes duplicate, formula, javascript: and missing-name rows",
+  "sha256": "b1cfc5ff5f00bc3c64830474905f9b0a38f2e0cf5f17043d097ccd5ad86bb1d7"
+ },
+ "csv/user-list.tsv": {
+  "bytes": 54,
+  "layout": "as measured by research",
+  "note": "tab-separated",
+  "sha256": "791f5fb90e238275f4cff799f922191a90133113f040d4cf3eb6e046fd768387"
+ },
+ "datasets/ipeds_hd/hd2025_sample.csv": {
+  "bytes": 507,
+  "layout": "as measured by research",
+  "note": "IPEDS HD2025 sample; UTF-8 BOM on the first header (UNITID)",
+  "sha256": "87bd658dc1c02fd445f17fb279ae5ddcd89154d7249c3da08b0afe43e984410e"
+ },
+ "datasets/irs_990n/data-download-epostcard_sample.txt": {
+  "bytes": 443,
+  "layout": "UNVERIFIED layout - capture in spike",
+  "note": "Form 990-N e-Postcard sample: pipe-delimited, no header, 26 fields; FIELD ORDER is assumed from the data dictionary field list (research gives fields, not order)",
+  "sha256": "4634f89f2e39d323ce50fbfba505701c222a5aa22e9206c537cc92cfca5e0834"
+ },
+ "datasets/irs_bmf/eo_ks_sample.csv": {
+  "bytes": 1128,
+  "layout": "as measured by research",
+  "note": "IRS EO BMF per-state CSV sample (28 measured columns)",
+  "sha256": "803092fe7e94deb685c5eb25f6b36a672d4a656962358e093942239cb9caf36b"
+ },
+ "datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_drift.TXT": {
+  "bytes": 166,
+  "layout": "as measured by research",
+  "note": "EDGE row with 22 fields -> schema_drift",
+  "sha256": "15cd4d70dfa81b9a86e14ab8da76fff639e741a26098241da3a7fd29ad30c85d"
+ },
+ "datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_sample.TXT": {
+  "bytes": 519,
+  "layout": "as measured by research",
+  "note": "EDGE public-school geocodes: pipe-delimited, NO header, 23 fields (school 200519000003 deliberately absent)",
+  "sha256": "7cb56ccd08f5c9a166b615f3aa7b9abffa8fcfa74460a878c8b68b8813303daf"
+ },
+ "datasets/nces_ccd/ccd_lea_029_2526_w_0a_sample.csv": {
+  "bytes": 328,
+  "layout": "as measured by research",
+  "note": "CCD LEA directory sample",
+  "sha256": "3384b95b20030fc420a76e4684ae7e7cffb37ee9625fdb2962dd60e005351bcf"
+ },
+ "datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.csv": {
+  "bytes": 881,
+  "layout": "as measured by research",
+  "note": "CCD school directory sample, latin-1",
+  "sha256": "426958caad46f1d1f6014cf6d8a5838605ef331d567dcc9a7ee986171bf8bf7f"
+ },
+ "datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.zip": {
+  "bytes": 725,
+  "layout": "as measured by research",
+  "note": "ZIP with a SAS decoy + the CSV (entry selection by regex)",
+  "sha256": "c663280bd8f898c7258f84df17b9f36414a9d2f96234d61a432839f3ee3c1145"
+ },
+ "datasets/nces_pss/pss2324_pu_sample.csv": {
+  "bytes": 373,
+  "layout": "as measured by research",
+  "note": "PSS 2023-24 sample (subset of the 359 columns; lat/lon included)",
+  "sha256": "c5b9eceb7013e87d54b4977c6de21a3df83b1f7c1f5f40b49d358f8f4e2bfa74"
+ },
+ "datasets/npi_registry/api-city-state-clinic.json": {
+  "bytes": 1565,
+  "layout": "UNVERIFIED layout - capture in spike",
+  "note": "NPI Registry API v2.1 sample; addresses/basic/taxonomies/other_names measured, result_count/number/enumeration_type names assumed; contains one NPI-1 row that MUST be dropped",
+  "sha256": "7a3e17789076ba40e9a61fcfbe833af504a3df3f58775e48fb3f0c8a45eb0578"
+ },
+ "datasets/usgs_structures/layer16_ks_page0.json": {
+  "bytes": 970,
+  "layout": "UNVERIFIED layout - capture in spike",
+  "note": "ArcGIS REST query (f=json, outSR=4326); fields measured on layer 16, envelope keys standard ArcGIS (exceededTransferLimit unverified on this server)",
+  "sha256": "dd3cc57a3af10754e2e6c1d52d5d9b41a8385caeaff8f265bed7b7a781bed6e3"
+ },
+ "nominatim/emporia-ks.json": {
+  "bytes": 533,
+  "layout": "UNVERIFIED layout - capture in spike",
+  "note": "jsonv2 candidate; relation id and bbox measured, address block assumed",
+  "sha256": "6dd14136f596b9cd372a6bbcc8aac213dedb4be8cc2cdc43c4195c7004d9fd60"
+ },
+ "osm/emporia-synthetic.osm.pbf": {
+  "bytes": 1413,
+  "layout": "as measured by research",
+  "note": "17 nodes, 3 ways, 1 relation; header replication timestamp 2026-10-04T20:20:21Z",
+  "sha256": "957f93bb943094b435ec60e9d79da0e757352f070eb38d8ee1126e37d3f72541"
+ },
+ "osm/raw-blob.osm.pbf": {
+  "bytes": 1235,
+  "layout": "as measured by research",
+  "note": "OSMData blob stored raw (uncompressed) - the pinned parser inflates zlib_data only",
+  "sha256": "431187d7421baaadcc76c3a8851316ce2fa33d4bec6e42617ef6a40745afa2cb"
+ },
+ "overpass/interpreter-200.json": {
+  "bytes": 983,
+  "layout": "as measured by research",
+  "note": "out center tags response",
+  "sha256": "bf5d9e8eb1360b8b8add85a46bf02002b9780b28209bf5f6e8c461d562cf6c9e"
+ },
+ "overpass/interpreter-504.txt": {
+  "bytes": 105,
+  "layout": "as measured by research",
+  "note": "HTTP 504 body (measured)",
+  "sha256": "d7b8a2a8d97956c83633ce041eab1bc38dd97191f1e145c74bb2dbebc9ccac70"
+ },
+ "overpass/status-slots.txt": {
+  "bytes": 210,
+  "layout": "as measured by research",
+  "note": "/api/status with free slots (measured format)",
+  "sha256": "6d5cc4ed8e4896c0548357f284dd2a34d3529bab6bbd1279546642bee79fc643"
+ },
+ "overpass/status-wait.txt": {
+  "bytes": 249,
+  "layout": "UNVERIFIED layout - capture in spike",
+  "note": "/api/status without a free slot; 'Slot available after' line format from the manual, exact text unverified",
+  "sha256": "52c929a433babab8f805eaf66a20e06edca609ca4a513ef55b5fbfec63eb18de"
+ }
+}

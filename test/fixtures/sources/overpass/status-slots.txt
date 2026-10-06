@@ -1,0 +1,6 @@
+Connected as: 1079486426
+Current time: 2026-10-06T05:14:59Z
+Announced endpoint: gall.openstreetmap.de/
+Rate limit: 2
+2 slots available now.
+Currently running queries (pid, space limit, time limit, start time):

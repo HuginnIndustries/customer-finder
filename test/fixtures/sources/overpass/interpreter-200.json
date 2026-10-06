@@ -1,0 +1,43 @@
+{
+ "version": 0.6,
+ "generator": "Overpass API 0.7.62.11 87bfad18",
+ "osm3s": {
+  "timestamp_osm_base": "2026-10-06T05:13:20Z",
+  "timestamp_areas_base": "2026-10-04T21:27:58Z",
+  "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+ },
+ "elements": [
+  {
+   "type": "node",
+   "id": 1001,
+   "lat": 38.4300135,
+   "lon": -96.20833,
+   "tags": {
+    "amenity": "school",
+    "ele": "347",
+    "gnis:feature_id": "477498",
+    "name": "Lyndon Valley School"
+   }
+  },
+  {
+   "type": "way",
+   "id": 2001,
+   "center": {
+    "lat": 38.42185,
+    "lon": -96.2238
+   },
+   "tags": {
+    "addr:city": "Emporia",
+    "addr:housenumber": "3302",
+    "addr:postcode": "66801",
+    "addr:state": "KS",
+    "addr:street": "West 18th Avenue",
+    "amenity": "school",
+    "name": "Emporia High School",
+    "operator": "Emporia Public Schools",
+    "operator:type": "public",
+    "website": "https://ehs.example/"
+   }
+  }
+ ]
+}
