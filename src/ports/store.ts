@@ -288,13 +288,22 @@ export interface RecordsRepo {
   typesOf(recordId: number): { orgTypeId: string; via: "mapping" | "import" }[];
   /** Non-stale records of a dataset scope / OSM region (0 after a removal: the up-to-date checks then re-import). */
   countLive(sourceId: SourceId, scope: { state?: string; region?: string }): number;
-  /** Removal of a dataset scope / OSM region: unlinked records deleted, linked ones marked stale (spec-R239). */
+  /**
+   * Removal of a dataset scope / OSM region: unlinked records deleted, linked ones marked stale (spec-R239). For a
+   * region, records that another imported region's newest succeeded run also contains are kept and re-owned by that
+   * run first (A04 F8: overlapping Geofabrik extracts).
+   */
   removeScope(
     sourceId: SourceId,
     scope: { state?: string; region?: string },
     at: Iso,
   ): { removed: number; keptLinked: number };
   linkRunRecords(importRunId: number, recordIds: readonly number[]): void;
+  /**
+   * Drops the run membership of every other run of an OSM region (A04 F8): only the newest content run of a region
+   * keeps its record set.
+   */
+  pruneRegionRunRecords(sourceId: SourceId, region: string, keepRunId: number): void;
   runRecords(importRunId: number): StoredRecord[];
 }
 

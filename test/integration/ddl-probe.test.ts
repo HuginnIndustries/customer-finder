@@ -80,7 +80,10 @@ describe("T-DB-02 spec-ddl probe cases through the real store", () => {
 
     // ======================================================== probe.py (48)
     const con = await fresh();
-    check("migration applies; user_version = 1", con.pragma("user_version", { simple: true }) === 1);
+    check(
+      "migrations apply; user_version = the shipped version (2 since A04)",
+      con.pragma("user_version", { simple: true }) === loadMigrations().length,
+    );
     const V1_TYPES = [
       "school",
       "sports_team",

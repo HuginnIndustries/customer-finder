@@ -342,4 +342,67 @@ describe("MS20a T-SRC-06 / T-CONT-19 re-run with the PBF imported for real", () 
     expect(fetcher.requests[0]).toBe("https://ehs.example/");
     expect(t.c.search.requests).toEqual([]);
   });
+
+  it("A04-F8 overlapping regions: removing one keeps the records the other imported region also contains", async () => {
+    const s = await setup();
+    const MISSOURI = `${GEOFABRIK}/north-america/us/missouri-latest.osm.pbf`;
+    servePbf(s.host, KANSAS, PBF_NO1002); // 10 records
+    servePbf(s.host, MISSOURI, PBF); // the same 10 + node/1002: an overlap of 10 border records
+    expect((await importRegion(s, "KS")).report.status).toBe("succeeded");
+    expect((await importRegion(s, "MO")).report.status).toBe("succeeded");
+    const live = (region: string) => s.t.store.repos.records.countLive("osm_extract", { region });
+    expect([live("north-america/us/kansas"), live("north-america/us/missouri")]).toEqual([0, 11]); // last upsert owns
+    // removing Missouri deletes only what Kansas does not contain; the overlap is kept and owned by Kansas again
+    expect(s.datasets.remove("osm_extract", { region: "north-america/us/missouri" }, { confirm: true })).toEqual({
+      kind: "removed",
+      removed: 1,
+      keptLinked: 0,
+    });
+    const keys = s.t.store.repos.records
+      .query({ sourceIds: ["osm_extract"], includeStale: true })
+      .map((r) => r.sourceKey);
+    expect(keys.sort()).toEqual(EXPECTED_KEYS.filter((k) => k !== "node/1002").sort());
+    expect(live("north-america/us/kansas")).toBe(10);
+    // Kansas' next update (unchanged file) is "Up to date" with all of its records present
+    const upd = await importRegion(s, "KS");
+    expect(upd.report.status).toBe("succeeded");
+    expect(JSON.stringify(upd.report)).toMatch(/[Uu]p to date/);
+    expect(live("north-america/us/kansas")).toBe(10);
+    // the removed region's membership is gone: removing Kansas now removes everything
+    expect(s.datasets.remove("osm_extract", { region: "north-america/us/kansas" }, { confirm: true })).toMatchObject({
+      removed: 10,
+    });
+  });
+
+  it("A04-F8 run membership is accepted for OSM extract runs only (the trigger of migration 0002)", async () => {
+    const t = await createTestServices();
+    cleanup.push(() => t.dispose());
+    const db = (t.store as unknown as { db: Database.Database }).db;
+    const run = (sourceId: string, kind: string) =>
+      Number(
+        db
+          .prepare(
+            "INSERT INTO import_runs(source_id, kind, scope_json, status, finished_at, vintage, url) VALUES (?, ?, '{}', 'succeeded', '2026-10-06T00:00:00Z', '2026-10', 'https://example.org/f') RETURNING id",
+          )
+          .pluck()
+          .get(sourceId, kind),
+      );
+    const rec = (sourceId: string, runId: number, key: string) =>
+      Number(
+        db
+          .prepare(
+            "INSERT INTO source_records(source_id, source_key, import_run_id, name, status) VALUES (?, ?, ?, 'X', 'open') RETURNING id",
+          )
+          .pluck()
+          .get(sourceId, key, runId),
+      );
+    const link = (runId: number, recordId: number) =>
+      db.prepare("INSERT INTO import_run_records VALUES (?, ?)").run(runId, recordId);
+    const osmRun = run("osm_extract", "download");
+    expect(() => link(osmRun, rec("osm_extract", osmRun, "node/1"))).not.toThrow();
+    const ccdRun = run("nces_ccd", "download");
+    expect(() => link(ccdRun, rec("nces_ccd", ccdRun, "x1"))).toThrow(/run membership is recorded only/);
+    // a record of another source never joins an OSM run
+    expect(() => link(osmRun, rec("nces_ccd", ccdRun, "x2"))).toThrow(/run membership is recorded only/);
+  });
 });

@@ -631,6 +631,19 @@ function recordsRepo(db: Db): RecordsRepo {
     },
     removeScope: (sourceId, scope, at) => {
       const w = scopeWhere(sourceId, scope);
+      if (scope.region !== undefined) {
+        // A04 F8: a record another imported region also contains stays — re-owned by that region's newest run
+        const coveredBy = `SELECT max(m.import_run_id) FROM import_run_records m JOIN import_runs i ON i.id = m.import_run_id
+           WHERE m.record_id = source_records.id AND i.source_id = @sourceId AND i.status = 'succeeded'
+             AND json_extract(i.scope_json, '$.region') IS NOT NULL AND json_extract(i.scope_json, '$.region') <> @region`;
+        db.prepare(
+          `UPDATE source_records SET import_run_id = (${coveredBy}) WHERE ${w.sql} AND (${coveredBy}) IS NOT NULL`,
+        ).run(w.params);
+        db.prepare(
+          `DELETE FROM import_run_records WHERE import_run_id IN
+             (SELECT id FROM import_runs WHERE source_id = @sourceId AND json_extract(scope_json, '$.region') = @region)`,
+        ).run({ sourceId, region: scope.region });
+      }
       const removed = db
         .prepare(
           `DELETE FROM source_records WHERE ${w.sql} AND NOT EXISTS (SELECT 1 FROM prospect_records pr WHERE pr.record_id = source_records.id)`,
@@ -650,6 +663,12 @@ function recordsRepo(db: Db): RecordsRepo {
         "INSERT INTO import_run_records(import_run_id, record_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
       );
       for (const id of recordIds) ins.run(runId, id);
+    },
+    pruneRegionRunRecords: (sourceId, region, keepRunId) => {
+      db.prepare(
+        `DELETE FROM import_run_records WHERE import_run_id IN
+           (SELECT id FROM import_runs WHERE source_id = ? AND json_extract(scope_json, '$.region') = ? AND id <> ?)`,
+      ).run(sourceId, region, keepRunId);
     },
     runRecords: (runId) =>
       (

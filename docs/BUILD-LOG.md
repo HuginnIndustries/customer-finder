@@ -1335,3 +1335,86 @@ verified by the happy-dom tests above, not visually.
 9. *No state-reset effects.* Editable sections are keyed by their stored values and the discovery plan is invalidated
    in the input handlers (not in effects), so a late effect can never overwrite what the user typed (found as a
    T-WEB-06 flake under load).
+
+## A04 — Review fixes (code review @eef5614, F1–F13; ruling D047)
+
+Spec impact recorded in [`docs/spec/amendment-A04-review-fixes.md`](spec/amendment-A04-review-fixes.md); D047 is
+mirrored in `docs/decisions/DECISIONS.md`. Three commits on `build/v0` (majors; minors; F8 + docs), each with
+`pnpm check` green.
+
+**Changes:** `adapters/download` (F1: `<part>.meta` validator, resume only on equality; `FetchToCacheOptions.validator`
+documented as the server's *current* validator; FakeDownloader mirrors it; contract helper `seedPart`).
+`adapters/secrets` (F2: `keychainService(dataDir)`, `LEGACY_KEYCHAIN_SERVICE`, `migrateLegacyKeychain`; F3:
+`KeyringBackend.describe()`, `napiEntryOptions` pins Linux to the Secret Service, the probe also lists),
+`app/container` (per-dir service, default-dir-only migration via `platformDefaultDataDir()`, test hook
+`defaultDataDir`; writes refused while the store failed at start-up). `domain/records.groupByMergeKeys` (F4 complete
+linkage for name-gated joins). `domain/ip-policy` (F5 `::/96`; F10 `configuredEndpointProblem`, `isLoopbackOrLanHost`
+moved here and re-exported by the container). `services/settings/config` (F10 save-time rule; `validateStoredConfig`
+for start-up). `server/session` (F6, F13), new `server/uploads` (F7 `UploadRegistry`, hourly prune in `startServer`).
+`adapters/search` (F9 `x-goog-api-key`). `adapters/overpass`, `adapters/npi-registry` (F12 signal on the cache write).
+F8: migration `0002_osm_extract_membership.sql`, OSM import links its records per batch, `pruneRegionRunRecords`,
+region removal re-owns covered records and drops the removed region's membership.
+
+**Tests (findings → tests):**
+
+- F1 → `A04-F1 file replaced between runs … no splice` (the reviewer's 400 B + 600 B loopback repro, now exactly v2,
+  no `Range` sent) and `A04-F1 unchanged file … resumed with Range + If-Range = the stored validator`; contract case
+  `D047 F1 a part stored under another validator … restarts from zero` (FakeDownloader and HttpDownloader ×2).
+- F2 → `A04-F2 a scratch data dir's backend switch / set / clear never touches the primary install's keys` (the
+  reviewer's two-dir probe on one `MemoryKeyring`), `A04-F2 the service name is a stable hash …`, `A04-F2 legacy
+  un-namespaced entries migrate only into the default data dir …`; T-SEC-05 updated to the namespaced service.
+- F3 → `A04-F3 injected keyutils descriptor …` (no call reaches the volatile store), `A04-F3 probe ok but list fails …`,
+  `A04-F3 CLI: secret set never prints Stored … status agrees (unavailable)`, `A04-F3 the production backend pins Linux
+  entries to the Secret Service …`. No test touches the developer's keychain or kernel keyring.
+- F4 → `test/unit/d046-proximity.test.ts` § D047: A='Emporia Fire' / B='… Station 1' / C='… Station 2' in all six input
+  orders (B and C never together), the review's Fire / Police / 'Emporia' repro, the same through a shared website
+  host, a fully compatible chain still merges, a name-gated join must also match tel-joined members.
+- F5 `A04-F5 …`; F6 `T-SRV-03` (both cases rewritten: the right token works while limited; wrong tokens 429); F7
+  `A04-F7 uploads expire …` (registry + stray files) and `A04-F7 server: an upload older than 24 h is 404 …`; F8
+  `A04-F8 overlapping regions …` and `A04-F8 run membership is accepted for OSM extract runs only …`; F9 `T-SRCH-03`
+  (rewritten); F10 `A04-F10 configured endpoints at save …` (unit table + the real PUT routes + stored config still
+  loads); F11 in `T-SRV-07` (chunked), `T-SRV-14` (415), `T-NPI-03` (NPI-1 with an organisation name); F12
+  `A04-F12 the abort signal reaches the cache write …` (NPI); F13 `A04-F13 sessions expire …`.
+
+Suite: 561 passed, 4 skipped (eef5614: 536 + 4). `pnpm build` green.
+
+**Mutation re-check** (scratch harness, content restore + hash check, anchors asserted): the review's three surviving
+test-gap mutants are now **killed** — M10 JSON streaming cap removed (T-SRV-07), M11 CSV route accepts any content
+type (T-SRV-14 A01), M20 NPI-1 filter removed (T-NPI-03). Each A04 fix reverted is killed by its named test: F1
+resume with the caller's validator; F2 shared service, migration into every dir; F3 descriptor ignored, probe without
+list, Linux not pinned; F4 single linkage; F5 `::/96` public; F6 right token refused while limited; F7 registry never
+expires; F8 no re-own, no membership linking, removed region keeps its membership; F9 key back in the query; F10 http
+for any host; F12 NPI write without the signal; F13 no idle expiry (17 + 3 mutants, all killed). The reviewer's probes
+re-run against the fixed tree: the downloader probe now yields v2 exactly and the D046 chain probe keeps fire and police
+apart; the keychain probe reports `moved: []` (it then fails only on its own diagnostic read of a `secrets.json` that
+is, correctly, never written).
+
+**Deviations / ambiguities and resolutions**
+
+1. *F4 scope of complete linkage.* D047 says a record joins a group only if its name matches every member. Applied to
+   the name-gated joins of D045/D046 (website keys, proximity). `tel:` / `nz:` keys keep joining unconditionally:
+   the accepted A02 test T-DOM-04 merges "Emporia High" and "EHS Booster Club" through a shared phone, which literal
+   complete linkage would split; `nz:` implies equal names. A name-gated join is still checked against tel-joined
+   members. **For orchestrator confirmation**; switching `tel:` to complete linkage is a one-line change
+   (`tryJoin(…, false)` → `true`) plus that test.
+2. *F2 "default data dir"* = the platform data directory with `$CUSTOMER_FINDER_HOME` ignored, so scratch homes (the
+   live-smoke procedure) never pull legacy entries; an install that has always run under `$CUSTOMER_FINDER_HOME` sets
+   its keys again (pre-release: no users affected). The migration runs whenever the default dir opens the keychain
+   store (also read-only commands; it only touches the keychain).
+3. *F3* — besides the descriptor check, Linux entries are pinned to the Secret Service, so the production backend
+   cannot fall back to keyutils at all; non-Linux platforms keep the default store. The probe adds `list` (the same
+   `findCredentials` call `list()` already depended on at start-up on every OS).
+4. *F8 needed a schema migration* (0002, schema version 2) — the 0001 trigger allowed run membership for
+   `online_query` runs only. Store tests that pinned "one migration" now use the shipped count; T-DB-03 builds its v1
+   database from migration 1 alone; T-EXP-07 adds a test migration on top of the shipped ones. Membership is kept only
+   for a region's newest content run; failed runs' rows are pruned at the next success and never count as coverage.
+5. *F9* is not live-verified (tests never touch the internet): `x-goog-api-key` is Google APIs' documented header form
+   of the API key. Re-check Google CSE at the next live smoke; reverting is the two-line change in `GoogleCseSearch`.
+6. *F10 at start-up.* A stored config with a now-refused endpoint still loads (`validateStoredConfig`), otherwise the
+   app could not start to fix it; the Downloader keeps refusing public `http` at download time.
+7. *F13 limits* (12 h idle, 7 days absolute, 32 sessions) are implementer choices; the CLI `open` relaunches with the
+   same per-process token after expiry.
+8. *F12* is tested for NPI only; Overpass uses the identical `persistUnlessCancelled` helper.
+
+Nothing from the D047 list was skipped.
+

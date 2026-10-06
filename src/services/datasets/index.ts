@@ -415,7 +415,11 @@ export class DatasetsService {
         file.path,
         {
           write: async (batch) => {
-            store.transaction((tx) => tx.records.upsertBatch(runId, batch, seenAt), signal);
+            // run membership too (A04 F8): a later removal of an overlapping region keeps what this region contains
+            store.transaction(
+              (tx) => tx.records.linkRunRecords(runId, tx.records.upsertBatch(runId, batch, seenAt)),
+              signal,
+            );
             res.rowsIn += batch.length;
             res.rowsUpserted += batch.length;
             ctx.progress("rows", { region, upserted: res.rowsUpserted });
@@ -437,6 +441,7 @@ export class DatasetsService {
         tx.records.replaceClassification("osm_extract", rows);
         // stale marking only after success, in the same transaction (spec-R223, R239)
         res.rowsStale = tx.records.markStaleNotInRun("osm_extract", scope, runId, clock.nowIso());
+        tx.records.pruneRegionRunRecords("osm_extract", region, runId);
         return {
           status: "succeeded",
           rowsIn: res.rowsIn,

@@ -208,20 +208,27 @@ describe("export (MS10)", () => {
     const t = await services({ file: true });
     seed(t);
     t.store.close();
+    // the shipped schema is vN (N = number of shipped migrations); an app expecting vN+1 backs it up first
+    const shipped = loadMigrations();
+    const n = shipped.length;
     const m2: Migration[] = [
-      ...loadMigrations(),
-      { version: 2, name: "0002_test.sql", sql: "CREATE TABLE test_extra (id INTEGER);" },
+      ...shipped,
+      {
+        version: n + 1,
+        name: `${String(n + 1).padStart(4, "0")}_test.sql`,
+        sql: "CREATE TABLE test_extra (id INTEGER);",
+      },
     ];
     const before = (await t.backups.list()).length;
     const s = await openSqlite(t.dbFile, { migrations: m2, backupDir: t.backups.dir });
-    expect(s.schemaVersion).toBe(2);
+    expect(s.schemaVersion).toBe(n + 1);
     s.close();
     const files = await t.backups.list();
     expect(files.length).toBe(before + 1);
-    const pre = files.find((x) => x.name.startsWith("pre-migration-v1-"));
+    const pre = files.find((x) => x.name.startsWith(`pre-migration-v${n}-`));
     expect(pre).toBeDefined();
     const b = new Database(t.backups.pathOf(pre?.name as string), { readonly: true });
-    expect(b.pragma("user_version", { simple: true })).toBe(1);
+    expect(b.pragma("user_version", { simple: true })).toBe(n);
     b.close();
   });
 });

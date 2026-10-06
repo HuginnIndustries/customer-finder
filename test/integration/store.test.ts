@@ -19,6 +19,9 @@ import { emporiaOsmRecords } from "../testkit/osm-synthetic.js";
 import { seedRecords } from "../testkit/seed-records.js";
 import { tempDb } from "../testkit/temp-db.js";
 
+/** The shipped schema version (0001 + the A04 migration 0002). */
+const LATEST = loadMigrations().length;
+
 let dir: string;
 const stores: SqliteStore[] = [];
 beforeEach(() => {
@@ -54,12 +57,12 @@ describe("store (MS6)", () => {
     expect(s.db.pragma("busy_timeout", { simple: true })).toBe(5000);
     expect(s.db.pragma("synchronous", { simple: true })).toBe(1); // NORMAL
     expect(s.db.pragma("application_id", { simple: true })).toBe(APPLICATION_ID);
-    expect([s.schemaVersion, s.db.pragma("user_version", { simple: true })]).toEqual([1, 1]);
+    expect([s.schemaVersion, s.db.pragma("user_version", { simple: true })]).toEqual([LATEST, LATEST]);
   });
 
   it("T-DB-03 migration atomicity: a failing migration leaves the previous user_version and a pre-migration backup", async () => {
     const file = path.join(dir, "cf.sqlite3");
-    const m1 = loadMigrations();
+    const m1 = loadMigrations().slice(0, 1); // a v1 database (0002 is the A04 migration)
     (await openSqlite(file, { migrations: m1 })).close();
     const broken: Migration[] = [
       ...m1,
@@ -97,7 +100,7 @@ describe("store (MS6)", () => {
     const e1 = await errorOf(createSqliteStoreOpener().open(newer));
     expect([e1.code, e1.message]).toEqual([
       "newer_version",
-      expect.stringMatching(/newer Customer Finder \(schema 99; this version supports 1\)/),
+      expect.stringMatching(new RegExp(`newer Customer Finder \\(schema 99; this version supports ${LATEST}\\)`)),
     ]);
     const foreign = path.join(dir, "foreign.sqlite3");
     const f = new Database(foreign);
@@ -122,14 +125,14 @@ describe("store (MS6)", () => {
     const file = path.join(dir, "cf.sqlite3");
     const all = await Promise.all(Array.from({ length: 20 }, () => opener.open(file)));
     expect(new Set(all).size).toBe(1);
-    expect(opener.migrationRuns).toBe(1);
+    expect(opener.migrationRuns).toBe(LATEST); // one run: each shipped migration applied once
     track(all[0] as SqliteStore);
     // after close a new open creates a new connection without migrating again
     (all[0] as SqliteStore).close();
     stores.splice(0);
     const again = track(await opener.open(file));
     expect(again).not.toBe(all[0]);
-    expect(opener.migrationRuns).toBe(1);
+    expect(opener.migrationRuns).toBe(LATEST);
   });
 
   it("T-DB-06 ids from RETURNING in the same statement (batch insert)", async () => {
@@ -194,7 +197,7 @@ describe("store (MS6)", () => {
     expect(() =>
       s.db.exec("CREATE VIRTUAL TABLE t_fts USING fts5(a); CREATE VIRTUAL TABLE t_geo USING rtree(id, a, b);"),
     ).not.toThrow();
-    expect(s.schemaVersion).toBe(1);
+    expect(s.schemaVersion).toBe(LATEST);
     const names = (
       s.db
         .prepare("SELECT name FROM sqlite_master WHERE name IN ('source_records_fts','source_records_geo')")
@@ -659,7 +662,7 @@ describe("repositories (MS6)", () => {
 
   it("testkit temp-db: migrated file store, disposed cleanly", async () => {
     const t = await tempDb();
-    expect([t.store.schemaVersion, t.store.repos.sources.list().length]).toEqual([1, 11]);
+    expect([t.store.schemaVersion, t.store.repos.sources.list().length]).toEqual([LATEST, 11]);
     seedRecords(t.store);
     expect(t.store.repos.records.query({ sourceIds: ["osm_extract"] }).length).toBe(11);
     t.dispose();
