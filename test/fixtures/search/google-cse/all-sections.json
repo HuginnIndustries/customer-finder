@@ -1,0 +1,7 @@
+{
+  "kind": "customsearch#search",
+  "items": [
+    { "kind": "customsearch#result", "title": "Lincoln High School", "link": "https://lincoln.k12.example.edu/", "snippet": "Welcome to Lincoln." },
+    { "kind": "customsearch#result", "title": "Springfield District 186", "link": "https://sps186.example.org/", "snippet": "District news." }
+  ]
+}

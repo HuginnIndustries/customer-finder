@@ -1,0 +1,15 @@
+{
+  "searchParameters": { "q": "high schools in Springfield, IL", "num": 5, "type": "search" },
+  "organic": [
+    { "title": "Lincoln High School - Official Site", "link": "https://lincoln.k12.example.edu/", "snippet": "Home of the Lions.", "position": 1 },
+    { "title": "Springfield Schools | Niche", "link": "https://www.niche.com/k12/search/best-schools/", "snippet": "Ranked list.", "position": 2 }
+  ],
+  "places": [
+    { "title": "Lincoln High School", "address": "1 School Rd, Springfield, IL", "category": "High school", "phoneNumber": "(217) 555-0100", "website": "https://lincoln.k12.example.edu/" },
+    { "title": "Booster Club Office", "address": "2 Gym St, Springfield, IL", "category": "Non-profit organization", "phoneNumber": "(217) 555-0101" }
+  ],
+  "news": [
+    { "title": "Lincoln wins regional", "link": "https://news.example/lincoln", "snippet": "A big night.", "date": "2 days ago" }
+  ],
+  "credits": 1
+}

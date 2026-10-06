@@ -134,3 +134,43 @@ the status parser against both status fixtures, and coverage-status rules. 11 ne
 9. M38 imports the state table from M37 (both pure domain, same milestone); the inventory lists M38 → M02/M05/M06.
 
 **Recheck items:** none touched.
+
+## MS3 — Domain II
+
+**Modules:** spec-M07 `src/domain/planner` (web plan: fair round-robin, cap, estimate; AI-knowledge estimate;
+confirmation rule; A01 sources plan with per-type coverage, local / online query lists and estimate),
+spec-M08 `src/domain/search-normalise` (P3.1 mapping verbatim, cap across sections, drift, error envelopes, HTTP
+status classes), spec-M09 `src/domain/heuristics` (scorer + `pickOfficialSite`, feed sniff incl. markdown link
+lists, contact-page URLs, contact / official-site queries, streaming HTML → text extractor core `html.ts`).
+Fixtures added: `test/fixtures/search/{serper,serpapi,google-cse}/all-sections.json` (synthetic, per the spec's
+"synthetic until spec-PP1"), `test/fixtures/html/{footer-contacts,homepage-links,multi-byte,malformed-100k}.html`.
+Test helper `test/helpers/catalogue.ts` reads the seeded catalogue by applying the real migration to `:memory:`.
+
+**Tests:** T-DOM-06, T-DOM-07, T-DOM-08, T-DOM-09, T-DOM-10 (in-process part), T-DOM-14 (+ sources-plan part),
+T-DOM-15, T-SRCH-04, T-SRCH-05, T-SRCH-06, T-SRCH-07 (pure parts). 12 new tests; suite total 48.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Malformed 100 000-char input.* The analysis workspace's `sem-html-extract` input is not in the repo; a
+   deterministic synthetic malformed document (unclosed tags, stray `<`, broken comments/CDATA, unterminated
+   attributes) is committed as `test/fixtures/html/malformed-100k.html`. A 50 000-deep unclosed `<div>` input is also
+   timed.
+2. *Hidden content and harvesting.* `mailto:`/`tel:` are harvested from every **rendered** element of the whole
+   document (header/footer included, fixing M1.5); links inside hidden subtrees are not harvested, so hidden
+   injected addresses never reach the prompt (T-DOM-09 asserts it). `svg`, `math`, `iframe`, `object` and
+   `<input type=hidden>` are also dropped. Whitespace: runs of spaces collapse to one, block boundaries become single
+   newlines.
+3. *Feed URLs.* `webcal:` links are stored as `https:` (the DDL requires http(s) for `calendar_feed_url`).
+4. *Contact URLs* exclude the homepage itself and non-http(s) hrefs; the cap (`budgets.contactPages`) applies to found
+   links + guesses together.
+5. *Search URL values* are kept as given (only empty → `null`); website provenance is enforced later by decoder v2
+   against the sourced-host set.
+6. *Sources-plan estimate:* Overpass = 1 call when ready, NPI = 6 pages per tile, capped by
+   `budgets.onlineSourceQueries`; enrichment = `enrichmentLookups` searches (only with a search provider) +
+   `enrichmentLookups` homepage fetches; `llmCalls` 0. Coverage lists every enabled mapping's source (including
+   disabled / opt-in ones, for T-CAT-08) in mapping sort order; types without a mapping get `no_mapping` + "no
+   structured source"; types with no ready source get the five spec-R201 actions.
+7. *Recheck N3c* applied in the test harness: the seeded catalogue is loaded by applying `0001_init.sql` directly
+   (also used at MS4 for T-SUG-01 / T-PRM-13).
+
+**Recheck items:** N3(c) addressed (test helper).
