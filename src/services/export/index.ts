@@ -1,7 +1,9 @@
 // spec-M28 services/export — CSV of prospects and contacts (RFC 4180, CRLF, optional BOM, formula guard) and the
 // versioned JSON envelope for one or all prospects (spec-R097, R098, §Export formats). Trashed rows are excluded
-// unless requested. A01 columns `sources` / `licence` and the `attribution` array are filled from the linked source
-// records; the OSM share-alike notice and `excludeOsmValues` are completed at MS18. Layer S0.
+// unless requested. A01: columns `sources` / `licence` and the `attribution` array from the linked source records;
+// (MS18) the ODbL notice and the `<name>.ATTRIBUTION.txt` text for exports with OSM-derived values (spec-R253) and the
+// `excludeOsmValues` option, which blanks every cell whose `field_sources` source is OSM while keeping the record
+// references (spec-R254). Layer S0.
 import { z } from "zod";
 import { ServiceError } from "../../domain/model/index.js";
 import { csvWrite } from "../../domain/text/index.js";
@@ -52,6 +54,50 @@ export const CONTACT_CSV_COLUMNS = [
 export const EXPORT_FORMAT = "customer-finder-export";
 export const EXPORT_VERSION = 1;
 const BOM = "\uFEFF";
+
+export const ODBL_WARNING =
+  "Sharing this file outside your organisation makes it an ODbL database: keep the licence notice and share alike";
+export const ODBL_STATEMENT = "© OpenStreetMap contributors, ODbL 1.0, https://www.openstreetmap.org/copyright";
+const OSM_SOURCE_IDS: ReadonlySet<string> = new Set(["osm_extract", "osm_overpass"]);
+
+export interface ExportOptions {
+  includeTrashed?: boolean;
+  bom?: boolean;
+  /** Blank every cell whose `field_sources` source is OSM; record references stay (spec-R254). */
+  excludeOsmValues?: boolean;
+}
+
+/** What the caller shows / writes before an export (spec-R253): `null`s when the export carries no OSM value. */
+export interface ExportNotice {
+  containsOsm: boolean;
+  warning: string | null;
+  /** Content of `<name>.ATTRIBUTION.txt` (CLI writes it beside the file; the UI offers it with the download). */
+  attributionFile: string | null;
+}
+
+/** Prospect fields `field_sources_json` names → export columns. */
+const FIELD_COLUMNS: Readonly<Record<string, string>> = {
+  name: "name",
+  location: "location",
+  website: "website",
+  main_phone: "main_phone",
+  main_email: "main_email",
+  address: "address",
+  description: "description",
+};
+
+function osmFields(p: ProspectRow): string[] {
+  return Object.entries(p.fieldSources)
+    .filter(([f, src]) => OSM_SOURCE_IDS.has(src) && FIELD_COLUMNS[f] !== undefined)
+    .map(([f]) => FIELD_COLUMNS[f] as string);
+}
+
+function blankOsm<T extends Record<string, unknown>>(row: T, p: ProspectRow, on: boolean | undefined): T {
+  if (!on) return row;
+  const out: Record<string, unknown> = { ...row };
+  for (const col of osmFields(p)) if (col in out) out[col] = col === "name" ? "" : null;
+  return out as T;
+}
 
 export interface RecordRef {
   source: string;
@@ -219,11 +265,11 @@ export class ExportService {
   }
 
   /** `prospects.csv` (§Export formats). */
-  prospectsCsv(opts: { includeTrashed?: boolean; bom?: boolean } = {}): string {
+  prospectsCsv(opts: ExportOptions = {}): string {
     const rows: (string | number | null)[][] = [[...PROSPECT_CSV_COLUMNS]];
     for (const p of this.prospects(opts.includeTrashed ?? false)) {
       const refs = this.recordRefs(p.id);
-      const c = this.csvProspect(p, refs);
+      const c = blankOsm(this.csvProspect(p, refs), p, opts.excludeOsmValues);
       rows.push(PROSPECT_CSV_COLUMNS.map((k) => (c as Record<string, string | number | null>)[k] ?? null));
     }
     return (opts.bom ? BOM : "") + csvWrite(rows);
@@ -246,25 +292,56 @@ export class ExportService {
   }
 
   /** JSON envelope for one prospect (404 when unknown or trashed unless `includeTrashed`). */
-  prospectJson(id: number, opts: { includeTrashed?: boolean } = {}): ExportEnvelope {
+  prospectJson(id: number, opts: Omit<ExportOptions, "bom"> = {}): ExportEnvelope {
     const p = this.deps.store.repos.prospects.get(id, { includeTrashed: opts.includeTrashed ?? false });
     if (!p) throw new ServiceError("not_found", "Prospect not found");
-    return this.envelope([p]);
+    return this.envelope([p], opts.excludeOsmValues ?? false);
   }
 
   /** JSON envelope for every active prospect (all with `includeTrashed`). */
-  allJson(opts: { includeTrashed?: boolean } = {}): ExportEnvelope {
-    return this.envelope(this.prospects(opts.includeTrashed ?? false));
+  allJson(opts: Omit<ExportOptions, "bom"> = {}): ExportEnvelope {
+    return this.envelope(this.prospects(opts.includeTrashed ?? false), opts.excludeOsmValues ?? false);
   }
 
-  protected envelope(ps: readonly ProspectRow[]): ExportEnvelope {
+  /**
+   * The spec-R253 notice of an export: when any exported prospect carries an OSM-derived value (a `field_sources`
+   * entry naming an OSM source, not blanked by `excludeOsmValues`) → the warning and the attribution-file text with
+   * the export date and the newest OSM data timestamp; otherwise nulls. `prospectId` limits it to one prospect.
+   */
+  notice(opts: Omit<ExportOptions, "bom"> & { prospectId?: number } = {}): ExportNotice {
+    const ps =
+      opts.prospectId !== undefined
+        ? [
+            this.deps.store.repos.prospects.get(opts.prospectId, { includeTrashed: opts.includeTrashed ?? false }),
+          ].filter((p): p is ProspectRow => p !== null)
+        : this.prospects(opts.includeTrashed ?? false);
+    const containsOsm = !opts.excludeOsmValues && ps.some((p) => osmFields(p).length > 0);
+    if (!containsOsm) return { containsOsm: false, warning: null, attributionFile: null };
+    const osm = this.attribution(new Set(OSM_SOURCE_IDS));
+    const newest =
+      osm
+        .map((a) => a.data_timestamp)
+        .filter((x): x is string => !!x)
+        .sort()
+        .at(-1) ?? "unknown";
+    const lines = [
+      ODBL_STATEMENT,
+      `Exported: ${this.deps.clock.nowIso()}`,
+      `OpenStreetMap data as of: ${newest}`,
+      ODBL_WARNING,
+      "",
+    ];
+    return { containsOsm: true, warning: ODBL_WARNING, attributionFile: lines.join("\n") };
+  }
+
+  protected envelope(ps: readonly ProspectRow[], excludeOsmValues = false): ExportEnvelope {
     const repos = this.deps.store.repos;
     const usedSources = new Set<string>();
     const prospects = ps.map((p) => {
       const refs = this.recordRefs(p.id);
       for (const r of refs) usedSources.add(r.source);
       return {
-        ...this.jsonProspect(p, refs),
+        ...blankOsm(this.jsonProspect(p, refs), p, excludeOsmValues),
         field_sources: { ...p.fieldSources },
         records: refs.map((r) => ({ source: r.source, key: r.key, vintage: r.vintage })),
         contacts: repos.contacts.listFor(p.id).map(contactColumns),
@@ -272,12 +349,18 @@ export class ExportService {
         sources: repos.prospects.sourcesOf(p.id).map(sourceColumns),
       };
     });
+    const attribution = this.attribution(usedSources);
+    // spec-R253 (c): the ODbL statement and notice in the envelope when OSM values are exported
+    const osmValues = !excludeOsmValues && ps.some((p) => osmFields(p).length > 0);
+    for (const a of attribution) {
+      if (OSM_SOURCE_IDS.has(a.source) && osmValues) a.text = `${ODBL_STATEMENT}. ${ODBL_WARNING}`;
+    }
     return {
       format: EXPORT_FORMAT,
       version: EXPORT_VERSION,
       exported_at: this.deps.clock.nowIso(),
       app_version: this.deps.appVersion,
-      attribution: this.attribution(usedSources),
+      attribution,
       prospects: prospects as unknown as ExportEnvelope["prospects"],
     };
   }

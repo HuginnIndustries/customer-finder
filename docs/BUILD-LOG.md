@@ -606,3 +606,40 @@ T-LIC-04 (service part). 34 new tests; suite total 284.
     warning log (no endless retry); a cancelled one (shutdown) stays pending for the next start.
 18. *Pending-queue file adapter:* the port is in `ports/files.ts`; the app's `<data dir>/state/reclassify-pending.json`
     adapter is wired with the container (MS13); tests use the testkit file / memory stores.
+
+### MS18c — licensing / attribution / export notices, type suggestions, record-seeded website — gate closed
+
+**Modules:** spec-M28 extension (`ExportOptions.excludeOsmValues` on the CSV / JSON exports — blanks every column
+whose `field_sources` source is OSM, keeps `sources`; `notice()` → the spec-R253 warning and the
+`<name>.ATTRIBUTION.txt` text with the export date and the newest OSM data timestamp; the JSON `attribution` entry of
+an OSM source carries the ODbL statement + notice), spec-M47 attribution helpers (`statement`, `prospectAttribution`,
+`osmCreditFor`, `osmCreditForProspects`, `osmBadge`, `recordBadges`), spec-M50 `src/services/type-suggest`
+(`suggest()` as a `suggest_types` operation, `approve()` with re-validation of edited items), spec-M24 behaviour
+(dataset contacts via `persist.ts`; the record-seeded website is the prospect's `website`, which Find contacts already
+fetches first — no code change needed, T-CONT-19 proves it).
+
+**Tests:** T-LIC-01, T-LIC-02, T-LIC-03, T-LIC-05, T-LIC-06, T-LIC-07 (service level; T-LIC-04 in MS18b), T-SUG-02,
+T-SUG-05, T-SUG-06, T-SUG-07, T-CONT-19. 11 new tests; suite total 295.
+
+**MS18 gate:** closed across the three sub-commits — T-SRC-01..15, T-CAT-05..12, T-SUG-02, T-SUG-05..07, T-CSV-01,
+T-CSV-03..09, T-LIC-01..07 (service level), T-CONT-19, T-DS-05, T-DS-07..10, T-DS-12, T-DS-13, T-DS-17, T-KIT-04
+(`LocalRecordSource`), T-KIT-05 (real `TabularReader`). The UI halves of T-LIC-01/02/04/05 (rendering of the credit,
+badges, caveats, the export dialog) are MS15; the CLI forms named in the Module Order row (`sources`, `records`,
+`datasets`, `import csv`, `types suggest`) arrive with the shells (MS13/MS14), as for every earlier milestone.
+
+**Deviations / ambiguities and resolutions**
+
+19. *When the ODbL notice applies.* "Contains OSM-derived values" = some exported prospect has a `field_sources`
+    entry naming `osm_extract` / `osm_overpass`; with `excludeOsmValues` those cells are blank, so no notice is due,
+    while the `sources` column still names the OSM record (a reference, not a value; spec-R254). A prospect merely
+    *linked* to an OSM record whose fields all came from other sources carries no OSM value either.
+20. *Blanked cells:* `name` becomes `""` (the JSON schema keeps it a string), other columns `null` / empty. The phone
+    keeps the export formula guard (`'+1…`, spec-R197).
+21. *Type-suggest approval* re-validates every item (the client sends the possibly edited suggestion): queries
+    1–200 code points without `{{` or line breaks (≤ 4), OSM tags as single-value selectors (≤ 4); one invalid item →
+    422 and nothing saved for it (items before it are saved — approvals are per item, as the UI approves them one by
+    one). OSM tags become an `osm_overpass` mapping and, when the extract keeps the tag, an `osm_extract` mapping.
+    An approved existing type is enabled and gets the approved queries not already present.
+22. *`suggest()` failures before the call* (no profile, no ready provider) are thrown `config_error`s — no operation,
+    no LLM call — like discovery; failures of the call are failed operations naming the provider (outcome text of
+    §LLM outcomes, never "No new types suggested").

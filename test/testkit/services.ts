@@ -19,6 +19,7 @@ import { PipelineService } from "../../src/services/pipeline/index.js";
 import { type Config, SettingsService } from "../../src/services/settings/index.js";
 import { SourcesService } from "../../src/services/sources/index.js";
 import { TrashService } from "../../src/services/trash/index.js";
+import { TypeSuggestService } from "../../src/services/type-suggest/index.js";
 import { StoreUsageLedger } from "../../src/services/usage/index.js";
 import { InProcessExtractor } from "./fake-extractor.js";
 import { FakeProspectSource } from "./fake-prospect-source.js";
@@ -51,6 +52,7 @@ export interface TestServices {
   datasets: DatasetsService;
   csvImport: CsvImportService;
   sources: SourcesService;
+  suggest: TypeSuggestService;
   /** Persisted re-classification queue (memory; T-CAT-11 swaps in a file). */
   pending: MemoryPendingStore;
   /** Online sources the sources mode queries (MS20 adapters; scripted fakes here). */
@@ -114,6 +116,7 @@ export async function createTestServices(
     overpass,
     npi,
     sources,
+    suggest: new TypeSuggestService({ clock: c.clock, ops, settings, catalogue, logger: c.logger }),
     reader,
     datasets: new DatasetsService({
       store,

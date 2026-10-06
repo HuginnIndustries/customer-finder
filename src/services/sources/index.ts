@@ -684,6 +684,12 @@ export class SourcesService {
     };
   }
 
+  /** The OSM credit of a results / pipeline view: present only when a listed prospect is backed by an OSM record. */
+  osmCreditForProspects(prospectIds: readonly number[]): { text: string; url: string; note: string } | null {
+    const srcs = prospectIds.flatMap((id) => this.deps.store.repos.prospects.recordsOf(id).map((l) => l.sourceId));
+    return this.osmCreditFor(srcs);
+  }
+
   /** The OSM credit for a view's rows: present only when at least one row is OSM-derived (spec-R252). */
   osmCreditFor(sourceIds: Iterable<string>): { text: string; url: string; note: string } | null {
     for (const s of sourceIds)
