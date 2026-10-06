@@ -812,7 +812,10 @@ function prospectsRepo(db: Db): ProspectsRepo {
         params.type = f.type;
       }
       if (f.q && f.q.trim() !== "") {
-        where.push("(name LIKE @q ESCAPE '\\' OR location LIKE @q ESCAPE '\\')");
+        // spec-R091: case-insensitive substring over name, location, description and notes
+        where.push(
+          "(name LIKE @q ESCAPE '\\' OR location LIKE @q ESCAPE '\\' OR description LIKE @q ESCAPE '\\' OR notes LIKE @q ESCAPE '\\')",
+        );
         params.q = `%${f.q.trim().replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
       }
       if (f.before) {
@@ -864,6 +867,36 @@ function prospectsRepo(db: Db): ProspectsRepo {
       );
       for (const l of links) ins.run(prospectId, l.recordId, l.role, at);
     },
+    sourcesOf: (prospectId) =>
+      (db.prepare("SELECT * FROM prospect_sources WHERE prospect_id = ? ORDER BY id").all(prospectId) as Row[]).map(
+        (r) => ({
+          id: r.id as number,
+          prospectId: r.prospect_id as number,
+          searchRunId: (r.search_run_id as number | null) ?? null,
+          url: r.url as string,
+          title: str(r.title),
+          snippet: str(r.snippet),
+          kind: r.kind as string,
+          provider: r.provider as string,
+          retrievedAt: r.retrieved_at as string,
+        }),
+      ),
+    recordsOf: (prospectId) =>
+      (
+        db
+          .prepare(
+            `SELECT pr.record_id, pr.role, pr.linked_at, sr.source_id, sr.source_key FROM prospect_records pr
+             JOIN source_records sr ON sr.id = pr.record_id WHERE pr.prospect_id = ?
+             ORDER BY pr.role = 'primary' DESC, pr.record_id`,
+          )
+          .all(prospectId) as Row[]
+      ).map((r) => ({
+        recordId: r.record_id as number,
+        role: r.role as "primary" | "merged",
+        sourceId: r.source_id as SourceId,
+        sourceKey: r.source_key as string,
+        linkedAt: r.linked_at as string,
+      })),
     addSources: (prospectId, searchRunId, sources) => {
       const ins = db.prepare(
         `INSERT INTO prospect_sources(prospect_id, search_run_id, url, title, snippet, kind, provider, retrieved_at)

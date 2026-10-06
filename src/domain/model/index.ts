@@ -146,6 +146,8 @@ export interface OperationReport {
   counts: Record<string, number>;
   steps: OperationStep[];
   warnings: string[];
+  /** Set when `status` is `failed` / `cancelled`: the cause kind and its redacted user-visible message. */
+  error?: { kind: ErrorKind; message: string };
 }
 
 // ---------------------------------------------------------------- web search (bundle §P-SEARCH)
@@ -316,3 +318,56 @@ export const SM6_STATES = [
   "failed",
   "cancelled",
 ] as const;
+
+// ---------------------------------------------------------------- service errors (MS7)
+
+const HTTP_STATUS: Readonly<Record<ErrorKind, number>> = {
+  config_error: 422,
+  provider_error: 502,
+  unparseable: 502,
+  cancelled: 499,
+  timeout: 504,
+  not_found: 404,
+  conflict: 409,
+  operation_busy: 409,
+  duplicate: 409,
+  validation: 422,
+  needs_confirmation: 200,
+  needs_coverage: 422,
+  blocked_gate: 403,
+  network: 502,
+  schema_drift: 422,
+  internal: 500,
+};
+
+export interface FieldErrorDetail {
+  path: string;
+  message: string;
+}
+
+/**
+ * The one error type services throw for refusals the shells map to HTTP / exit codes (spec-R157): `kind`, a
+ * redacted user-visible `message`, optional zod-style `fields` (422) and `details` (e.g. `{existingId}` on 409).
+ */
+export class ServiceError extends Error {
+  readonly kind: ErrorKind;
+  readonly httpStatus: number;
+  readonly fields: FieldErrorDetail[] | undefined;
+  readonly details: Record<string, unknown> | undefined;
+  constructor(
+    kind: ErrorKind,
+    message: string,
+    opts: { fields?: FieldErrorDetail[]; details?: Record<string, unknown>; httpStatus?: number } = {},
+  ) {
+    super(message);
+    this.name = "ServiceError";
+    this.kind = kind;
+    this.httpStatus = opts.httpStatus ?? HTTP_STATUS[kind];
+    this.fields = opts.fields;
+    this.details = opts.details;
+  }
+}
+
+export function isServiceError(e: unknown, kind?: ErrorKind): e is ServiceError {
+  return e instanceof ServiceError && (kind === undefined || e.kind === kind);
+}

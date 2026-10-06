@@ -1,0 +1,7 @@
+{
+  "llm": { "provider": "openai_compatible", "model": "llama3", "baseUrl": "http://127.0.0.1:11434/v1" },
+  "search": { "provider": "none" },
+  "budgets": { "discoveryQueries": 6 },
+  "business": { "kind": "a sign and banner shop", "offering": "custom signs and banners" },
+  "location": { "geocoder": "nominatim", "nominatimEndpoint": "https://nominatim.openstreetmap.org", "contact": "owner@example.org" }
+}

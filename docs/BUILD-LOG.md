@@ -322,3 +322,52 @@ total 124.
 **Recheck items:** N3(b) addressed — the MS5 testkit items that need M13 (`seedRecords()`, `temp-db.ts`) are tested at
 MS6. N3(c) — the catalogue tests from MS3 still read the seed through `test/helpers/catalogue.ts`
 (raw migration on `:memory:`); from MS7 the catalogue service reads it through this store.
+
+## MS7 — Core services
+
+**Modules:** spec-M20 `src/services/operations` (OperationManager: ids, AbortControllers, lock keys — global
+discovery lock, per-prospect locks, the single import/re-classification lock —, progress events with subscribers,
+deadlines per spec-R140/R258 run on the injected clock, final report on cancel/deadline even when the work never
+settles, late-result fencing via the aborted signal + `Store.transaction(fn, signal)`, bounded table 50 / 1 h),
+spec-M21 `src/services/settings` (`config.ts`: zod config schema with every default and bound of §Config object,
+cross-field rules, pure `migrateConfig` v0 → v1; `index.ts`: init / atomic save / hot current config, write-only
+secrets registered with the redactor, one `LlmClient` per config generation from an injected `LlmFactory`, search
+provider from an injected `SearchFactory`, LLM and search Test Connection as operations with `api_usage` rows,
+provider health records), spec-M22 `src/services/catalogue` (types + templates CRUD with spec-R032/R033 invariants,
+planner / prompt views), spec-M26 `src/services/pipeline` (list / filter / stats / get / patch / manual add, SM1,
+URL normalisation), spec-M27 `src/services/trash` (SM2, confirmed purge, retention loop on the injected clock), and
+the store-backed `StoreUsageLedger` of spec-M30 (`src/services/usage`, S0; the rest of M30 is MS8).
+`domain/model` gained `ServiceError` (kind → HTTP status, fields, details) and `OperationReport.error`. Store port:
+`ProspectsRepo.sourcesOf` / `recordsOf`; the prospect `q` filter now also searches description and notes
+(spec-R091). Test helpers: `test/testkit/services.ts` (real services over a temp store + the container fakes),
+`test/fixtures/config/config-v0.json`.
+
+**Tests:** T-OPS-01, T-OPS-02, T-OPS-03, T-OPS-06, T-SET-01, T-SET-02, T-SET-03, T-SET-04, T-SET-06, T-SET-09,
+T-SET-10, T-SET-11, T-SET-12, T-SET-13, T-CAT-01..04, T-PIPE-01..08, T-TRASH-02..05, plus lock refusal, LLM test
+failure classification, template CRUD. 33 new tests; suite total 157.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Config v0.* The spec names a "stored `config_version 0` fixture" without defining v0. v0 is taken to be the
+   pre-A01 draft the spec mentions (no `config_version`, `location.contact`); migration moves it to
+   `network.contact`, A01 sections take defaults. Unknown keys are refused (strict objects); missing keys default.
+2. *Bounds not given by the spec:* `llm.maxOutputTokens` 1–200 000, `fetch.connectTimeoutMs` 1 000–60 000,
+   `fetch.totalTimeoutMs` 1 000–120 000, `npi.cacheTtlDays` 1–365, `privacy.trashRetentionDays` 1–3 650 or null,
+   text fields ≤ 200 code units, profile lists ≤ 12.
+3. *LLM readiness in the service.* spec-R112 places configuration resolution in the adapter (MS1). Settings also
+   resolves it before calling the client (no provider → `no_provider`, no model → `unknown_model`, keyless without
+   base URL → `invalid_base_url`, keyed provider without key → `missing_api_key`), so the same text appears in Test
+   Connection and features whatever adapter is wired. The outcome text for a missing key is now "AI provider not
+   ready: missing API key for <provider>" (T-SET-08 wording; `CONFIG_CAUSE_TEXT.missing_api_key` = "missing API
+   key").
+4. *Search failure text* (test and features): "Web search failed (<provider>): <redacted message>" (spec-R056).
+5. *Health drift count:* `shape_drift` outcomes and `ok` results carrying `driftCount > 0` increment; a clean
+   `ok`/`empty` clears.
+6. *Operation timeout report:* `status: failed`, `error: {kind: "timeout", message: "Timed out after N s"}`; a held lock
+   → `ServiceError("operation_busy")` (409) and nothing starts. Locks are released when the report is final (cancel
+   or deadline included), so a never-settling adapter cannot keep a lock.
+7. *Purge without `confirm: true`* → 422 whose message is the backup notice (`PURGE_CONFIRMATION_TEXT`, T-TRASH-06
+   asserts it at MS10); trash of an already-trashed row and restore of an active row → 409.
+8. *Retention loop* lives in the trash service (clock-driven); the app container (MS13) starts it.
+
+**Recheck items:** none in scope (N3c: the catalogue is now read through the store).

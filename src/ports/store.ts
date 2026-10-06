@@ -92,6 +92,25 @@ export type NewProspect = Omit<ProspectRow, "id" | "status" | "deletedAt" | "cre
   notes?: string | null;
 };
 
+export interface ProspectSourceRow {
+  id: number;
+  prospectId: number;
+  searchRunId: number | null;
+  url: string;
+  title: string | null;
+  snippet: string | null;
+  kind: string;
+  provider: string;
+  retrievedAt: Iso;
+}
+export interface ProspectRecordLink {
+  recordId: number;
+  role: "primary" | "merged";
+  sourceId: SourceId;
+  sourceKey: string;
+  linkedAt: Iso;
+}
+
 export interface ContactRow {
   id: number;
   prospectId: number;
@@ -351,6 +370,10 @@ export interface ProspectsRepo {
   purge(id: number): boolean;
   purgeTrashedBefore(cutoff: Iso): number;
   linkRecords(prospectId: number, links: readonly { recordId: number; role: "primary" | "merged" }[], at: Iso): void;
+  /** Web-search evidence of a prospect (`prospect_sources`), oldest first. */
+  sourcesOf(prospectId: number): ProspectSourceRow[];
+  /** Source records behind a prospect (`prospect_records`), the primary first. */
+  recordsOf(prospectId: number): ProspectRecordLink[];
   addSources(
     prospectId: number,
     searchRunId: number | null,

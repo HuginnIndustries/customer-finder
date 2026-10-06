@@ -50,7 +50,7 @@ export function parseJsonLoose(text: string): Parsed {
 
 export const CONFIG_CAUSE_TEXT: Readonly<Record<LlmConfigCause, string>> = {
   no_provider: "no AI provider is configured",
-  missing_api_key: "the API key is missing",
+  missing_api_key: "missing API key",
   unknown_model: "the model is not known for this provider",
   invalid_base_url: "the base URL is not a valid http(s) URL",
 };
@@ -124,7 +124,10 @@ export function outcomeMessage(
 ): string {
   switch (o.kind) {
     case "config_error":
-      return `AI provider not ready: ${CONFIG_CAUSE_TEXT[o.cause]}`;
+      // T-SET-08: "AI provider not ready: missing API key for <provider>" — identical in Test Connection and features.
+      return o.cause === "missing_api_key" && o.provider
+        ? `AI provider not ready: missing API key for ${o.provider}`
+        : `AI provider not ready: ${CONFIG_CAUSE_TEXT[o.cause]}`;
     case "provider_error":
       return `AI provider error (${o.provider}): ${o.message}`;
     case "cancelled":
