@@ -1,10 +1,14 @@
 // services.ts (spec-M36, test-only): wires the real services over a temp SQLite store and the container's fakes —
 // the test-container equivalent of the app container's service graph. Grows with each milestone.
 
+import path from "node:path";
 import type { Store } from "../../src/ports/store.js";
+import { BackupService } from "../../src/services/backup/index.js";
 import { CatalogueService } from "../../src/services/catalogue/index.js";
 import { ContactsService } from "../../src/services/contacts/index.js";
 import { DiscoveryService } from "../../src/services/discovery/index.js";
+import { ExportService } from "../../src/services/export/index.js";
+import { GeocodeService, type ResolveOutcome } from "../../src/services/geocode/index.js";
 import { OperationManager } from "../../src/services/operations/index.js";
 import { OutreachService } from "../../src/services/outreach/index.js";
 import { PipelineService } from "../../src/services/pipeline/index.js";
@@ -12,6 +16,7 @@ import { type Config, SettingsService } from "../../src/services/settings/index.
 import { TrashService } from "../../src/services/trash/index.js";
 import { StoreUsageLedger } from "../../src/services/usage/index.js";
 import { InProcessExtractor } from "./fake-extractor.js";
+import { TempBackupDirectory } from "./temp-backup-dir.js";
 import { tempDb } from "./temp-db.js";
 import { createTestContainer, type TestContainer } from "./test-container.js";
 
@@ -30,6 +35,12 @@ export interface TestServices {
   discovery: DiscoveryService;
   contacts: ContactsService;
   outreach: OutreachService;
+  exporter: ExportService;
+  backup: BackupService;
+  backups: TempBackupDirectory;
+  geocode: GeocodeService;
+  /** The shell-side wrapper: Resolve as a `geocode` operation (30 s). */
+  resolve(text: string): ReturnType<OperationManager["start"]> & { done: Promise<ResolveOutcome> };
   /** LLM factory calls (one per config generation). */
   llmBuilds: number;
   dispose(): void;
@@ -68,6 +79,7 @@ export async function createTestServices(
   if (opts.config) settings.update(opts.config);
   const catalogue = new CatalogueService({ store });
   const extractor = new InProcessExtractor();
+  const backups = new TempBackupDirectory(path.join(db.dir, "backups"));
   Object.assign(s, {
     settings,
     catalogue,
@@ -105,8 +117,21 @@ export async function createTestServices(
       redactor: c.redactor,
       logger: c.logger,
     }),
+    exporter: new ExportService({ store, clock: c.clock, appVersion: "0.0.0-test" }),
+    backups,
+    backup: new BackupService({ store, opener: db.opener, dbPath: db.file, backups, clock: c.clock }),
+    geocode: new GeocodeService({
+      geocoder: c.geocoder,
+      usage,
+      clock: c.clock,
+      endpointHost: () => new URL(settings.current().location.nominatimEndpoint).hostname,
+    }),
     pipeline: new PipelineService({ store, clock: c.clock }),
     trash: new TrashService({ store, clock: c.clock, logger: c.logger }),
+    resolve: (text: string) => {
+      GeocodeService.validate(text);
+      return ops.start("geocode", (ctx) => (s as TestServices).geocode.resolve(text, ctx));
+    },
     dispose: () => {
       ops.cancelAll();
       try {

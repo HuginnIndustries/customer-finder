@@ -3,10 +3,12 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { createSqliteStoreOpener, type SqliteStore } from "../../src/adapters/sqlite/index.js";
+import { createSqliteStoreOpener, type SqliteStore, type SqliteStoreOpener } from "../../src/adapters/sqlite/index.js";
 
 export interface TempDb {
   store: SqliteStore;
+  /** The opener holding the file (restore refuses while it is open). */
+  opener: SqliteStoreOpener;
   dir: string;
   file: string;
   dispose(): void;
@@ -15,9 +17,11 @@ export interface TempDb {
 export async function tempDb(opts: { memory?: boolean } = {}): Promise<TempDb> {
   const dir = mkdtempSync(path.join(tmpdir(), "cf-tempdb-"));
   const file = opts.memory ? ":memory:" : path.join(dir, "customer-finder.sqlite3");
-  const store = await createSqliteStoreOpener().open(file, { backupDir: path.join(dir, "backups") });
+  const opener = createSqliteStoreOpener();
+  const store = await opener.open(file, { backupDir: path.join(dir, "backups") });
   return {
     store,
+    opener,
     dir,
     file,
     dispose: () => {

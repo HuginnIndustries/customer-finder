@@ -449,3 +449,38 @@ save with origin / contact / snapshot / prompt version; edit only while `drafted
 5. *Counts message* of find-contacts: "N new, M updated, K unchanged" (+ ", J skipped (invalid)").
 
 **Recheck items:** none in scope.
+
+## MS10 — Export + backup + geocode service
+
+**Modules:** spec-M28 `src/services/export` (prospects / contacts CSV with the §Export formats headers, RFC 4180 +
+CRLF + formula guard via `csvWrite`, optional BOM, trashed rows only on request; JSON envelope for one / all
+prospects with `field_sources`, `records` (source, key, vintage), contacts, outreach, web sources and an
+`attribution` array per source with data; `ExportEnvelopeSchema` (zod) for the schema check; `sources` / `licence`
+CSV columns from the linked records), spec-M29 `src/services/backup` (Back up now through `Store.backup` —
+integrity-checked —, last 10 automatic backups kept, manual / pre-migration / pre-restore never pruned; confirmed
+offline restore through the `StoreOpener` port with identity refusals mapped to 422 and "busy" to 409), spec-M31
+`src/services/geocode` (`resolve(text, ctx)`, disclosure text, `canonicalShortName`, `toResolvedLocation` with bbox
+and USPS state, `chooseCandidate` / `editLocation`, failure text of T-LOC-05, `geocode` usage row). New port
+`src/ports/files.ts` (`BackupDirectory`). Testkit: `TempBackupDirectory`, `tempDb().opener`, export / backup /
+geocode (+ a shell-style `resolve` operation wrapper) in `test/testkit/services.ts`.
+
+**Tests:** T-EXP-01..07 (+ automatic-backup retention), T-TRASH-06, T-LOC-01 (service part), T-LOC-05, T-LOC-06.
+12 new tests; suite total 225.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Backup files without `node:fs` in services.* Retention (keep the last 10 automatic backups) needs to list and
+   delete files, which the ring rule forbids in services; a minimal `BackupDirectory` port (dir, pathOf, list,
+   remove) is added. The app (MS13) wires a real directory adapter.
+2. *Geocode service and the operation manager are both S0* (strictly-lower-layer rule), so `GeocodeService` exposes
+   `resolve(text, {id, signal})` and the caller (app container / shells) runs it as the `geocode` operation (30 s,
+   spec-R140). The geocode usage row is written by the service; the Nominatim adapter (MS12) must not write a second
+   row for the same request.
+3. *Restore precedence.* The opener refuses with "busy" while the database is open before it inspects the candidate,
+   so T-EXP-06 checks "busy" with the store open and the three identity refusals offline.
+4. *JSON envelope prospect fields* use the CSV column names (snake_case); contacts / outreach / web sources likewise.
+5. *`sources` CSV cell separator* is `"; "` (the spec's example); `licence` lists the distinct licences of the linked
+   sources. OSM share-alike notice, `.ATTRIBUTION.txt` and `excludeOsmValues` are MS18 (T-LIC-02, T-LIC-06).
+
+**Recheck items:** N3(d) handled — T-LOC-01 is tested in its service form here (no geocoder request from planning or
+running with typed text); the UI / CLI form stays with MS13 / MS15.
