@@ -316,5 +316,9 @@ suite total 123.
 8. *SQLite `fillNulls`* (contacts) compares the row before/after to report whether anything changed (spec-R076: manual
    values are never overwritten).
 
-**Recheck items:** N3(c) — the catalogue tests from MS3 still read the seed through `test/helpers/catalogue.ts`
+**Follow-up commit:** `test/testkit/temp-db.ts` (spec-M36 item that needs M13; recheck N3(b)) + its test → suite
+total 124.
+
+**Recheck items:** N3(b) addressed — the MS5 testkit items that need M13 (`seedRecords()`, `temp-db.ts`) are tested at
+MS6. N3(c) — the catalogue tests from MS3 still read the seed through `test/helpers/catalogue.ts`
 (raw migration on `:memory:`); from MS7 the catalogue service reads it through this store.

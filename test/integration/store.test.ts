@@ -17,6 +17,7 @@ import {
 import type { NormalisedRecord } from "../../src/domain/model/index.js";
 import { emporiaOsmRecords } from "../testkit/osm-synthetic.js";
 import { seedRecords } from "../testkit/seed-records.js";
+import { tempDb } from "../testkit/temp-db.js";
 
 let dir: string;
 const stores: SqliteStore[] = [];
@@ -615,6 +616,15 @@ describe("repositories (MS6)", () => {
     expect(res.preRestoreBackup && existsSync(res.preRestoreBackup)).toBe(true);
     const back = track(await opener.open(file));
     expect(back.repos.config.load()?.value).toEqual({ v: "original" });
+  });
+
+  it("testkit temp-db: migrated file store, disposed cleanly", async () => {
+    const t = await tempDb();
+    expect([t.store.schemaVersion, t.store.repos.sources.list().length]).toEqual([1, 11]);
+    seedRecords(t.store);
+    expect(t.store.repos.records.query({ sourceIds: ["osm_extract"] }).length).toBe(11);
+    t.dispose();
+    expect(existsSync(t.dir)).toBe(false);
   });
 
   it("read-only open refuses a pending migration and never writes", async () => {
