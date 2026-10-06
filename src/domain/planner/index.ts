@@ -146,6 +146,8 @@ export interface TypeCoverage {
   status: "ready" | "not_ready" | "no_mapping";
   message?: string; // "no structured source"
   actions: string[]; // spec-R201 actions when nothing is ready
+  /** Coverage messages added by the sources service (spec-R215, R242, R255). */
+  notes?: string[];
 }
 
 export interface SourcePlan {

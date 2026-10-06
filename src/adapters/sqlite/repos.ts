@@ -2,7 +2,8 @@
 // statement (sem-5.6 rule, T-DB-06). Timestamps are ISO-8601 UTC with ms and `Z` (spec-R005). Records (A01): batched
 // upserts keyed (source_id, source_key), FTS5 query, R*Tree prefilter, stale marking, materialised classification,
 // run-membership links (review F08), scope removal keeping linked records (review F21).
-import type Database from "better-sqlite3";
+import { readFileSync } from "node:fs";
+import Database from "better-sqlite3";
 import type { NormalisedRecord, ProspectStatus, SearchArea, SourceId } from "../../domain/model/index.js";
 import type {
   CatalogueRepo,
@@ -410,7 +411,63 @@ function catalogueRepo(db: Db): CatalogueRepo {
       );
     },
     deleteMapping: (id) => db.prepare("DELETE FROM type_source_mappings WHERE id = ?").run(id).changes === 1,
+    restoreBuiltins: () => restoreBuiltins(db),
   };
+}
+
+/** The seed of migration 0001, read once into an in-memory database (spec-R216 restore source). */
+let seedDb: Database.Database | null = null;
+function seed(): Database.Database {
+  if (!seedDb) {
+    seedDb = new Database(":memory:");
+    seedDb.exec(readFileSync(new URL("./migrations/0001_init.sql", import.meta.url), "utf8"));
+  }
+  return seedDb;
+}
+
+function restoreBuiltins(db: Db): { types: string[]; templates: number; mappings: number; mappingSources: string[] } {
+  const s = seed();
+  const out = { types: [] as string[], templates: 0, mappings: 0, mappingSources: [] as string[] };
+  const hasType = db.prepare("SELECT 1 FROM org_types WHERE id = ?");
+  for (const t of s.prepare("SELECT * FROM org_types WHERE builtin = 1 ORDER BY sort_order, id").all() as Row[]) {
+    if (hasType.get(t.id)) continue;
+    db.prepare(
+      `INSERT INTO org_types(id, label, plural_label, description, coverage_note, sort_order, enabled, builtin, origin)
+       VALUES (@id, @label, @plural_label, @description, @coverage_note, @sort_order, @enabled, 1, 'seed')`,
+    ).run({
+      id: t.id,
+      label: t.label,
+      plural_label: t.plural_label,
+      description: t.description,
+      coverage_note: t.coverage_note,
+      sort_order: t.sort_order,
+      enabled: t.enabled,
+    });
+    out.types.push(t.id as string);
+  }
+  const tplExists = db.prepare("SELECT 1 FROM query_templates WHERE id = ? OR (org_type_id = ? AND template = ?)");
+  for (const r of s.prepare("SELECT * FROM query_templates ORDER BY id").all() as Row[]) {
+    if (!hasType.get(r.org_type_id) || tplExists.get(r.id, r.org_type_id, r.template)) continue;
+    db.prepare(
+      "INSERT INTO query_templates(id, org_type_id, template, sort_order, enabled) VALUES (?, ?, ?, ?, ?)",
+    ).run(r.id, r.org_type_id, r.template, r.sort_order, r.enabled);
+    out.templates++;
+  }
+  const mapExists = db.prepare(
+    "SELECT 1 FROM type_source_mappings WHERE id = ? OR (org_type_id = ? AND source_id = ? AND selector_json = ?)",
+  );
+  const sources = new Set<string>();
+  for (const r of s.prepare("SELECT * FROM type_source_mappings ORDER BY id").all() as Row[]) {
+    if (!hasType.get(r.org_type_id) || mapExists.get(r.id, r.org_type_id, r.source_id, r.selector_json)) continue;
+    db.prepare(
+      `INSERT INTO type_source_mappings(id, org_type_id, source_id, selector_json, enabled, builtin, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(r.id, r.org_type_id, r.source_id, r.selector_json, r.enabled, r.builtin, r.sort_order);
+    out.mappings++;
+    sources.add(r.source_id as string);
+  }
+  out.mappingSources = [...sources].sort();
+  return out;
 }
 
 function sourcesRepo(db: Db): SourcesRepo {
@@ -759,6 +816,9 @@ function runsRepo(db: Db): RunsRepo {
         },
       );
       db.prepare(`UPDATE search_runs SET ${s.sql} WHERE id = @id`).run({ ...s.params, id });
+    },
+    setSearchProvider: (id, provider) => {
+      db.prepare("UPDATE search_runs SET search_provider = ? WHERE id = ?").run(provider, id);
     },
     get: (id) => {
       const r = db.prepare("SELECT * FROM search_runs WHERE id = ?").get(id) as Row | undefined;

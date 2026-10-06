@@ -1,7 +1,8 @@
 // spec-M23 services/discovery — plan and run discovery (SM4): web mode (search → discovery@2 → decode v2 →
-// enrichment → one persistence transaction) and the disclosed AI-knowledge mode (spec-R050…R066). The A01 sources mode
-// (SM6, spec-R199…R211) is added at MS18; until then a request without a mode has no ready source and is refused
-// with `needs_coverage` (spec-R200). Layer S3.
+// enrichment → one persistence transaction) and the disclosed AI-knowledge mode (spec-R050…R066); (A01, MS18) the
+// sources mode (SM6, spec-R199…R211): the default whenever a source is ready (spec-R200), source queries, merge and
+// persistence delegated to spec-M47, then the bounded official-site / feed enrichment of spec-R207 — no LLM call. A
+// request without a mode and with no ready source is refused with `needs_coverage` (spec-R200, review F09). Layer S3.
 import { type DiscoveredProspect, decodeDiscovery, outcomeMessage, sourcedHost } from "../../domain/decode/index.js";
 import { prospectDedupeKey } from "../../domain/dedupe/index.js";
 import { isDenylistedHost, officialSiteQuery, pickOfficialSite, sniffFeed } from "../../domain/heuristics/index.js";
@@ -11,6 +12,7 @@ import type {
   ResolvedLocation,
   RunMode,
   RunStatus,
+  SearchArea,
   SearchOutcome,
   SearchResult,
 } from "../../domain/model/index.js";
@@ -21,6 +23,7 @@ import {
   type PlannedQuery,
   planAiKnowledge,
   planWeb,
+  type SourcePlan,
   type TypeCoverage,
 } from "../../domain/planner/index.js";
 import { aiKnowledgePrompt, deriveSlots, discoveryPrompt } from "../../domain/prompts/index.js";
@@ -45,6 +48,7 @@ import {
   type OperationResult,
 } from "../operations/index.js";
 import { type Config, type SettingsService, searchFailureMessage } from "../settings/index.js";
+import type { SourcesService } from "../sources/index.js";
 import { summarise, type UsageSummary } from "../usage/index.js";
 
 export const LOCATION_REQUIRED_MESSAGE = "Enter a location";
@@ -76,6 +80,8 @@ export interface DiscoveryPlan {
   needsConfirmation: boolean;
   disclosure: string | null;
   coverage: TypeCoverage[];
+  /** Sources mode: the local and online source queries (spec §Source planner); null in the other modes. */
+  sources: Pick<SourcePlan, "local" | "online"> | null;
 }
 
 export type RunStart =
@@ -85,6 +91,8 @@ export type RunStart =
 export interface DiscoveryValue {
   runId: number;
   prospectIds: number[];
+  /** Sources mode: record labels per new prospect ("Unverified (2009 import)", "Matched by city — no map position"). */
+  badges?: Record<number, string[]>;
 }
 
 const ZERO_ESTIMATE: Estimate = {
@@ -102,6 +110,8 @@ interface Candidate {
   website: string | null;
   calendarFeedUrl: string | null;
   sourceIds: string[];
+  /** Sources mode: the persisted prospect the enrichment updates. */
+  prospectId?: number;
 }
 
 export interface DiscoveryDeps {
@@ -114,6 +124,8 @@ export interface DiscoveryDeps {
   fetcher: PageFetcher;
   extractor: HtmlExtractor;
   redactor: Redactor;
+  /** Sources mode (MS18); without it the service behaves as before (no ready source). */
+  sources?: SourcesService;
   logger?: Logger;
 }
 
@@ -144,7 +156,7 @@ export class DiscoveryService {
       });
     }
     const mode = req.mode ?? this.defaultMode(req, cfg);
-    const base = { locationQuery, types, coverage: this.coverage(req, cfg) };
+    const base = { locationQuery, types, coverage: this.coverage(req, cfg), sources: null };
     if (mode === "web") {
       const p = planWeb(this.deps.catalogue.plannerCatalogue(), types, locationQuery, cfg.budgets);
       return {
@@ -170,26 +182,59 @@ export class DiscoveryService {
     return this.planOther(mode, req, base, cfg);
   }
 
-  /** spec-R053 / R200: `sources` whenever a source is ready (MS18); otherwise no mode — never web or AI implicitly. */
-  protected defaultMode(_req: DiscoveryRequest, _cfg: Config): RunMode | null {
-    return null;
+  #sourcePlan(req: DiscoveryRequest, cfg: Config) {
+    if (!this.deps.sources) return null;
+    return this.deps.sources.plan(
+      {
+        location: req.location,
+        resolved: req.resolved ?? null,
+        ...(req.radiusKm !== undefined ? { radiusKm: req.radiusKm } : {}),
+        ...(req.types ? { types: req.types } : {}),
+      },
+      cfg,
+    );
   }
 
-  /** Per-type coverage (sources planner, MS18). */
-  protected coverage(_req: DiscoveryRequest, _cfg: Config): TypeCoverage[] {
-    return [];
+  /** spec-R053 / R200: `sources` whenever a source is ready; otherwise no mode — never web or AI implicitly. */
+  protected defaultMode(req: DiscoveryRequest, cfg: Config): RunMode | null {
+    return this.#sourcePlan(req, cfg)?.plan.mode ?? null;
   }
 
-  /** Sources mode (MS18) and `mode: null`. */
+  /** Per-type coverage (spec-R201): shown with every plan. */
+  protected coverage(req: DiscoveryRequest, cfg: Config): TypeCoverage[] {
+    return this.#sourcePlan(req, cfg)?.plan.coverage ?? [];
+  }
+
+  /** Sources mode and `mode: null`. */
   protected planOther(
     mode: RunMode | null,
-    _req: DiscoveryRequest,
+    req: DiscoveryRequest,
     base: Pick<DiscoveryPlan, "locationQuery" | "types" | "coverage">,
-    _cfg: Config,
+    cfg: Config,
   ): DiscoveryPlan {
-    if (mode === "sources")
-      throw new ServiceError("needs_coverage", NEEDS_COVERAGE_MESSAGE, { details: { coverage: base.coverage } });
-    return { ...base, mode: null, queries: [], estimate: ZERO_ESTIMATE, needsConfirmation: false, disclosure: null };
+    if (mode === "sources") {
+      const sp = this.#sourcePlan(req, cfg);
+      if (!sp || sp.plan.mode === null)
+        throw new ServiceError("needs_coverage", NEEDS_COVERAGE_MESSAGE, { details: { coverage: base.coverage } });
+      return {
+        ...base,
+        mode: "sources",
+        queries: [],
+        estimate: sp.plan.estimate,
+        needsConfirmation: needsConfirmation(sp.plan.estimate, cfg.budgets),
+        disclosure: null,
+        sources: { local: sp.plan.local, online: sp.plan.online },
+      };
+    }
+    return {
+      ...base,
+      mode: null,
+      queries: [],
+      estimate: ZERO_ESTIMATE,
+      needsConfirmation: false,
+      disclosure: null,
+      sources: null,
+    };
   }
 
   /**
@@ -207,9 +252,185 @@ export class DiscoveryService {
     return this.startOther(req, plan, cfg);
   }
 
-  /** Sources-mode runs (MS18). */
-  protected async startOther(_req: DiscoveryRequest, plan: DiscoveryPlan, _cfg: Config): Promise<RunStart> {
-    throw new ServiceError("needs_coverage", NEEDS_COVERAGE_MESSAGE, { details: { coverage: plan.coverage } });
+  /** Sources-mode runs (SM6): no LLM, no profile needed; the search provider only for the enrichment. */
+  protected async startOther(req: DiscoveryRequest, plan: DiscoveryPlan, cfg: Config): Promise<RunStart> {
+    const sources = this.deps.sources;
+    const sp = this.#sourcePlan(req, cfg);
+    if (plan.mode !== "sources" || !sources || !sp || sp.plan.mode === null) {
+      throw new ServiceError("needs_coverage", NEEDS_COVERAGE_MESSAGE, { details: { coverage: plan.coverage } });
+    }
+    if (plan.needsConfirmation && req.confirm !== true) return { kind: "needs_confirmation", plan };
+    const s = await this.deps.settings.search();
+    const search = s.ok ? { provider: s.provider, id: s.id } : null;
+    const { operationId, done } = this.deps.ops.start(
+      "discover",
+      (ctx) => this.#runSources(ctx, req, plan, sp.plan, sp.area, cfg, sources, search),
+      { locks: [LOCK_DISCOVERY] },
+    );
+    return { kind: "started", operationId, done };
+  }
+
+  async #runSources(
+    ctx: OperationContext,
+    req: DiscoveryRequest,
+    plan: DiscoveryPlan,
+    sourcePlan: SourcePlan,
+    area: SearchArea,
+    cfg: Config,
+    sources: SourcesService,
+    search: { provider: SearchProvider; id: string } | null,
+  ): Promise<OperationResult<DiscoveryValue>> {
+    const { store, clock } = this.deps;
+    const queried = [
+      ...sourcePlan.local.map((l) => l.sourceId),
+      ...(sourcePlan.online.overpass ? ["osm_overpass"] : []),
+      ...(sourcePlan.online.npi ? ["npi_registry"] : []),
+    ];
+    const counts = {
+      planned: 0,
+      suggested: 0,
+      inserted: 0,
+      duplicate: 0,
+      rejected: 0,
+      skippedTrashed: 0,
+      moreAvailable: 0,
+    };
+    const runId = store.repos.runs.start({
+      operationId: ctx.id,
+      locationInput: collapseWhitespace(req.location ?? "") || plan.locationQuery,
+      locationQuery: plan.locationQuery,
+      locationResolved: req.resolved ? { ...req.resolved } : null,
+      types: plan.types,
+      mode: "sources",
+      sources: queried,
+      searchProvider: null,
+      llmProvider: null,
+      llmModel: null,
+      promptVersion: null,
+      planned: 0,
+    });
+    let finalised = false;
+    const finalise = (status: Exclude<RunStatus, "running">, f: { errorKind?: string; errorMessage?: string } = {}) => {
+      if (finalised) return;
+      finalised = true;
+      store.repos.runs.finish(runId, status, { ...counts, ...f }, clock.nowIso());
+    };
+    const onAbort = () =>
+      ctx.signal.reason === "timeout"
+        ? finalise("failed", { errorKind: "timeout", errorMessage: "Timed out" })
+        : finalise("cancelled", { errorKind: "cancelled", errorMessage: "Cancelled" });
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    const steps: OperationStep[] = [];
+    const warnings: string[] = [];
+    const report = (status: OperationReport["status"], error?: OperationReport["error"]): OperationReport => {
+      const r: OperationReport = { status, counts: { ...counts, runId }, steps, warnings };
+      if (error) r.error = error;
+      return r;
+    };
+    ctx.progress("planned", { mode: "sources", sources: queried });
+    try {
+      const out = await sources.run(
+        {
+          plan: sourcePlan,
+          area,
+          types: plan.types,
+          runId,
+          operationId: ctx.id,
+          signal: ctx.signal,
+          progress: (phase, data) => ctx.progress(phase, data),
+          onCommit: (tx, c) => {
+            Object.assign(counts, c);
+            if (!finalised) {
+              finalised = true;
+              tx.runs.finish(runId, "succeeded", { ...counts }, clock.nowIso());
+            }
+          },
+        },
+        cfg,
+      );
+      steps.push(...out.steps);
+      warnings.push(...out.warnings);
+      if (out.status !== "succeeded") {
+        Object.assign(counts, { ...out.counts, inserted: 0 });
+        const msg = redactAndTruncate(this.deps.redactor, out.errorMessage ?? out.status);
+        if (out.status === "cancelled") {
+          finalise("cancelled", { errorKind: "cancelled", errorMessage: "Cancelled" });
+          return {
+            report: report("cancelled", { kind: "cancelled", message: "Cancelled" }),
+            value: { runId, prospectIds: [] },
+          };
+        }
+        if (out.status === "empty") {
+          finalise("empty", { errorMessage: msg });
+          const r = report("empty");
+          r.steps.push({ step: "discover", outcome: "empty", message: msg });
+          return { report: r, value: { runId, prospectIds: [] } };
+        }
+        finalise("failed", { errorKind: out.errorKind ?? "provider_error", errorMessage: msg });
+        return {
+          report: report("failed", { kind: "provider_error", message: msg }),
+          value: { runId, prospectIds: [] },
+        };
+      }
+
+      // ---------------------------------------------------------------- enriching (spec-R207; after the commit)
+      const fresh = out.prospectIds
+        .map((id) => store.repos.prospects.get(id))
+        .filter((p): p is NonNullable<typeof p> => p !== null)
+        .filter((p) => p.website !== null || search !== null)
+        .map(
+          (p): Candidate => ({
+            item: { name: p.name } as DiscoveredProspect,
+            location: p.location ?? "",
+            website: p.website,
+            calendarFeedUrl: null,
+            sourceIds: [],
+            prospectId: p.id,
+          }),
+        );
+      if (fresh.length > 0 && !ctx.signal.aborted) {
+        const searched = await this.#enrich(
+          ctx,
+          search?.provider ?? null,
+          search?.id ?? null,
+          fresh,
+          plan.locationQuery,
+          cfg,
+          runId,
+          steps,
+          warnings,
+        );
+        if (searched && search) store.repos.runs.setSearchProvider(runId, search.id);
+        const at = clock.nowIso();
+        for (const c of fresh) {
+          const p = c.prospectId !== undefined ? store.repos.prospects.get(c.prospectId) : null;
+          if (!p) continue;
+          const patch: Parameters<typeof store.repos.prospects.update>[1] = {};
+          if (p.website === null && c.website) {
+            patch.website = c.website;
+            patch.fieldSources = { ...p.fieldSources, website: "web_search" };
+          }
+          if (p.calendarFeedUrl === null && c.calendarFeedUrl) patch.calendarFeedUrl = c.calendarFeedUrl;
+          if (Object.keys(patch).length > 0) store.repos.prospects.update(p.id, patch, at);
+        }
+        if (ctx.signal.aborted) steps.push({ step: "enrich", outcome: "cancelled", message: "Enrichment cancelled" });
+      }
+      const r = report("succeeded");
+      const value: DiscoveryValue = { runId, prospectIds: out.prospectIds, badges: out.badges };
+      return { report: r, value };
+    } catch (e) {
+      if (ctx.signal.aborted && !finalised) {
+        finalise("cancelled", { errorKind: "cancelled", errorMessage: "Cancelled" });
+        return {
+          report: report("cancelled", { kind: "cancelled", message: "Cancelled" }),
+          value: { runId, prospectIds: [] },
+        };
+      }
+      throw e;
+    } finally {
+      ctx.signal.removeEventListener("abort", onAbort);
+      if (!finalised) finalise("failed", { errorKind: "internal", errorMessage: "Run ended unexpectedly" });
+    }
   }
 
   /** spec-R066: runs left `running` at startup become `failed` / `interrupted`. */
@@ -444,7 +665,7 @@ export class DiscoveryService {
 
       // ---------------------------------------------------------------- enriching (web only, spec-R061)
       if (mode === "web" && p.search && fresh.length > 0) {
-        await this.#enrich(ctx, p.search, p.searchId as string, fresh, plan.locationQuery, cfg, runId, steps, warnings);
+        await this.#enrich(ctx, p.search, p.searchId, fresh, plan.locationQuery, cfg, runId, steps, warnings);
         if (ctx.signal.aborted) return fail("cancelled", "Cancelled", "enrich");
       }
 
@@ -598,24 +819,26 @@ export class DiscoveryService {
    */
   async #enrich(
     ctx: OperationContext,
-    provider: SearchProvider,
-    providerId: string,
+    provider: SearchProvider | null,
+    providerId: string | null,
     fresh: Candidate[],
     locationQuery: string,
     cfg: Config,
     runId: number,
     steps: OperationStep[],
     warnings: string[],
-  ): Promise<void> {
+  ): Promise<boolean> {
     const budget = cfg.budgets.enrichmentLookups;
     const inBudget = fresh.slice(0, budget);
+    let searched = false;
     for (const c of fresh.slice(budget)) {
       const needsSearch = !c.website || isDenylistedHost(sourcedHost(c.website) ?? "");
+      if (needsSearch && (!provider || !providerId)) continue;
       this.deps.usage.record({
         operationId: ctx.id,
         operationKind: "enrich",
         service: needsSearch ? "search" : "fetch",
-        provider: needsSearch ? providerId : (sourcedHost(c.website as string) ?? "unknown"),
+        provider: needsSearch ? (providerId as string) : (sourcedHost(c.website as string) ?? "unknown"),
         outcome: "skipped_budget",
         searchRunId: runId,
       });
@@ -627,7 +850,8 @@ export class DiscoveryService {
       async (c) => {
         try {
           const host = c.website ? sourcedHost(c.website) : null;
-          if (!c.website || (host && isDenylistedHost(host))) {
+          if ((!c.website || (host && isDenylistedHost(host))) && provider && providerId) {
+            searched = true;
             const out = await provider.search({
               query: officialSiteQuery(c.item.name, locationQuery),
               num: 5,
@@ -696,5 +920,6 @@ export class DiscoveryService {
       },
       ctx.signal,
     );
+    return searched;
   }
 }

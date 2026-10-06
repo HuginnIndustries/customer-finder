@@ -234,6 +234,11 @@ export interface CatalogueRepo {
   insertMapping(m: Omit<MappingRow, "id" | "builtin"> & { builtin?: boolean }): number;
   updateMapping(id: number, patch: Partial<Pick<MappingRow, "selector" | "enabled" | "sortOrder">>): boolean;
   deleteMapping(id: number): boolean;
+  /**
+   * Re-inserts missing seeded types, templates and mappings by id / natural key from the migration seed; edited and
+   * user-created rows are never changed (spec-R216). Returns what was inserted.
+   */
+  restoreBuiltins(): { types: string[]; templates: number; mappings: number; mappingSources: string[] };
 }
 
 export interface SourcesRepo {
@@ -380,6 +385,8 @@ export interface RunsRepo {
     at: Iso,
   ): void;
   get(id: number): SearchRunRow | null;
+  /** Sources mode: the search provider is recorded only once enrichment searched (DDL comment). */
+  setSearchProvider(id: number, provider: string): void;
   list(limit: number, before?: { startedAt: Iso; id: number }): SearchRunRow[];
   failRunning(at: Iso): number;
 }

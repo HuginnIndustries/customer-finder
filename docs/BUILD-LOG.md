@@ -553,3 +553,56 @@ T-CSV-01, T-CSV-03…T-CSV-09, + download-cap confirmation. 25 new tests; suite 
 9. *Dataset contacts* (`persist.ts`) are inserted only when their dedupe key is new — an existing (e.g. manual) contact
    is never touched (T-SRC-11), unlike `upsertContacts`' fill-nulls. Prospect descriptions use short source names
    ("IRS EO BMF: NTEE X21", "NCES CCD: school High"); a user list gives no description.
+
+### MS18b — catalogue mappings and re-classification, sources service, sources mode of discovery
+
+**Modules:** spec-M22 extension (`mappings`, `addMapping` / `updateMapping` / `deleteMapping` with selector
+validation → 422 field errors, `restoreBuiltins`, the re-classification queue: one `reclassify` operation per source
+under the import lock, queued — never 409 — while an import or another re-classification runs, persisted through the
+new `PendingReclassifyStore` port, `resumePending()` at start, `stop()` at shutdown; a type deletion re-classifies
+its sources), spec-M47 `src/services/sources` (registry with effective opt-in state and per-scope vintages,
+`setEnabled` / `configureOverpass` / `configureNpi`, search area, coverage with the spec-R242/R255 notes, the source
+plan, `LocalRecordSource`, the SM6 run body: local then online queries → classify → merge → order and cap → one
+persist transaction; records browser, promotion, statements / OSM badges / IRS caveats), spec-M23 extension (sources
+is the default mode when a source is ready, plan carries `sources`, `#runSources` with the run row finalised inside
+the persist transaction, then the spec-R207 enrichment through the existing enrichment step; `needs_coverage` as
+before). Domain: `deriveSearchArea`, `haversineKm`, `bboxAround`, `recordInArea` (spec-M37), `TypeCoverage.notes`.
+SQLite: `CatalogueRepo.restoreBuiltins` (reads the 0001 seed into an in-memory database and re-inserts missing rows
+by id / natural key), `RunsRepo.setSearchProvider`. Testkit: `FilePendingStore` / `MemoryPendingStore`, Overpass /
+NPI `FakeProspectSource`s wired as the online sources, `seedRecords()` now re-classifies the whole source.
+
+**Tests:** T-SRC-01…T-SRC-15, T-KIT-04 (`LocalRecordSource` through the shared contract suite + the F08 refusal),
+T-CAT-05, T-CAT-06, T-CAT-07, T-CAT-08, T-CAT-09, T-CAT-10, T-CAT-11, T-CAT-12, T-DS-13 (discovery during an import),
+T-LIC-04 (service part). 34 new tests; suite total 284.
+
+**Deviations / ambiguities and resolutions**
+
+10. *Opt-in sources' `enabled`.* The registry row of `osm_overpass` / `npi_registry` is effective only while the
+    settings opt-in is complete (Overpass `public` + acknowledged or `custom` + endpoint; NPI enabled + acknowledged).
+    `PATCH /sources/:id {enabled:true}` on them without the opt-in → 409 "opt-in required"; `configureOverpass` /
+    `configureNpi` (the `PUT /sources/overpass|npi` routes) set settings and the row together. The Overpass / NPI
+    adapters themselves are MS20.
+11. *"Imported for the area" (`not_imported`, spec-R201):* a dataset counts as imported when current records exist
+    for the area's state; the OSM extract when records lie inside the area's bbox (else its state); CSV lists when
+    any record exists. A source can therefore be `ready` and still return nothing for a city (→ run `empty`).
+12. *Online records in a run.* The `ProspectSource` port returns records without ids; the MS20 adapters persist their
+    `online_query` runs (spec-R232 cache), so the run links online records by `(source_id, source_key)`; rows not
+    found in the store are reported as a warning. In MS18 the online sources are scripted fakes (errors / empty).
+13. *Merge against existing prospects.* A group whose record is already linked to a prospect counts as a duplicate
+    (or `skipped_trashed`); otherwise the prospect dedupe key decides (`ON CONFLICT DO NOTHING`). Duplicates do not use
+    the per-run cap; `more_available_count` = groups not attempted after the cap was reached (T-SRC-07 reads 70).
+14. *Type of a merged group* = the first selected type (catalogue order) that any member matched; ordering is
+    round-robin over the selected types in catalogue order; within a type: any member with a website, then a phone,
+    then the rest, ties by the primary's name.
+15. *Run outcome when only some sources fail:* `succeeded` with each failure as a warning; when at least one source
+    failed and none succeeded → `failed` ("Every source failed"); sources `skipped` count as neither. The run row is
+    finalised in the persist transaction (as in web mode); the enrichment (spec-R207) runs after the commit — its
+    cancellation is a step, not a run failure; `search_provider` is set only when enrichment searched (DDL comment).
+16. *IRS caveats / small-business note / "Add it on openstreetmap.org"* are coverage-row `notes` and
+    `prospectAttribution().caveats`; rendering is the UI's (MS15). Business-category types for the spec-R255 note:
+    business, trades, professional_services, retail, food_drink, salon_beauty, auto_services, fitness, studio,
+    real_estate, lodging, manufacturing, coworking (the spec names no list).
+17. *Re-classification queue failures:* a `reclassify` operation that fails drops its source from the queue with a
+    warning log (no endless retry); a cancelled one (shutdown) stays pending for the next start.
+18. *Pending-queue file adapter:* the port is in `ports/files.ts`; the app's `<data dir>/state/reclassify-pending.json`
+    adapter is wired with the container (MS13); tests use the testkit file / memory stores.

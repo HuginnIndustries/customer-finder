@@ -9,7 +9,7 @@ export class FakeProspectSource implements ProspectSource {
   constructor(
     readonly id: SourceId,
     script: SourceScript[] = [],
-    private readonly delayMs = 0,
+    public delayMs = 0,
   ) {
     this.#script = [...script];
   }

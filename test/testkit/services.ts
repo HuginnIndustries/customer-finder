@@ -17,9 +17,12 @@ import { OperationManager } from "../../src/services/operations/index.js";
 import { OutreachService } from "../../src/services/outreach/index.js";
 import { PipelineService } from "../../src/services/pipeline/index.js";
 import { type Config, SettingsService } from "../../src/services/settings/index.js";
+import { SourcesService } from "../../src/services/sources/index.js";
 import { TrashService } from "../../src/services/trash/index.js";
 import { StoreUsageLedger } from "../../src/services/usage/index.js";
 import { InProcessExtractor } from "./fake-extractor.js";
+import { FakeProspectSource } from "./fake-prospect-source.js";
+import { MemoryPendingStore } from "./pending-store.js";
 import { TempBackupDirectory } from "./temp-backup-dir.js";
 import { tempDb } from "./temp-db.js";
 import { createTestContainer, type TestContainer } from "./test-container.js";
@@ -47,6 +50,12 @@ export interface TestServices {
   reader: FileTabularReader;
   datasets: DatasetsService;
   csvImport: CsvImportService;
+  sources: SourcesService;
+  /** Persisted re-classification queue (memory; T-CAT-11 swaps in a file). */
+  pending: MemoryPendingStore;
+  /** Online sources the sources mode queries (MS20 adapters; scripted fakes here). */
+  overpass: FakeProspectSource;
+  npi: FakeProspectSource;
   /** The shell-side wrapper: Resolve as a `geocode` operation (30 s). */
   resolve(text: string): ReturnType<OperationManager["start"]> & { done: Promise<ResolveOutcome> };
   /** LLM factory calls (one per config generation). */
@@ -85,11 +94,26 @@ export async function createTestServices(
   });
   await settings.init();
   if (opts.config) settings.update(opts.config);
-  const catalogue = new CatalogueService({ store });
+  const pending = new MemoryPendingStore();
+  const catalogue = new CatalogueService({ store, ops, pending, logger: c.logger });
   const extractor = new InProcessExtractor();
   const backups = new TempBackupDirectory(path.join(db.dir, "backups"));
   const reader = new FileTabularReader();
+  const overpass = new FakeProspectSource("osm_overpass");
+  const npi = new FakeProspectSource("npi_registry");
+  const sources = new SourcesService({
+    store,
+    clock: c.clock,
+    settings,
+    catalogue,
+    online: { osm_overpass: overpass, npi_registry: npi },
+    logger: c.logger,
+  });
   Object.assign(s, {
+    pending,
+    overpass,
+    npi,
+    sources,
     reader,
     datasets: new DatasetsService({
       store,
@@ -115,6 +139,7 @@ export async function createTestServices(
       fetcher: c.fetcher,
       extractor,
       redactor: c.redactor,
+      sources,
       logger: c.logger,
     }),
     contacts: new ContactsService({

@@ -15,3 +15,12 @@ export interface BackupDirectory {
   list(): Promise<BackupFileInfo[]>;
   remove(name: string): Promise<void>;
 }
+
+/**
+ * Persisted queue of sources whose re-classification is pending (`<data dir>/state/reclassify-pending.json`, spec-R214,
+ * review F22): a restart re-queues them. The app wires a file adapter (MS13); tests use a temp file or memory.
+ */
+export interface PendingReclassifyStore {
+  load(): string[];
+  save(sourceIds: readonly string[]): void;
+}

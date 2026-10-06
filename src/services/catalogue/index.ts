@@ -1,12 +1,29 @@
 // spec-M22 services/catalogue — CRUD for organisation types and query templates with the invariants of spec-R032 /
-// R033 (`other` required, a type used by a prospect cannot be deleted, id and label rules). The A01 parts (source
-// mappings with selector validation, re-classification, restore built-ins) extend this module at MS18.
-// Layer S1.
+// R033 (`other` required, a type used by a prospect cannot be deleted, id and label rules) and (A01, MS18) per-source
+// mappings with selector validation (spec-R213), re-classification after mapping / type changes as `reclassify`
+// operations — queued (never 409) while an import or another re-classification holds the import lock, the queue
+// persisted for restarts (spec-R214, review F22) — and "Restore built-in types" (spec-R216). Layer S1.
 import { z } from "zod";
-import { ServiceError, TYPE_ID_RE } from "../../domain/model/index.js";
+import {
+  classifyRecord,
+  NAME_PATTERN_MESSAGE,
+  NO_SELECTORS_MESSAGE,
+  OSM_NOT_KEPT_MESSAGE,
+  validateSelector,
+} from "../../domain/catalogue/index.js";
+import type { OperationReport, SourceId } from "../../domain/model/index.js";
+import { isServiceError, ServiceError, TYPE_ID_RE } from "../../domain/model/index.js";
 import type { CatalogueType } from "../../domain/planner/index.js";
 import type { CatalogueTypeRef } from "../../domain/prompts/index.js";
+import type { PendingReclassifyStore } from "../../ports/files.js";
+import type { Logger } from "../../ports/logger.js";
 import type { MappingRow, OrgTypeRow, Store, TemplateRow } from "../../ports/store.js";
+import {
+  LOCK_IMPORT,
+  type OperationContext,
+  type OperationManager,
+  type OperationResult,
+} from "../operations/index.js";
 
 export const TYPE_IN_USE_MESSAGE = "Type in use — disable it instead";
 export const OTHER_REQUIRED_MESSAGE = 'The type "other" is required and cannot be deleted';
@@ -63,8 +80,49 @@ export function parseOr422<T>(schema: z.ZodType<T>, input: unknown, message = "I
 
 const isUniqueViolation = (e: unknown) => e instanceof Error && /UNIQUE constraint failed/i.test(e.message);
 
+export const OPT_IN_SOURCE_MESSAGE = "Unknown source";
+export const CLASSIFICATION_PENDING = "classification pending";
+
+export type ReclassifyState = "started" | "queued" | "none";
+export interface MappingChange {
+  saved: MappingRow | null;
+  reclassify: ReclassifyState;
+  operationId?: string;
+}
+
+export const MappingInputSchema = z.strictObject({
+  sourceId: z.string().min(1).max(40),
+  selector: z.unknown(),
+  enabled: z.boolean().optional(),
+  sortOrder: z.number().int().optional(),
+});
+export const MappingPatchSchema = z.strictObject({
+  selector: z.unknown().optional(),
+  enabled: z.boolean().optional(),
+  sortOrder: z.number().int().optional(),
+});
+
+export interface CatalogueDeps {
+  store: Store;
+  /** Re-classification runs as `reclassify` operations (spec-R258); without it, inline (unit tests). */
+  ops?: OperationManager;
+  pending?: PendingReclassifyStore;
+  logger?: Logger;
+}
+
+export interface ReclassifyValue {
+  sourceId: string;
+  records: number;
+  classified: number;
+}
+
 export class CatalogueService {
-  constructor(protected readonly deps: { store: Store }) {}
+  readonly #pending = new Set<string>();
+  #current: Promise<unknown> | null = null;
+  #waitingOn: string | null = null;
+  #stopped = false;
+
+  constructor(protected readonly deps: CatalogueDeps) {}
 
   /** Every type (sort order) with its templates and mappings. */
   list(): CatalogueTypeView[] {
@@ -79,7 +137,7 @@ export class CatalogueService {
         templates: templates
           .filter((x) => x.orgTypeId === t.id)
           .sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
-        mappings: mappings.filter((m) => m.orgTypeId === t.id),
+        mappings: mappings.filter((m) => m.orgTypeId === t.id).sort((a, b) => a.sortOrder - b.sortOrder || a.id - b.id),
       }));
   }
 
@@ -169,21 +227,227 @@ export class CatalogueService {
     return this.getType(id);
   }
 
-  /** spec-R032: `other` cannot be deleted; a type referenced by any prospect → 409 "Type in use — disable it instead". */
-  deleteType(id: string): void {
+  /**
+   * spec-R032: `other` cannot be deleted; a type referenced by any prospect → 409 "Type in use — disable it instead".
+   * Its mappings go with it (cascade) and the affected sources are re-classified (spec-R214).
+   */
+  deleteType(id: string): { reclassify: ReclassifyState; operationId?: string } {
     if (id === "other") throw new ServiceError("conflict", OTHER_REQUIRED_MESSAGE);
-    this.getType(id);
+    const t = this.getType(id);
     const repo = this.deps.store.repos.catalogue;
     if (repo.typeInUse(id)) throw new ServiceError("conflict", TYPE_IN_USE_MESSAGE);
     this.deps.store.transaction((tx) => {
       if (tx.catalogue.typeInUse(id)) throw new ServiceError("conflict", TYPE_IN_USE_MESSAGE);
       tx.catalogue.deleteType(id);
     });
-    this.afterTypeDeleted(id);
+    return this.requestReclassify([...new Set(t.mappings.map((m) => m.sourceId))]);
   }
 
-  /** Hook for the A01 re-classification (MS18). */
-  protected afterTypeDeleted(_id: string): void {}
+  // ---------------------------------------------------------------- mappings (A01, spec-R213)
+
+  /** Mappings, optionally of one type or source, in type then sort order. */
+  mappings(filter: { orgTypeId?: string; sourceId?: string } = {}): MappingRow[] {
+    return this.deps.store.repos.catalogue.listMappings(filter);
+  }
+
+  #mapping(id: number): MappingRow {
+    const m = this.deps.store.repos.catalogue.listMappings().find((x) => x.id === id);
+    if (!m) throw new ServiceError("not_found", `Unknown mapping ${id}`);
+    return m;
+  }
+
+  /** zod selector grammar per source (422 with field errors); `web_search`, `ai_knowledge`, `csv_import` take none. */
+  validate(sourceId: string, selector: unknown): Record<string, unknown> {
+    if (!this.deps.store.repos.sources.get(sourceId)) {
+      throw new ServiceError("validation", OPT_IN_SOURCE_MESSAGE, {
+        fields: [{ path: "sourceId", message: OPT_IN_SOURCE_MESSAGE }],
+      });
+    }
+    const v = validateSelector(sourceId, selector);
+    if (v.ok) return v.selector;
+    const special = v.errors.find((e) =>
+      [OSM_NOT_KEPT_MESSAGE, NAME_PATTERN_MESSAGE, NO_SELECTORS_MESSAGE].includes(e.message),
+    );
+    throw new ServiceError("validation", special?.message ?? "Invalid selector", {
+      fields: v.errors.map((e) => ({ path: `selector.${e.path}`, message: e.message })),
+    });
+  }
+
+  addMapping(typeId: string, input: unknown): MappingChange {
+    const p = parseOr422(MappingInputSchema, input, "Invalid mapping");
+    const t = this.getType(typeId);
+    const selector = this.validate(p.sourceId, p.selector);
+    let id: number;
+    try {
+      id = this.deps.store.repos.catalogue.insertMapping({
+        orgTypeId: typeId,
+        sourceId: p.sourceId,
+        selector,
+        enabled: p.enabled ?? true,
+        sortOrder: p.sortOrder ?? Math.max(0, ...t.mappings.map((m) => m.sortOrder)) + 1,
+      });
+    } catch (e) {
+      if (isUniqueViolation(e)) throw new ServiceError("conflict", "This type already has that mapping");
+      throw e;
+    }
+    return { saved: this.#mapping(id), ...this.requestReclassify([p.sourceId]) };
+  }
+
+  /** Edit / enable / disable a mapping: saved even while an import runs; re-classification queued (review F22). */
+  updateMapping(id: number, patch: unknown): MappingChange {
+    const p = parseOr422(MappingPatchSchema, patch, "Invalid mapping");
+    const cur = this.#mapping(id);
+    const clean: Partial<Pick<MappingRow, "selector" | "enabled" | "sortOrder">> = {};
+    if (p.selector !== undefined) clean.selector = this.validate(cur.sourceId, p.selector);
+    if (p.enabled !== undefined) clean.enabled = p.enabled;
+    if (p.sortOrder !== undefined) clean.sortOrder = p.sortOrder;
+    try {
+      this.deps.store.repos.catalogue.updateMapping(id, clean);
+    } catch (e) {
+      if (isUniqueViolation(e)) throw new ServiceError("conflict", "This type already has that mapping");
+      throw e;
+    }
+    const changed = clean.selector !== undefined || clean.enabled !== undefined;
+    return { saved: this.#mapping(id), ...(changed ? this.requestReclassify([cur.sourceId]) : { reclassify: "none" }) };
+  }
+
+  deleteMapping(id: number): MappingChange {
+    const cur = this.#mapping(id);
+    this.deps.store.repos.catalogue.deleteMapping(id);
+    return { saved: null, ...this.requestReclassify([cur.sourceId]) };
+  }
+
+  /** "Restore built-in types" (spec-R216): missing seeded rows come back; edited and user rows are unchanged. */
+  restoreBuiltins(): {
+    types: string[];
+    templates: number;
+    mappings: number;
+    reclassify: ReclassifyState;
+    operationId?: string;
+  } {
+    const r = this.deps.store.transaction((tx) => tx.catalogue.restoreBuiltins());
+    return {
+      types: r.types,
+      templates: r.templates,
+      mappings: r.mappings,
+      ...this.requestReclassify(r.mappingSources),
+    };
+  }
+
+  // ---------------------------------------------------------------- re-classification queue (spec-R214, review F22)
+
+  /** Sources whose re-classification is queued or running ("classification pending"). */
+  pendingSources(): ReadonlySet<string> {
+    return new Set(this.#pending);
+  }
+
+  /** At startup: re-queue the persisted pending sources (a restart during an import, T-CAT-11). */
+  resumePending(): { reclassify: ReclassifyState; operationId?: string } {
+    for (const id of this.deps.pending?.load() ?? []) this.#pending.add(id);
+    return this.#drain();
+  }
+
+  /** Queues re-classification of `sourceIds`; starts it now unless an import / re-classification holds the lock. */
+  requestReclassify(sourceIds: readonly string[]): { reclassify: ReclassifyState; operationId?: string } {
+    const ids = sourceIds.filter((s) => s !== "web_search" && s !== "ai_knowledge");
+    if (ids.length === 0) return { reclassify: "none" };
+    for (const id of ids) this.#pending.add(id);
+    this.#persist();
+    if (!this.deps.ops) {
+      for (const id of [...this.#pending]) this.#reclassifyNow(id);
+      return { reclassify: "none" };
+    }
+    return this.#drain();
+  }
+
+  /** Resolves when nothing is queued or running (tests and shutdown). */
+  async idle(): Promise<void> {
+    for (let i = 0; i < 1_000; i++) {
+      if (this.#current) await this.#current.catch(() => undefined);
+      else if (this.#pending.size === 0 || this.#waitingOn) return;
+      else await new Promise((r) => setTimeout(r, 0));
+    }
+  }
+
+  #persist(): void {
+    this.deps.pending?.save([...this.#pending]);
+  }
+
+  /** Shutdown: nothing new starts; the pending queue stays persisted for the next start (review F22). */
+  stop(): void {
+    this.#stopped = true;
+  }
+
+  #drain(): { reclassify: ReclassifyState; operationId?: string } {
+    const ops = this.deps.ops;
+    if (!ops || this.#pending.size === 0) return { reclassify: "none" };
+    if (this.#stopped) return { reclassify: "queued" };
+    if (this.#current) return { reclassify: "queued" };
+    const holder = ops.lockHolder(LOCK_IMPORT);
+    if (holder) {
+      if (this.#waitingOn !== holder) {
+        this.#waitingOn = holder;
+        const off = ops.subscribe(holder, (ev) => {
+          if (ev.event !== "done" && ev.event !== "failed" && ev.event !== "cancelled") return;
+          off();
+          this.#waitingOn = null;
+          queueMicrotask(() => this.#drain());
+        });
+      }
+      return { reclassify: "queued" };
+    }
+    const sourceId = [...this.#pending][0] as string;
+    let started: { operationId: string; done: Promise<OperationResult<ReclassifyValue>> };
+    try {
+      started = ops.start("reclassify", (ctx) => this.#reclassifyOp(ctx, sourceId), { locks: [LOCK_IMPORT] });
+    } catch (e) {
+      if (isServiceError(e, "operation_busy")) return { reclassify: "queued" };
+      throw e;
+    }
+    const cur = started.done.then((r) => {
+      if (this.#current === cur) this.#current = null;
+      if (r.report.status === "failed") {
+        // a failing source is dropped from the queue (logged) instead of being retried forever
+        this.#pending.delete(sourceId);
+        this.#persist();
+        this.deps.logger?.warn("catalogue.reclassify_failed", { sourceId, message: r.report.error?.message ?? "" });
+      }
+      // a cancelled run (shutdown) stays pending for the next start
+      if (r.report.status !== "cancelled") this.#drain();
+    });
+    this.#current = cur;
+    return { reclassify: "started", operationId: started.operationId };
+  }
+
+  /** One `reclassify` operation per source: rebuilds its `via = 'mapping'` rows in one transaction. */
+  async #reclassifyOp(ctx: OperationContext, sourceId: string): Promise<OperationResult<ReclassifyValue>> {
+    ctx.progress("reclassifying", { sourceId });
+    const value = this.#reclassifyNow(sourceId, ctx.signal);
+    const report: OperationReport = {
+      status: "succeeded",
+      counts: { records: value.records, classified: value.classified },
+      steps: [{ step: `reclassify ${sourceId}`, outcome: "ok", message: `${value.records} records re-classified` }],
+      warnings: [],
+    };
+    return { report, value };
+  }
+
+  #reclassifyNow(sourceId: string, signal?: AbortSignal): ReclassifyValue {
+    const value = this.deps.store.transaction((tx) => {
+      const maps = tx.catalogue.listMappings({ sourceId });
+      const rows: { recordId: number; orgTypeId: string }[] = [];
+      const inputs = tx.records.classificationInputs(sourceId as SourceId);
+      for (const r of inputs) {
+        for (const t of classifyRecord(sourceId as SourceId, r.codes, r.name, maps))
+          rows.push({ recordId: r.id, orgTypeId: t });
+      }
+      tx.records.replaceClassification(sourceId as SourceId, rows);
+      return { sourceId, records: inputs.length, classified: rows.length };
+    }, signal);
+    this.#pending.delete(sourceId);
+    this.#persist();
+    return value;
+  }
 
   addTemplate(typeId: string, input: unknown): TemplateRow {
     const p = parseOr422(

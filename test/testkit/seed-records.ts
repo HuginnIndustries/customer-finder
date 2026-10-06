@@ -44,11 +44,11 @@ export function seedRecords(
       : tx.records.upsertBatch(importRunId, records, at);
     // classification via the catalogue mappings (spec-R214), the same rule the importers apply
     const mappings = tx.catalogue.listMappings({ sourceId });
+    // every record of the source (earlier seeds included): the replacement covers the whole source (spec-R214)
     const rows: { recordId: number; orgTypeId: string }[] = [];
-    records.forEach((r, i) => {
-      for (const t of classifyRecord(sourceId, r.codes, r.name, mappings))
-        rows.push({ recordId: recordIds[i] as number, orgTypeId: t });
-    });
+    for (const r of tx.records.classificationInputs(sourceId)) {
+      for (const t of classifyRecord(sourceId, r.codes, r.name, mappings)) rows.push({ recordId: r.id, orgTypeId: t });
+    }
     tx.records.replaceClassification(sourceId, rows);
     tx.importRuns.finish(
       importRunId,

@@ -404,3 +404,99 @@ export function stateCode(input: string | null | undefined): string | null {
   if (iso) return stateCode(iso[1]);
   return NAME_TO_CODE.get(s.toLowerCase()) ?? null;
 }
+
+// ---------------------------------------------------------------- search area (spec §Search area, spec-R202, R203)
+
+/** The resolved-location fields the search area reads (spec-R046 shape, A01 bbox + state). */
+export interface ResolvedAreaInput {
+  osm_type: string;
+  osm_id: number;
+  lat: number;
+  lon: number;
+  short_name: string;
+  boundingbox: readonly [number, number, number, number] | null;
+  state_code: string | null;
+}
+
+const EARTH_KM = 6371.0088;
+
+/** Great-circle distance in km. */
+export function haversineKm(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  const r = Math.PI / 180;
+  const dLat = (b.lat - a.lat) * r;
+  const dLon = (b.lon - a.lon) * r;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * r) * Math.cos(b.lat * r) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_KM * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+/** bbox = centre ± radius (degrees from km; cos(lat) for longitude). */
+export function bboxAround(
+  c: { lat: number; lon: number },
+  radiusKm: number,
+): { s: number; w: number; n: number; e: number } {
+  const dLat = radiusKm / 111.32;
+  const dLon = radiusKm / (111.32 * Math.max(0.01, Math.cos((c.lat * Math.PI) / 180)));
+  return { s: c.lat - dLat, n: c.lat + dLat, w: c.lon - dLon, e: c.lon + dLon };
+}
+
+/** Normalised city for area matching (lower-case, collapsed spaces). */
+export function areaCity(s: string | null | undefined): string | undefined {
+  const v = (s ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  return v === "" ? undefined : v;
+}
+
+/**
+ * Search area (spec §Search area): (1) a resolved location → bbox (Nominatim `[s, n, w, e]`), centre, OSM relation id,
+ * USPS state, city (the short name's first part); (2) free text `<city>, <ST or state name>` → city + state;
+ * (3) `radiusKm` with a centre → bbox = centre ± radius and an exact haversine filter; (4) anything else carries
+ * neither state nor bbox, so local sources report `needs_area`.
+ */
+export function deriveSearchArea(input: {
+  location: string;
+  resolved?: ResolvedAreaInput | null;
+  radiusKm?: number | null;
+}): SearchArea {
+  const r = input.resolved ?? null;
+  const label = (r?.short_name ?? input.location ?? "").trim().replace(/\s+/g, " ");
+  const area: SearchArea = { label };
+  if (r) {
+    if (r.boundingbox) {
+      const [s, n, w, e] = r.boundingbox;
+      area.bbox = { s, n, w, e };
+    }
+    if (Number.isFinite(r.lat) && Number.isFinite(r.lon)) area.centre = { lat: r.lat, lon: r.lon };
+    if (r.osm_type === "relation") area.osmRelationId = r.osm_id;
+    const st = stateCode(r.state_code ?? undefined);
+    if (st) area.state = st;
+    const city = areaCity(r.short_name.split(",")[0]);
+    if (city) area.city = city;
+  } else {
+    const m = /^(.+?),\s*([^,]+?)(?:,\s*(?:US|USA|United States))?$/i.exec(label);
+    const st = m ? stateCode(m[2]) : null;
+    if (m && st) {
+      area.state = st;
+      const city = areaCity(m[1]);
+      if (city) area.city = city;
+    }
+  }
+  if (input.radiusKm && area.centre) {
+    area.radiusKm = input.radiusKm;
+    area.bbox = bboxAround(area.centre, input.radiusKm);
+  }
+  return area;
+}
+
+/** Status / staleness / radius / GNIS / chain filters of a sources-mode run (spec-R203, R206). */
+export function recordInArea(
+  r: { status: string; lat?: number; lon?: number; verifyFlag: boolean; chainFlag: boolean },
+  area: SearchArea,
+  opts: { includeUnverified: boolean; excludeChains: boolean },
+): boolean {
+  if (r.status === "closed" || r.status === "inactive") return false;
+  if (r.verifyFlag && !opts.includeUnverified) return false;
+  if (r.chainFlag && opts.excludeChains) return false;
+  if (area.radiusKm && area.centre && r.lat !== undefined && r.lon !== undefined) {
+    return haversineKm(area.centre, { lat: r.lat, lon: r.lon }) <= area.radiusKm;
+  }
+  return true;
+}
