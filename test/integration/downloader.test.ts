@@ -9,7 +9,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { downloadError, formatBytes, HttpDownloader, NO_RESUME_WARNING } from "../../src/adapters/download/index.js";
 import type { DownloadContext, DownloadFailure } from "../../src/ports/sources.js";
-import { downloaderContract } from "../contract/downloader.js";
+import { downloaderContract, seedPart } from "../contract/downloader.js";
 import { FakeClock } from "../testkit/fake-clock.js";
 import { MemoryUsageLedger } from "../testkit/fake-misc.js";
 import { MockFileHost, startLoopback } from "../testkit/mock-file-host.js";
@@ -163,8 +163,9 @@ describe("MS19 Downloader safety (T-DS-03) and caps (T-DS-16 e/f)", () => {
       acceptRanges: false,
     });
     const url = "https://www.irs.gov/pub/irs-soi/eo_ks.csv";
-    const { writeFileSync } = await import("node:fs");
-    writeFileSync(downloader.partPath(url), "stale-prefix");
+    seedPart(downloader.partPath(url), url, Buffer.from("stale-prefix"), {
+      lastModified: "Mon, 14 Sep 2026 10:00:00 GMT",
+    });
     const got = await downloader.fetchToCache(url, {
       maxBytes: 1e6,
       signal: sig(),

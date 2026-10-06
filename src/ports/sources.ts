@@ -135,7 +135,10 @@ export interface DownloadFailure {
 export interface FetchToCacheOptions {
   maxBytes: number;
   signal: AbortSignal;
-  /** Stored validators of a previous partial download (`If-Range`); without one no resume is attempted. */
+  /**
+   * The server's current validators (this run's HEAD). A `.part` is resumed (`Range` + `If-Range`) only when the
+   * validator stored with it equals this one (D047 F1); without one no resume is attempted.
+   */
   validator?: { etag?: string; lastModified?: string };
   /** Metering context: every request is an `api_usage` `download` row (MS19). */
   ctx?: DownloadContext;

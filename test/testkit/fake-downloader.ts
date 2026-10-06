@@ -130,9 +130,22 @@ export class FakeDownloader implements Downloader {
     const part = this.partPath(url);
     const finalPath = part.slice(0, -".part".length);
     const warnings: string[] = [];
-    const validator = opts.validator?.etag ?? opts.validator?.lastModified;
-    const partial = existsSync(part) && validator ? readFileSync(part) : null;
-    if (existsSync(part) && !validator) rmSync(part);
+    // D047 F1: resume only with the validator stored next to the part, and only when it equals the current one
+    const metaFile = `${part}.meta`;
+    const current = opts.validator?.etag ?? opts.validator?.lastModified;
+    let stored: string | undefined;
+    if (existsSync(part) && existsSync(metaFile)) {
+      try {
+        const m = JSON.parse(readFileSync(metaFile, "utf8")) as { url?: string; etag?: string; lastModified?: string };
+        if (m.url === url) stored = opts.validator?.etag ? m.etag : m.lastModified;
+      } catch {
+        stored = undefined;
+      }
+    }
+    if (existsSync(part) && (current === undefined || stored !== current)) rmSync(part);
+    rmSync(metaFile, { force: true });
+    const validator = existsSync(part) ? stored : current;
+    const partial = existsSync(part) ? readFileSync(part) : null;
     const headers: Record<string, string> = {};
     if (partial) {
       headers.range = `bytes=${partial.length}-`;
@@ -171,6 +184,10 @@ export class FakeDownloader implements Downloader {
     if (opts.signal.aborted) throw downloadError({ kind: "cancelled", message: "Cancelled" });
     if (announced !== null && announced !== body.length) {
       writeFileSync(part, Buffer.concat([prefix, body]));
+      const meta: Record<string, string> = { url };
+      if (file.etag) meta.etag = file.etag;
+      if (file.lastModified) meta.lastModified = file.lastModified;
+      writeFileSync(metaFile, JSON.stringify(meta));
       throw downloadError({ kind: "network", message: `received ${body.length} of ${announced} bytes` });
     }
     const out = Buffer.concat([prefix, body]);

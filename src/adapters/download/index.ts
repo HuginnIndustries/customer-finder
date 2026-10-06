@@ -2,7 +2,9 @@
 // class-3 fixed hosts (`https` only) or a class-2 configured endpoint (the OSM extract base: `http` only for a
 // loopback / LAN host). Per instance: one host allow-list and one cache directory (`<data dir>/cache/<source>/`).
 //   HEAD → whichever of Content-Length / Last-Modified / ETag the server sent (none required).
-//   GET  → `.part` file with SHA-256 and a byte counter; `Range` + `If-Range` only with a stored validator; `206` →
+//   GET  → `.part` file with SHA-256 and a byte counter; `Range` + `If-Range` only with the validator stored next to
+//          the part (`<part>.meta`, written from the GET that started it) and only when it equals the server's
+//          current one (the caller's HEAD validator, D047 F1) — otherwise the part is deleted first; `206` →
 //          append, `200` to a `Range` request → restart from zero with "server does not support resume"; the cap
 //          (`maxBytes`) is checked against an announced `Content-Length` before streaming and while streaming
 //          (`needs_confirmation`); the received count must equal the GET's `Content-Length` (no Content-Encoding).
@@ -10,7 +12,17 @@
 //   cookies stored or sent; fixed User-Agent (spec-R227); 3 retries with 5 s / 20 s / 60 s backoff on network
 //   errors and 5xx; every request is one `api_usage` row (`service = 'download'`, provider = host, counted bytes).
 import { createHash } from "node:crypto";
-import { createReadStream, createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import {
+  createReadStream,
+  createWriteStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import path from "node:path";
 import { Agent, type Dispatcher, request } from "undici";
 import { collapseWhitespace } from "../../domain/text/index.js";
@@ -85,6 +97,33 @@ const defaultSleep = (ms: number, signal: AbortSignal): Promise<void> =>
     };
     signal.addEventListener("abort", onAbort, { once: true });
   });
+
+/** Validator stored next to a `.part` file: the representation its bytes belong to (D047 F1). */
+export interface PartMeta {
+  url: string;
+  etag?: string;
+  lastModified?: string;
+}
+
+/** The single validator string of a pair (strong ETag preferred, else Last-Modified); weak ETags never resume. */
+function validatorOf(v: { etag?: string | undefined; lastModified?: string | undefined } | undefined): string | null {
+  if (!v) return null;
+  if (v.etag) return v.etag.startsWith("W/") ? null : v.etag;
+  return v.lastModified ? v.lastModified : null;
+}
+
+function readPartMeta(file: string): PartMeta | null {
+  try {
+    const m = JSON.parse(readFileSync(file, "utf8")) as Partial<PartMeta>;
+    if (!m || typeof m.url !== "string") return null;
+    const out: PartMeta = { url: m.url };
+    if (typeof m.etag === "string") out.etag = m.etag;
+    if (typeof m.lastModified === "string") out.lastModified = m.lastModified;
+    return out;
+  } catch {
+    return null;
+  }
+}
 
 interface Hop {
   url: URL;
@@ -265,6 +304,16 @@ export class HttpDownloader implements Downloader {
     });
   }
 
+  /** Validator file of a `.part` (D047 F1). */
+  metaPath(part: string): string {
+    return `${part}.meta`;
+  }
+
+  #dropPart(part: string): void {
+    rmSync(part, { force: true });
+    rmSync(this.metaPath(part), { force: true });
+  }
+
   /** `.part` path of `url` inside the (created) cache dir: `<sha256(url)[0..16]><ext>.part`. */
   partPath(url: string): string {
     mkdirSync(this.#o.cacheDir, { recursive: true });
@@ -289,13 +338,23 @@ export class HttpDownloader implements Downloader {
     this.#check(url);
     const part = this.partPath(url);
     const finalPath = part.slice(0, -".part".length);
-    const validator = opts.validator?.etag ?? opts.validator?.lastModified;
-    if (existsSync(part) && !validator) rmSync(part, { force: true });
+    // Resume only when the validator stored with the part equals the server's current one (D047 F1): a part of
+    // another representation (the file was replaced under the same URL) is deleted, never spliced.
+    const metaFile = this.metaPath(part);
+    const current = validatorOf(opts.validator);
+    const stored = existsSync(part) ? readPartMeta(metaFile) : null;
+    const storedValidator =
+      stored && stored.url === url
+        ? validatorOf(opts.validator?.etag ? { etag: stored.etag } : { lastModified: stored.lastModified })
+        : null;
+    if (existsSync(part) && (current === null || storedValidator === null || storedValidator !== current)) {
+      this.#dropPart(part);
+    } else if (!existsSync(part)) rmSync(metaFile, { force: true });
     const partial = existsSync(part) ? statSync(part).size : 0;
     const extra: Record<string, string> = {};
-    if (partial > 0 && validator) {
+    if (partial > 0 && storedValidator !== null) {
       extra.range = `bytes=${partial}-`;
-      extra["if-range"] = validator;
+      extra["if-range"] = storedValidator;
     }
     const r = await this.#send("GET", url, extra, signal, ctx);
     const host = r.url.hostname;
@@ -312,14 +371,14 @@ export class HttpDownloader implements Downloader {
       else {
         // a 206 that does not continue our part file: treat as unusable
         await r.body.dump().catch(() => undefined);
-        rmSync(part, { force: true });
+        this.#dropPart(part);
         this.#record(ctx, host, "error", 0, r.started);
         throw downloadError({ kind: "network", message: `unexpected partial response (${cr || "no Content-Range"})` });
       }
     } else if (partial > 0) {
       // Range ignored or validator changed: restart from zero
       if (extra.range) warnings.push(NO_RESUME_WARNING);
-      rmSync(part, { force: true });
+      this.#dropPart(part);
     }
     const lenHeader = header(r.headers, "content-length");
     const announced = lenHeader !== undefined && /^\d+$/.test(lenHeader) ? Number(lenHeader) : null;
@@ -327,7 +386,7 @@ export class HttpDownloader implements Downloader {
     const prefix = append ? partial : 0;
     if (announced !== null && prefix + announced > opts.maxBytes) {
       await r.body.dump().catch(() => undefined);
-      rmSync(part, { force: true });
+      this.#dropPart(part);
       this.#record(ctx, host, "ok", 0, r.started);
       throw downloadError({
         kind: "needs_confirmation",
@@ -340,6 +399,15 @@ export class HttpDownloader implements Downloader {
       for await (const chunk of createReadStream(part)) hash.update(chunk as Buffer);
     }
     mkdirSync(path.dirname(part), { recursive: true });
+    if (!append) {
+      // a fresh part: store the validator of the representation these bytes come from (this GET's own headers)
+      const meta: PartMeta = { url };
+      const et = header(r.headers, "etag");
+      const lm = header(r.headers, "last-modified");
+      if (et) meta.etag = et;
+      if (lm) meta.lastModified = lm;
+      writeFileSync(metaFile, `${JSON.stringify(meta)}\n`, { mode: 0o600 });
+    }
     const sink = createWriteStream(part, { flags: append ? "a" : "w" });
     let received = 0;
     let failure: DownloadFailure | null = null;
@@ -371,7 +439,7 @@ export class HttpDownloader implements Downloader {
     if (failure) {
       r.body.destroy();
       // over the cap the partial file is useless; a network break keeps it for a resume
-      if (failure.kind === "needs_confirmation") rmSync(part, { force: true });
+      if (failure.kind === "needs_confirmation") this.#dropPart(part);
       this.#record(
         ctx,
         host,
@@ -391,6 +459,7 @@ export class HttpDownloader implements Downloader {
     }
     this.#record(ctx, host, "ok", received, r.started);
     renameSync(part, finalPath);
+    rmSync(metaFile, { force: true });
     return { path: finalPath, bytes: prefix + received, sha256: hash.digest("hex") };
   }
 

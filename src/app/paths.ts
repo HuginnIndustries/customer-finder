@@ -72,3 +72,12 @@ export function dataPaths(root: string, platform: NodeJS.Platform = process.plat
 export function defaultDataDir(): string {
   return resolveDataDir({ env: process.env, platform: process.platform, home: homedir() });
 }
+
+/** The platform data directory ignoring `$CUSTOMER_FINDER_HOME` (the only one whose legacy keychain entries migrate, D047 F2). */
+export function platformDefaultDataDir(): string {
+  return resolveDataDir({
+    env: { ...process.env, CUSTOMER_FINDER_HOME: undefined },
+    platform: process.platform,
+    home: homedir(),
+  });
+}

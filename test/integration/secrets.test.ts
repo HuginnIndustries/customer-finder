@@ -22,6 +22,7 @@ import {
   fileBackendFixIt,
   KeychainSecretStore,
   type KeyringBackend,
+  keychainService,
   keychainUnavailableMessage,
   moveSecrets,
   napiKeyring,
@@ -93,7 +94,7 @@ async function rejection(p: Promise<unknown>): Promise<ServiceError> {
 describe("secret backends (MS12)", () => {
   secretStoreContract(
     "KeychainSecretStore (in-memory keyring)",
-    () => new KeychainSecretStore({ keyring: new MemoryKeyring() }),
+    () => new KeychainSecretStore({ keyring: new MemoryKeyring(), service: "customer-finder:test" }),
   );
   secretStoreContract("FileSecretStore (temp data dir)", () => new FileSecretStore({ dataDir: tempDataDir() }));
 
@@ -114,15 +115,17 @@ describe("secret backends (MS12)", () => {
     },
   );
 
-  it("T-SEC-05 keychain backend: set/get/delete under service customer-finder, account = slot; probe cleans up", async () => {
+  it("T-SEC-05 keychain backend: set/get/delete under service customer-finder:<data-dir hash> (A04), account = slot; probe cleans up", async () => {
     const k = new MemoryKeyring();
-    const s = openSecretStore({ backend: "auto", dataDir: tempDataDir(), keyring: k });
+    const dataDir = tempDataDir();
+    const s = openSecretStore({ backend: "auto", dataDir, keyring: k });
     expect(s).toBeInstanceOf(KeychainSecretStore);
     expect(k.entries.size).toBe(0); // the probe's throw-away entry is gone
     await s.set("search:serper", "serper-SENTINEL-0002");
-    expect([...k.entries.keys()]).toEqual(["customer-finder\nsearch:serper"]);
+    expect(keychainService(dataDir)).toMatch(/^customer-finder:[0-9a-f]{16}$/);
+    expect([...k.entries.keys()]).toEqual([`${keychainService(dataDir)}\nsearch:serper`]);
     expect(await s.get("search:serper")).toBe("serper-SENTINEL-0002");
-    k.set("customer-finder", "probe-left-over", "x"); // foreign accounts are never listed as slots
+    k.set(keychainService(dataDir), "probe-left-over", "x"); // foreign accounts are never listed as slots
     expect(await s.list()).toEqual(["search:serper"]);
     await s.delete("search:serper");
     expect(await s.get("search:serper")).toBeNull();
@@ -157,7 +160,7 @@ describe("secret backends (MS12)", () => {
 
   it("T-SEC-05 backend switch moves every secret and deletes it from the old backend (both directions)", async () => {
     const k = new MemoryKeyring();
-    const keychain = new KeychainSecretStore({ keyring: k });
+    const keychain = new KeychainSecretStore({ keyring: k, service: "customer-finder:test" });
     const file = new FileSecretStore({ dataDir: tempDataDir() });
     await keychain.set("llm:anthropic", "sk-SENTINEL-0001");
     await keychain.set("search:serper", "serper-SENTINEL-0002");
@@ -168,7 +171,7 @@ describe("secret backends (MS12)", () => {
     expect([await keychain.list(), await file.list()]).toEqual([["llm:anthropic", "search:serper"], []]);
     expect(await keychain.get("search:serper")).toBe("serper-SENTINEL-0002");
     // a failing target leaves the source untouched
-    const broken = new KeychainSecretStore({ keyring: new BrokenKeyring() });
+    const broken = new KeychainSecretStore({ keyring: new BrokenKeyring(), service: "customer-finder:test" });
     await expect(moveSecrets(keychain, broken)).rejects.toMatchObject({ kind: "config_error" });
     expect(await keychain.list()).toEqual(["llm:anthropic", "search:serper"]);
   });
@@ -208,7 +211,7 @@ describe("secret backends (MS12)", () => {
   });
 
   it("keychain errors name the operation, never the value", async () => {
-    const s = new KeychainSecretStore({ keyring: new BrokenKeyring() });
+    const s = new KeychainSecretStore({ keyring: new BrokenKeyring(), service: "customer-finder:test" });
     const e = await rejection(s.set("llm:anthropic", "sk-SENTINEL-0001"));
     expect(e.kind).toBe("config_error");
     expect(e.message).toMatch(/^OS keychain write failed: /);

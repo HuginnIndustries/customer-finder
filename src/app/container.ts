@@ -8,7 +8,7 @@
 // The LLM client is the placeholder `adapters/llm-unavailable` until MS1 brings the pi-ai adapter (D043): replace
 // `defaultLlmFactory` below. `AppOptions.test` exists for the test suites only (in-memory keyring, MockAgent
 // dispatcher, stub resolver, scripted LLM); the shells never set it.
-import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import path from "node:path";
 import type { Dispatcher } from "undici";
 import { createDatasetAdapters, DATASET_HOSTS } from "../adapters/datasets/index.js";
@@ -21,8 +21,12 @@ import { WorkerPbfImporter } from "../adapters/osm-extract/index.js";
 import { OverpassSource } from "../adapters/overpass/index.js";
 import { createSearchProvider } from "../adapters/search/index.js";
 import {
+  KeychainSecretStore,
   type KeyringBackend,
+  keychainService,
+  migrateLegacyKeychain,
   moveSecrets,
+  napiKeyring,
   openSecretStore,
   SECRETS_FILE,
   UnavailableSecretStore,
@@ -63,7 +67,7 @@ import { TypeSuggestService } from "../services/type-suggest/index.js";
 import { StoreUsageLedger } from "../services/usage/index.js";
 import { type SecretBackendChoice, storedSecretBackend } from "./config-bootstrap.js";
 import { takeInstanceLock } from "./lock.js";
-import { type DataPaths, dataPaths, defaultDataDir } from "./paths.js";
+import { type DataPaths, dataPaths, defaultDataDir, platformDefaultDataDir } from "./paths.js";
 
 export type { SecretBackendChoice };
 
@@ -75,6 +79,8 @@ export const PLAINTEXT_ACK_MESSAGE = (file: string) =>
 /** Test-only seams (never set by the shells). */
 export interface AppTestHooks {
   keyring?: KeyringBackend;
+  /** Stands for the platform default data directory (legacy keychain migration, D047 F2). */
+  defaultDataDir?: string;
   /** One undici dispatcher (e.g. a MockAgent) for every fixed-host / configured-endpoint adapter. */
   dispatcher?: Dispatcher;
   resolver?: Resolver;
@@ -169,6 +175,8 @@ export function isLoopbackOrLanHost(host: string): boolean {
 
 /** Delegating SecretStore so the backend can be switched while services hold the reference (spec-R022). */
 class SwitchableSecretStore implements SecretStore {
+  /** Set while the backend failed at start-up: writes are refused so nothing reports "Stored" (D047 F3). */
+  failure: string | null = null;
   constructor(public inner: SecretStore) {}
   get backend(): SecretStore["backend"] {
     return this.inner.backend;
@@ -177,6 +185,7 @@ class SwitchableSecretStore implements SecretStore {
     return this.inner.get(slot);
   }
   set(slot: SecretSlot, value: string): Promise<void> {
+    if (this.failure !== null) return Promise.reject(new ServiceError("config_error", this.failure));
     return this.inner.set(slot, value);
   }
   delete(slot: SecretSlot): Promise<void> {
@@ -249,16 +258,27 @@ export async function createApp(opts: AppOptions): Promise<App> {
 
     // secrets: the stored choice decides the backend before the settings service lists them (spec-R021)
     const secretsFile = path.join(root, SECRETS_FILE);
-    const keyringOpt = t.keyring ? { keyring: t.keyring } : {};
+    // D047 F2: this data directory's own keychain namespace
+    const service = keychainService(root);
+    const keyringOpt = { keyring: t.keyring ?? napiKeyring, service };
     const secrets = new SwitchableSecretStore(
       openSecretStore({ backend: storedSecretBackend(store), dataDir: root, ...keyringOpt }),
     );
+    const migrated: SecretSlot[] = [];
+    if (secrets.inner instanceof KeychainSecretStore && sameDir(root, t.defaultDataDir ?? platformDefaultDataDir())) {
+      try {
+        migrated.push(...migrateLegacyKeychain(keyringOpt.keyring, service));
+      } catch {
+        // the legacy namespace cannot be read: nothing migrated, the new namespace is used as is
+      }
+    }
     let secretsError: string | null = null;
     try {
       await secrets.list();
     } catch (e) {
       if (!isServiceError(e, "config_error")) throw e;
       secretsError = e.message;
+      secrets.failure = e.message;
     }
 
     const ops = new OperationManager({ clock, ids, logger, redactor });
@@ -418,6 +438,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       void trash.retentionLoop(() => cfg().privacy.trashRetentionDays, retention.signal);
     }
     logger.info("app.start", { version, readOnly, secrets: secretsError === null ? secrets.backend : "unavailable" });
+    if (migrated.length > 0) logger.info("secrets.legacy_migrated", { slots: migrated.length });
 
     let closed = false;
     const close = async () => {
@@ -490,6 +511,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
           c.secrets.backend = choice;
         });
         secrets.inner = target;
+        secrets.failure = null;
         secretsError = null;
         for (const slot of await target.list()) redactor.register(await target.get(slot));
         logger.info("secrets.backend_changed", { backend: choice, moved: moved.length });
@@ -507,6 +529,19 @@ export async function createApp(opts: AppOptions): Promise<App> {
     };
     return app;
   }
+}
+
+function sameDir(a: string, b: string): boolean {
+  const norm = (p: string) => {
+    let r = path.resolve(p);
+    try {
+      r = realpathSync.native(r);
+    } catch {
+      // not created
+    }
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
+  return norm(a) === norm(b);
 }
 
 /** Upload files in `imports/` older than 24 h are deleted (spec §Data directory). */

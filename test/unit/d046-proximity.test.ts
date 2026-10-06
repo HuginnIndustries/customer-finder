@@ -94,4 +94,70 @@ describe("D046 proximity merge key", () => {
     many.push({ name: "Grace Church 200", lat: STATION1.lat + north(200_020), lon: STATION1.lon });
     expect(proximityPairs(many)).toEqual([[200, 400]]);
   });
+
+  describe("D047 F4 complete linkage: grouping is never transitive across a name mismatch", () => {
+    const at = (m: number) => ({ lat: STATION1.lat + north(m), lon: STATION1.lon });
+
+    it("D047 A='Emporia Fire', B='… Station 1', C='… Station 2' (B≠C) do not end in one group, in any input order", () => {
+      const a = rec("usgs_structures", "A", "Emporia Fire", at(0));
+      const b = rec("osm_extract", "B", "Emporia Fire Station 1", at(40));
+      const c = rec("osm_extract", "C", "Emporia Fire Station 2", at(-40));
+      expect(proximityMatch(a.record, b.record) && proximityMatch(a.record, c.record)).toBe(true);
+      expect(proximityMatch(b.record, c.record)).toBe(false);
+      const orders = [
+        [a, b, c],
+        [a, c, b],
+        [b, a, c],
+        [b, c, a],
+        [c, a, b],
+        [c, b, a],
+      ];
+      for (const xs of orders) {
+        const gs = names(xs);
+        expect(gs.some((g) => g.includes("B") && g.includes("C"))).toBe(false);
+        expect(gs.flat().sort()).toEqual(["A", "B", "C"]);
+        // A still merges with one of them (the earliest compatible group)
+        expect(gs.some((g) => g.length === 2 && g.includes("A"))).toBe(true);
+      }
+      expect(names([a, b, c])).toEqual([["A", "B"], ["C"]]);
+    });
+
+    it("D047 the review's repro: 'Emporia' between Fire and Police (67 m apart) does not bridge them", () => {
+      const fire = rec("osm_extract", "a", "Emporia Fire Department", { lat: 38.4039, lon: -96.1817 });
+      const police = rec("osm_extract", "b", "Emporia Police Department", { lat: 38.4045, lon: -96.1817 });
+      const city = rec("osm_extract", "c", "Emporia", { lat: 38.4042, lon: -96.1817 });
+      const gs = names([fire, police, city]);
+      expect(gs.some((g) => g.includes("a") && g.includes("b"))).toBe(false);
+      expect(gs).toEqual([["a", "c"], ["b"]]);
+    });
+
+    it("D047 a shared website host cannot bridge mismatched names either (D045 key, same linkage)", () => {
+      const site = { website: "https://emporiaks.example/" };
+      const city = rec("osm_extract", "city", "Emporia", null, site);
+      const fire = rec("osm_extract", "fire", "Emporia Fire Department", null, site);
+      const police = rec("osm_extract", "police", "Emporia Police Department", null, site);
+      expect(names([city, fire, police])).toEqual([["city", "fire"], ["police"]]);
+      // proximity + website together: still no bridge
+      const f2 = rec("osm_extract", "f2", "Emporia Fire Department", at(0), site);
+      const p2 = rec("osm_extract", "p2", "Emporia Police Department", at(30), site);
+      const c2 = rec("osm_extract", "c2", "Emporia", at(15), site);
+      expect(names([f2, p2, c2])).toEqual([["f2", "c2"], ["p2"]]);
+    });
+
+    it("D047 compatible chains still merge fully (equal / prefix names all pairwise compatible)", () => {
+      const a = rec("usgs_structures", "a", "Emporia Fire Department Station 1", at(0));
+      const b = rec("osm_extract", "b", "Emporia Fire Department", at(100));
+      const c = rec("osm_extract", "c", "Emporia Fire Department Station 1", at(200));
+      expect(names([a, b, c])).toEqual([["a", "b", "c"]]);
+    });
+
+    it("D047 a name-gated join must be compatible with tel-joined members too", () => {
+      const high = rec("nces_ccd", "high", "Emporia High", null, { phone: "620-341-2365" });
+      const booster = rec("irs_bmf", "booster", "EHS Booster Club", at(0), { phone: "(620) 341-2365" });
+      const ehs = rec("osm_extract", "ehs", "EHS Booster Club", at(20));
+      // tel: joins high + booster unconditionally (spec-R204); ehs matches booster by name and distance but not
+      // 'Emporia High' — complete linkage keeps it out
+      expect(names([high, booster, ehs])).toEqual([["high", "booster"], ["ehs"]]);
+    });
+  });
 });

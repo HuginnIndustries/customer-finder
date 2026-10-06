@@ -245,32 +245,54 @@ export function proximityPairs(
 }
 
 /**
- * Groups records that share a merge key (`host:`, `tel:`, `nz:`) or match under the D046 proximity rule (matching
- * names within 250 m), transitively (union-find). Input order is kept inside each group and groups are returned in
- * order of their first member.
+ * Groups records that share a merge key (`host:` / `page:`, `tel:`, `nz:`) or match under the D046 proximity rule
+ * (matching names within 250 m). The name-gated joins of D045/D046 — a website key and the proximity key — use
+ * COMPLETE LINKAGE (D047 F4): a record (with its group) joins another group only when every name of one is compatible
+ * (D045 rule: equal or token-prefix) with every name of the other, so a short or prefix name can never bridge two
+ * organisations whose names do not match each other. `tel:` / `nz:` keys (spec-R204, not name-gated; `nz:` implies
+ * equal names) join unconditionally, as before. Records are taken in input order; each first takes its `tel:` / `nz:`
+ * joins, then its name-gated joins (earliest group first) as far as the rule allows. Input order is kept inside each
+ * group and groups are returned in order of their first member.
  */
 export function groupByMergeKeys<T extends { record: NormalisedRecord }>(items: readonly T[]): T[][] {
-  const parent = items.map((_, i) => i);
+  const root = items.map((_, i) => i);
+  const members = new Map<number, number[]>(items.map((_, i) => [i, [i]]));
   const find = (i: number): number => {
     let r = i;
-    while (parent[r] !== r) r = parent[r] as number;
+    while (root[r] !== r) r = root[r] as number;
     let c = i;
-    while (parent[c] !== r) {
-      const n = parent[c] as number;
-      parent[c] = r;
+    while (root[c] !== r) {
+      const n = root[c] as number;
+      root[c] = r;
       c = n;
     }
     return r;
   };
-  const union = (i: number, j: number): void => {
+  const name = (i: number) => (items[i] as T).record.name;
+  /** Joins the groups of i and j when every pair of names across them is compatible (complete linkage). */
+  const tryJoin = (i: number, j: number, gated: boolean): void => {
     const a = find(i);
     const b = find(j);
-    if (a !== b) parent[Math.max(a, b)] = Math.min(a, b);
+    if (a === b) return;
+    const ma = members.get(a) as number[];
+    const mb = members.get(b) as number[];
+    if (gated) for (const x of ma) for (const y of mb) if (!namesMatch(name(x), name(y))) return;
+    const [keep, drop] = a < b ? [a, b] : [b, a];
+    root[drop] = keep;
+    members.set(keep, [...(members.get(keep) as number[]), ...(members.get(drop) as number[])]);
+    members.delete(drop);
   };
-  // key → earlier holders. `tel:` / `nz:` keys union with the first holder; a website key (`host:` / `page:`) only
-  // with an earlier holder whose name matches (D045 b) — holders of other names stay separate organisations.
+  // D046 proximity key: matching names (D045 rule) AND both coordinates within PROXIMITY_MERGE_M (later index → earlier)
+  const near = new Map<number, number[]>();
+  for (const [i, j] of proximityPairs(items.map((it) => it.record))) {
+    const l = near.get(j);
+    if (l) l.push(i);
+    else near.set(j, [i]);
+  }
+  // key → earlier holders; a website key (`host:` / `page:`) links only holders whose names match (D045 b)
   const seen = new Map<string, number[]>();
   items.forEach((it, i) => {
+    const gatedLinks: number[] = [...(near.get(i) ?? [])];
     for (const k of recordMergeKeys(it.record)) {
       const holders = seen.get(k);
       if (holders === undefined) {
@@ -278,23 +300,21 @@ export function groupByMergeKeys<T extends { record: NormalisedRecord }>(items: 
         continue;
       }
       if (!isWebsiteKey(k)) {
-        union(i, holders[0] as number);
+        // `tel:` / `nz:`: one holder suffices, they are all in one group already
+        tryJoin(holders[0] as number, i, false);
         continue;
       }
-      const j = holders.find((h) => namesMatch((items[h] as T).record.name, it.record.name));
-      if (j === undefined) holders.push(i);
-      else union(i, j);
+      for (const h of holders) if (namesMatch(name(h), it.record.name)) gatedLinks.push(h);
+      holders.push(i);
     }
+    for (const r of [...new Set(gatedLinks.map(find))].sort((a, b) => a - b)) tryJoin(r, i, true);
   });
-  // D046 proximity key: matching names (D045 rule) AND both coordinates within PROXIMITY_MERGE_M. Matching names
-  // share their first token, so candidates are bucketed by it and swept in latitude order (bounded window).
-  for (const pair of proximityPairs(items.map((it) => it.record))) union(pair[0], pair[1]);
   const groups = new Map<number, T[]>();
   items.forEach((it, i) => {
-    const root = find(i);
-    const g = groups.get(root);
+    const r = find(i);
+    const g = groups.get(r);
     if (g) g.push(it);
-    else groups.set(root, [it]);
+    else groups.set(r, [it]);
   });
   return [...groups.entries()].sort((a, b) => a[0] - b[0]).map(([, g]) => g);
 }

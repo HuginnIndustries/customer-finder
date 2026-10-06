@@ -1,9 +1,11 @@
 // spec-M17 adapters/secrets — the `SecretStore` backends (spec-R015, R021, R022; PH3, PH4; D031): the OS keychain
-// through @napi-rs/keyring (service `customer-finder`, account = slot) or, only after the user's explicit choice, a
+// through @napi-rs/keyring (service `customer-finder:<hash of the resolved data dir>`, account = slot — D047 F2: each
+// data directory owns its own namespace; on Linux pinned to the Secret Service, never the volatile kernel keyring —
+// D047 F3) or, only after the user's explicit choice, a
 // plaintext `secrets.json` written atomically with mode 0600 in a 0700 data directory (a group/other-readable file is
 // refused on POSIX). Backend `auto` probes the keychain with a throw-away entry; when the probe fails every secret
 // operation fails with `config_error` and nothing is written to disk. Values never appear in errors.
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmodSync,
   closeSync,
@@ -11,17 +13,36 @@ import {
   mkdirSync,
   openSync,
   readFileSync,
+  realpathSync,
   renameSync,
   statSync,
   unlinkSync,
   writeSync,
 } from "node:fs";
 import path from "node:path";
-import { Entry, findCredentials } from "@napi-rs/keyring";
+import { Entry, type EntryOptions, findCredentials } from "@napi-rs/keyring";
 import { ServiceError } from "../../domain/model/index.js";
 import type { SecretSlot, SecretStore } from "../../ports/secrets.js";
 
-export const KEYCHAIN_SERVICE = "customer-finder";
+/** The pre-A04 service shared by every data directory; read only by the default data dir's one-time migration. */
+export const LEGACY_KEYCHAIN_SERVICE = "customer-finder";
+export const KEYCHAIN_SERVICE_PREFIX = "customer-finder:";
+
+/**
+ * The keychain service of one data directory (D047 F2): `customer-finder:` + the first 16 hex digits of the SHA-256
+ * of the resolved directory (symlinks resolved when it exists; case-folded on Windows), so a scratch
+ * `CUSTOMER_FINDER_HOME` never sees, moves or deletes another directory's keys.
+ */
+export function keychainService(dataDir: string, platform: NodeJS.Platform = process.platform): string {
+  let resolved = path.resolve(dataDir);
+  try {
+    resolved = realpathSync.native(resolved);
+  } catch {
+    // not created yet: the plain resolved path
+  }
+  if (platform === "win32") resolved = resolved.toLowerCase();
+  return `${KEYCHAIN_SERVICE_PREFIX}${createHash("sha256").update(resolved, "utf8").digest("hex").slice(0, 16)}`;
+}
 export const SECRETS_FILE = "secrets.json";
 const SLOT_RE = /^(llm|search):[a-z0-9_]{1,40}$/;
 
@@ -34,8 +55,18 @@ function slotOrThrow(slot: string): SecretSlot {
   return slot;
 }
 
+/** What a keyring backend really stores into (D047 F3). */
+export interface KeyringDescriptor {
+  /** e.g. `secret-service`, `keyutils`, `macos-keychain`, `windows-credential-manager`, `memory`. */
+  store: string;
+  /** false for stores that lose entries on reboot / expiry (the Linux kernel keyring): treated as unavailable. */
+  persistent: boolean;
+}
+
 /** The minimal keychain surface the store needs; production = @napi-rs/keyring, tests inject an in-memory one. */
 export interface KeyringBackend {
+  /** The store behind this backend; absent = persistent. A non-persistent store is never used (D047 F3). */
+  describe?(): KeyringDescriptor;
   get(service: string, account: string): string | null;
   set(service: string, account: string, value: string): void;
   /** true when something was deleted. */
@@ -43,10 +74,33 @@ export interface KeyringBackend {
   accounts(service: string): string[];
 }
 
+/**
+ * Entry options of the production backend: on Linux the entry is pinned to the Secret Service, so a machine without
+ * one fails (→ "keychain unavailable") instead of silently falling back to the volatile kernel keyring (D047 F3).
+ */
+export function napiEntryOptions(platform: NodeJS.Platform = process.platform): EntryOptions | undefined {
+  return platform === "linux" ? { linux: { store: "secret-service" } } : undefined;
+}
+
+export function napiDescriptor(platform: NodeJS.Platform = process.platform): KeyringDescriptor {
+  const store =
+    platform === "linux"
+      ? "secret-service"
+      : platform === "darwin"
+        ? "macos-keychain"
+        : platform === "win32"
+          ? "windows-credential-manager"
+          : "platform-default";
+  return { store, persistent: true };
+}
+
+const entry = (service: string, account: string) => new Entry(service, account, napiEntryOptions());
+
 export const napiKeyring: KeyringBackend = {
-  get: (service, account) => new Entry(service, account).getPassword() ?? null,
-  set: (service, account, value) => new Entry(service, account).setPassword(value),
-  delete: (service, account) => new Entry(service, account).deletePassword(),
+  describe: () => napiDescriptor(),
+  get: (service, account) => entry(service, account).getPassword() ?? null,
+  set: (service, account, value) => entry(service, account).setPassword(value),
+  delete: (service, account) => entry(service, account).deletePassword(),
   accounts: (service) => findCredentials(service).map((c) => c.account),
 };
 
@@ -61,9 +115,13 @@ export class KeychainSecretStore implements SecretStore {
   readonly #k: KeyringBackend;
   readonly #service: string;
 
-  constructor(opts: { keyring?: KeyringBackend; service?: string } = {}) {
+  constructor(opts: { keyring?: KeyringBackend; service: string }) {
     this.#k = opts.keyring ?? napiKeyring;
-    this.#service = opts.service ?? KEYCHAIN_SERVICE;
+    this.#service = opts.service;
+  }
+
+  get service(): string {
+    return this.#service;
   }
 
   async get(slot: SecretSlot): Promise<string | null> {
@@ -103,13 +161,22 @@ export class KeychainSecretStore implements SecretStore {
   }
 }
 
-/** Set / get / delete of a throw-away entry (spec-R021). Never throws. */
-export function probeKeychain(keyring: KeyringBackend = napiKeyring, service = KEYCHAIN_SERVICE): boolean {
+/**
+ * spec-R021 probe, never throws: the backend must describe a persistent store (D047 F3 — the Linux kernel keyring is
+ * not one), and set / get / list / delete of a throw-away entry must all work (a store that can write but not list,
+ * e.g. keyutils behind a Secret-Service-only `findCredentials`, is unavailable too).
+ */
+export function probeKeychain(keyring: KeyringBackend = napiKeyring, service = LEGACY_KEYCHAIN_SERVICE): boolean {
+  try {
+    if (keyring.describe && keyring.describe().persistent !== true) return false;
+  } catch {
+    return false;
+  }
   const account = `probe-${randomUUID()}`;
   const value = randomUUID();
   try {
     keyring.set(service, account, value);
-    const ok = keyring.get(service, account) === value;
+    const ok = keyring.get(service, account) === value && keyring.accounts(service).includes(account);
     keyring.delete(service, account);
     return ok;
   } catch {
@@ -257,9 +324,29 @@ export function openSecretStore(opts: {
 }): SecretStore {
   if (opts.backend === "file") return new FileSecretStore({ dataDir: opts.dataDir });
   const keyring = opts.keyring ?? napiKeyring;
-  const service = opts.service ?? KEYCHAIN_SERVICE;
+  const service = opts.service ?? keychainService(opts.dataDir);
   if (!probeKeychain(keyring, service)) return new UnavailableSecretStore(path.join(opts.dataDir, SECRETS_FILE));
   return new KeychainSecretStore({ keyring, service });
+}
+
+/**
+ * One-time migration of the pre-A04 shared namespace (D047 F2), run only for the default data directory: every slot
+ * of the legacy service that the new service does not hold yet is copied, verified and then deleted from the legacy
+ * service. Slots the new service already holds are left alone in both places. Returns the migrated slots.
+ */
+export function migrateLegacyKeychain(keyring: KeyringBackend, toService: string): SecretSlot[] {
+  if (toService === LEGACY_KEYCHAIN_SERVICE) return [];
+  const moved: SecretSlot[] = [];
+  for (const account of [...new Set(keyring.accounts(LEGACY_KEYCHAIN_SERVICE))].sort()) {
+    if (!isSecretSlot(account)) continue;
+    const value = keyring.get(LEGACY_KEYCHAIN_SERVICE, account);
+    if (value === null || keyring.get(toService, account) !== null) continue;
+    keyring.set(toService, account, value);
+    if (keyring.get(toService, account) !== value) continue;
+    keyring.delete(LEGACY_KEYCHAIN_SERVICE, account);
+    moved.push(account);
+  }
+  return moved;
 }
 
 /**

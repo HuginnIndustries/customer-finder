@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { keychainService } from "../../src/adapters/secrets/index.js";
 import { createApp } from "../../src/app/container.js";
 import { CliHarness } from "../testkit/cli.js";
 import { BMF_KS_URL, serveDatasets } from "../testkit/dataset-fixtures.js";
@@ -185,11 +186,11 @@ describe("MS13 CLI shell", () => {
     const h = harness();
     const r = await h.ok(["secret", "set", "llm:anthropic"], { stdin: `${LLM_KEY}\n` });
     expect(r.out + r.err).not.toContain(LLM_KEY);
-    expect(h.keyring.entries.get("customer-finder\nllm:anthropic")).toBe(LLM_KEY);
+    expect(h.keyring.entries.get(`${keychainService(h.dir)}\nllm:anthropic`)).toBe(LLM_KEY);
     const bad = await h.run(["secret", "set", "llm:openai", "--value", "sk-should-not-work"]);
     expect(bad.code).toBe(2);
     expect(bad.err).toMatch(/Unknown option '--value'/);
-    expect(h.keyring.entries.has("customer-finder\nllm:openai")).toBe(false);
+    expect(h.keyring.entries.has(`${keychainService(h.dir)}\nllm:openai`)).toBe(false);
     const status = (await h.ok(["secret", "status", "--json"])).json<{
       secrets: Record<string, { present: boolean }>;
     }>();
