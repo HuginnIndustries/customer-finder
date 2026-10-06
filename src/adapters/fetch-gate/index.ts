@@ -8,6 +8,7 @@ import { TextDecoder } from "node:util";
 import { Agent, buildConnector, request } from "undici";
 import { classifyIp, type IpClass } from "../../domain/ip-policy/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
+import { decodeWindows1252, isWindows1252Label } from "../../domain/text/index.js";
 import { parseHttpUrl, refusedHostName } from "../../domain/url/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { FetchBudgets, FetchContext, FetchErrorKind, FetchOutcome, PageFetcher } from "../../ports/fetch.js";
@@ -72,7 +73,7 @@ export function headerCharset(contentType: string): string | null {
 
 /** Charset declared by `<meta charset>` or `<meta http-equiv content="…; charset=…">` in the first 4 096 bytes. */
 export function metaCharset(bytes: Uint8Array): string | null {
-  const head = new TextDecoder("latin1").decode(bytes.subarray(0, META_SNIFF_BYTES));
+  const head = decodeWindows1252(bytes.subarray(0, META_SNIFF_BYTES));
   for (const tag of head.match(/<meta\b[^>]*>/gi) ?? []) {
     const m = /charset\s*=\s*["']?\s*([a-zA-Z0-9_:.-]+)/i.exec(tag);
     if (m?.[1]) return m[1].toLowerCase();
@@ -97,6 +98,7 @@ function decoderFor(label: string | null, fromMeta: boolean): TextDecoder {
 export function decodeBody(bytes: Uint8Array, contentType: string, truncated: boolean): string {
   const fromHeader = headerCharset(contentType);
   const d = fromHeader ? decoderFor(fromHeader, false) : decoderFor(metaCharset(bytes), true);
+  if (isWindows1252Label(d.encoding)) return decodeWindows1252(bytes);
   return d.decode(bytes, { stream: truncated });
 }
 

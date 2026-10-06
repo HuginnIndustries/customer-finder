@@ -713,3 +713,11 @@ with no `execArgv`.
    contacts service; they now add a step + warning ("<url> skipped (timeout)") and the operation continues. The
    overrun is forced by a test-only extractor fixture (`spin-extractor.mjs`, busy loop on a marker) rather than by
    htmlparser2's slow deep-nesting path.
+10. *CI follow-up (commit after MS11): windows-1252 on Node 22.19.0.* The MS11 push failed CI on Node 22.19.0 only
+    (run 37448527606, T-GATE-09): that runtime's `TextDecoder("windows-1252")` decodes 0x80–0x9F as C1 controls
+    (`“` came out as U+0093); Node 24.21.0 and 22.22.3 decode per WHATWG. `domain/text` now has
+    `decodeWindows1252` (the WHATWG table for 0x80–0x9F) and `isWindows1252Label` (every WHATWG label of that
+    encoding, incl. `latin1` / `iso-8859-1` / `us-ascii`); the gate's charset decode and `<meta>` sniff, the CSV-import
+    fallback decode (MS18, `decodeCsvBytes`) and the tabular reader's `latin1` / `windows-1252` artefacts (MS18) all
+    use it, so imports of cp1252 lists and NCES latin1 files decode the same on every supported Node. +2 unit tests;
+    suite total 320.

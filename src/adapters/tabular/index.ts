@@ -8,6 +8,7 @@ import path from "node:path";
 import { pipeline, Readable } from "node:stream";
 import { parse } from "csv-parse";
 import yauzl from "yauzl";
+import { decodeWindows1252, isWindows1252Label } from "../../domain/text/index.js";
 import type { Artifact, FileInspection, TabularFailure, TabularReader } from "../../ports/sources.js";
 
 export function tabularError(f: TabularFailure): Error {
@@ -44,6 +45,11 @@ async function openZipEntry(file: string, re: RegExp | undefined): Promise<{ str
 }
 
 async function* decode(source: AsyncIterable<Buffer>, encoding: string): AsyncGenerator<string> {
+  if (isWindows1252Label(encoding)) {
+    // single-byte: every chunk decodes on its own (WHATWG table; see domain/text)
+    for await (const chunk of source) yield decodeWindows1252(chunk);
+    return;
+  }
   const dec = new TextDecoder(encoding);
   for await (const chunk of source) yield dec.decode(chunk, { stream: true });
   const tail = dec.decode();

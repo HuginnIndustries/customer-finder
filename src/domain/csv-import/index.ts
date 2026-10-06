@@ -4,7 +4,7 @@ import { stateCode } from "../catalogue/index.js";
 import { zip5 } from "../dedupe/index.js";
 import type { NormalisedRecord } from "../model/index.js";
 import { finaliseRecord, normaliseRecordWebsite } from "../records/index.js";
-import { normKey } from "../text/index.js";
+import { decodeWindows1252, normKey } from "../text/index.js";
 
 export const CSV_MAX_BYTES = 50 * 1024 * 1024; // 50 MiB (spec-R247, review F25)
 export const CSV_MAX_ROWS = 500_000;
@@ -24,7 +24,7 @@ export function decodeCsvBytes(bytes: Uint8Array): { text: string; encoding: Csv
   try {
     text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
   } catch {
-    text = new TextDecoder("windows-1252").decode(bytes);
+    text = decodeWindows1252(bytes);
     encoding = "windows-1252";
   }
   if (text.charCodeAt(0) === 0xfeff) text = text.slice(1);
