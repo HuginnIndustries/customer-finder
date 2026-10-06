@@ -1031,3 +1031,92 @@ T-OSM-05..08, T-OVP-01..12, T-NPI-01..05, T-KIT-04 real adapters, T-SRC-06 / T-C
 4. *Directory name* `npi-registry` follows the spec-M46 module path (the ring checker's adapter allow-list).
 5. *Wiring.* Overpass, NPI and the OSM importer are constructed by the app container at MS13 (no container exists
    yet); tests construct them through `createTestServices({online})` and `DatasetsService({osm})`.
+
+## Prep (before MS13) — OSM scratch database on better-sqlite3
+
+`src/adapters/osm-extract` (worker and main-thread read-back) moved from `node:sqlite` to `better-sqlite3` (already a
+Locked-Stack runtime pin; loads in worker threads), so the CLI prints no `ExperimentalWarning` on Node 22. The ring
+checker lists `better-sqlite3` for `osm-extract`. All OSM tests unchanged and green; the built `dist/` imports the
+synthetic PBF without a warning (also asserted by the MS13 child-process test). Suite total unchanged (454 + 4 skipped).
+
+## MS13 — CLI shell (v0 complete) — gate closed except T-CLI-06 (→ MS14, recheck N3e) and the MS1 parts
+
+**Modules:** spec-M32 `src/app/` — `container.ts` (the composition root: data directory 0700, instance lock for
+writers / read-only database without lock for readers, store with pre-migration backups into `backups/`, the secret
+store chosen from the stored config **before** `SettingsService.init()` — a missing keychain is a visible state
+(`secretsStatus()`), not a startup failure —, every real adapter built so far: `FetchGate` over the new
+`SystemResolver`, `ThreadWorkerHost` + `WorkerHtmlExtractor`, the three search adapters through the settings
+`SearchFactory`, `NominatimGeocoder`, one `HttpDownloader` per dataset source (its allow-list and
+`cache/<source>/`), the dataset adapters, the OSM region import (`WorkerPbfImporter`, a class-2 downloader whose
+`http` is allowed only for a loopback / LAN extract host), `OverpassSource`, `NpiSource`, `JsonlLogger`; all services;
+crash recovery of `running` search runs and import runs; the persisted re-classification queue
+(`state/reclassify-pending.json`); stale CSV uploads removed; the trash retention timer for long-running shells; the
+secret-backend switch (`setSecretBackend`: move + verify + delete, then the config) and the offline restore),
+`paths.ts`, `lock.ts` (`operation_busy` "customer-finder is running (pid N) — use the web app or stop it"),
+`config-bootstrap.ts` (stored `secrets.backend` read with the settings' pure migration / validation). spec-M33
+`src/cli/` — `main.ts` (process entry: stdio, hidden TTY input for secrets, y/N prompts, SIGINT → cancel and a hard
+exit 130 after 1.8 s), `run.ts` (strict `node:util.parseArgs`, longest-match command table, per-command access,
+operations with progress on stderr, confirmations, `--json`), `output.ts` (exit codes, error mapping, tables),
+`args.ts`, `commands/{settings,catalogue,sources,discovery,pipeline}.ts` — the whole §CLI command surface except
+`serve` / `open` (MS14). New adapters: `adapters/llm-unavailable` (placeholder `LlmClient`, see below),
+`adapters/system/dns-resolver.ts` (`SystemResolver`: `dns.promises.lookup` all/verbatim, raced against the signal),
+`adapters/system/files.ts` (`FsBackupDirectory`, `FilePendingStore` with atomic writes). Testkit: `cli.ts`
+(`CliHarness`: in-process `runCli` over the real container in a temp data dir with an in-memory keychain, one
+MockAgent for every fixed host, a scripted LLM, a fake resolver and the test-only gate dial hook), `memory-keyring.ts`,
+`build-dist.ts` (compiles the app into `node_modules/.cache/…` for child-process tests).
+
+**Tests:** T-CLI-01 (+ the N5 case), T-CLI-02, T-CLI-03 (in-process and with a real SIGINT to the built binary),
+T-CLI-04, T-CLI-05, T-CLI-07, T-CLI-08, T-DS-04 (CLI half), T-LOC-09 (CLI) + T-LOC-01 (CLI form: `plan` makes no
+geocoder request), T-E2E-01, T-E2E-03, T-SEC-01 / T-SEC-02 / T-SEC-03 (CLI e2e scan), the keychain-unavailable
+startup path, the backend switch, the LLM placeholder, `--version` / usage errors of the built entry. 18 new tests;
+suite total 472 passed, 4 skipped. Mutation check: removing the secret registration of `SettingsService.init` is
+killed by the T-SEC scan (a key appears in a report).
+
+**Pending MS1 (D043/D044):** the real pi-ai adapter. Until then the container's `LlmFactory` builds
+`UnavailableLlmClient` (`adapters/llm-unavailable`), whose every call is `config_error` with the new cause
+`not_installed` — "AI provider not ready: AI provider support is not installed in this build yet" (never an empty
+result, C02); MS1 replaces `defaultLlmFactory` in `app/container.ts` (one line) and deletes the module. Gate parts that
+need the real adapter: T-E2E-01's "recorder" (the run uses the scripted FakeLlm; everything else is real: Serper via
+MockAgent, fetch gate to a 127.0.0.1 stub, worker extractor, SQLite, exports, backup) and T-SEC-03's LLM half
+(T-LLM-13, redirects of the LLM client). Both close when MS1 lands.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-CLI-06 (recheck N3e)* compares the CLI with HTTP; the server is MS14, so the test is gated there (the MS13 gate
+   row names it; logged here, run at MS14).
+2. *T-CLI-01/02 without a mode (recheck N5).* Under spec-R053 / R200 a discover without `--mode` and without ready
+   sources is `needs_coverage` (no run row). The CLI tests use the harness default `--mode web` with Serper
+   configured; a separate T-CLI-01 case asserts the no-mode result. `needs_coverage` (and `no_data_source`) exit with
+   **3** (configuration: import data or choose a mode; the coverage actions are printed).
+3. *Exit-code mapping* beyond spec-R185: `validation` errors and confirmations refused without `--yes` → 2 (usage);
+   `config_error`, `needs_coverage`, `no_data_source` → 3; an operation report `failed` with error kind `config_error`
+   (e.g. the LLM placeholder) → 3, other failures → 1; `operation_busy` → 4; `cancelled` → 130; `not_found` /
+   `conflict` / `duplicate` → 1.
+4. *Subcommand reading of §CLI command surface:* the `a | b` notation lists subcommands of the leading word, so the
+   commands are `trash <id>`, `trash restore <id>`, `trash purge <id>`, `trash purge-expired`, `backup [--to]`,
+   `backup restore <file>`, `types map|mapping edit|unmap|restore-builtins`, `sources overpass …`, `sources npi …`,
+   `datasets runs`, `osm import|update|remove`, `records add`.
+5. *Opt-ins without acknowledgement* (`sources overpass public`, `sources npi on`) exit 3 with "Re-run with
+   --acknowledge-policy to acknowledge the Overpass usage policy …" (T-CLI-08) and print the disclosure.
+6. *`secret backend file`* needs `--yes` (or a TTY confirmation) for the plaintext acknowledgement (the API's
+   `acknowledgePlaintext`); switching while the keychain is unavailable moves nothing (there is nothing readable).
+   The switch lives in the container (the only constructor of adapters); the server reuses it at MS14.
+7. *`--resolve`* (discover / plan / coverage / records search) discloses the endpoint, takes the first candidate
+   non-interactively and prints it with the OSM attribution; a geocoder failure keeps the typed text (T-LOC-05).
+8. *Read-only commands on a fresh data directory* create the database (and take the lock for that one run).
+9. *Additive flags* (no spec change in meaning): `profile set --name/--email/--phone`, `usage --group-by`,
+   `list/records search --limit`, `datasets runs --source`, `export … --exclude-osm` (spec-R254), `types add` defaults
+   `--plural` to label + "s", `types suggest --approve` matches suggestion `type_id`s.
+10. *`export prospect <id> --json <file>` / `export all --json <file>`:* `--json` is the global flag, so the file is
+    the trailing positional (or `--file`). CSV exports with OSM values print the share-alike warning and write
+    `<file>.ATTRIBUTION.txt` (spec-R253).
+11. *`datasets update` / `osm update`* re-import every scope with a succeeded run (new
+    `DatasetsService.importedScopes`); the up-to-date checks of MS19 decide what is downloaded. `import csv
+    --mapping <name>` uses the new `CsvImportService.mappingByName`.
+12. *Test Connection classification:* a `config_error` returned by the client (the placeholder) is reported with
+    error kind `config_error` (was `provider_error`).
+13. *Retention timer* runs only in long-running shells (`serve`); the CLI offers `trash purge-expired`.
+14. *Child-process tests* run the built entry: the sources use parameter properties (not type-strippable), so
+    `test/testkit/build-dist.ts` compiles the app into `node_modules/.cache/cf-test-dist-*` (≈ 1 s with TypeScript 7)
+    and removes it afterwards. The child's data directory selects the file secret backend first, so no test touches
+    the developer's keychain.

@@ -196,7 +196,8 @@ export interface LlmRaw {
   status?: number;
   usage?: { input: number; output: number };
 }
-export type LlmConfigCause = "no_provider" | "missing_api_key" | "unknown_model" | "invalid_base_url";
+/** `not_installed`: this build has no LLM adapter yet (placeholder until MS1; adapters/llm-unavailable). */
+export type LlmConfigCause = "no_provider" | "missing_api_key" | "unknown_model" | "invalid_base_url" | "not_installed";
 export type LlmCallResult =
   | { kind: "config_error"; cause: LlmConfigCause; provider?: string }
   | { kind: "raw"; raw: LlmRaw };

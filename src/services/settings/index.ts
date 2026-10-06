@@ -269,7 +269,8 @@ export class SettingsService {
       );
       const result = this.classifyLlmProbe(call, ready.provider, ctx.signal.aborted);
       this.recordLlmUsage(ctx.id, "test_llm", ready.provider, call, result.ok, started, ctx.signal.aborted);
-      return testOutcome(result, result.ok ? null : ctx.signal.aborted ? "cancelled" : "provider_error");
+      const kind = call.kind === "config_error" ? "config_error" : ctx.signal.aborted ? "cancelled" : "provider_error";
+      return testOutcome(result, result.ok ? null : kind);
     });
   }
 

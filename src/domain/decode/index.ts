@@ -53,6 +53,7 @@ export const CONFIG_CAUSE_TEXT: Readonly<Record<LlmConfigCause, string>> = {
   missing_api_key: "missing API key",
   unknown_model: "the model is not known for this provider",
   invalid_base_url: "the base URL is not a valid http(s) URL",
+  not_installed: "AI provider support is not installed in this build yet",
 };
 
 /** Pre-decode classification of a call result (§LLM outcomes rows 1–3 and the unexpected stops). */

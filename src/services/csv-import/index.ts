@@ -214,6 +214,17 @@ export class CsvImportService {
     return out;
   }
 
+  /** A saved mapping chosen by name (CLI `--mapping <name>`), applied to this file's headers. */
+  mappingByName(name: string, headers: readonly string[]): HeaderMapping {
+    const row = this.deps.store.repos.csvMappings.list().find((m) => m.name === name.trim());
+    if (!row) {
+      throw new ServiceError("not_found", `No saved mapping named ${JSON.stringify(name)}`, {
+        fields: [{ path: "mapping", message: "Unknown mapping" }],
+      });
+    }
+    return this.#applySaved(row.mapping, headers);
+  }
+
   /** Saves a mapping by header fingerprint (spec-R248). */
   async saveMapping(name: string, headers: readonly string[], mapping: HeaderMapping): Promise<number> {
     const n = name.trim();

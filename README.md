@@ -7,10 +7,38 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: under construction** on branch `build/v0`: milestones MS0, MS2, MS17, MS3, MS4, MS5, MS6, MS7, MS8, MS9, MS10, MS18, MS11, MS12, MS19, MS20 complete (MS8's T-LLM-10/11 pending MS1; MS18 landed as MS18a–c: offline dataset parsing, CSV import, catalogue mappings, sources-mode discovery, licensing/attribution, type suggestions — on fakes; MS11: the SSRF-safe fetch gate and the worker-thread HTML extractor; MS12: the real search, Nominatim, secret-store and logging adapters — wired into the app with the CLI at MS13; MS19: the real Downloader for public datasets — resume, caps, up-to-date checks, CCD file listing; MS20: the OSM extract importer in a worker thread, and the opt-in Overpass and NPI Registry online sources — adapters tested against stub servers, wired into the app with the CLI at MS13), plus amendment A02 (review fixes F1–F12: shared-host-safe dedupe keys, run finalisation after commit, redaction, atomic restore) (see
-> [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)). The build follows the milestone order in
-> [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md); MS1 (LLM-library gate) is deferred until
-> its pinned dependency clears pnpm's release-age window.
+> **Status: under construction** on branch `build/v0`: **v0 (CLI) is usable** — milestones MS0, MS2–MS13 and
+> MS17–MS20 are complete (see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)): the domain kernel, SQLite store, key-free
+> sources (OpenStreetMap extract, NCES/IPEDS/IRS/USGS datasets, opt-in Overpass and NPI, CSV lists), the SSRF-safe
+> fetch gate, search and Nominatim adapters, OS-keychain secrets, and the `customer-finder` CLI over the real app
+> container (MS13). **AI features are not available yet:** the LLM library milestone (MS1) waits for its pinned
+> dependency to clear pnpm's release-age window; until then every AI call (contact extraction, drafts, type
+> suggestions, web and AI-knowledge discovery) fails visibly with "AI provider support is not installed in this build
+> yet". Next: MS14 (local web server), MS15 (web UI), MS16 (release). The build follows
+> [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md).
+
+## Try it (CLI, pre-release)
+
+From a clone of the repository (Node ≥ 22.19, pnpm via corepack):
+
+```bash
+corepack pnpm@12.9.1 install --frozen-lockfile
+corepack pnpm@12.9.1 build
+export CUSTOMER_FINDER_HOME="$HOME/customer-finder-data"   # optional; default: the platform data directory
+node dist/cli/main.js --help
+node dist/cli/main.js secret backend file --yes              # only if your system has no OS keychain (plaintext 0600 file)
+node dist/cli/main.js datasets import nces_ccd --state KS --yes   # US public schools for Kansas (downloads from nces.ed.gov)
+node dist/cli/main.js osm import KS --yes                    # the Geofabrik Kansas extract (≈ 116 MB), searched offline
+node dist/cli/main.js locate "Emporia, KS"                   # explicit OpenStreetMap Nominatim lookup
+node dist/cli/main.js discover --location "Emporia, KS" --resolve --type school --type church --yes
+node dist/cli/main.js list
+node dist/cli/main.js records search --q valley
+node dist/cli/main.js export prospects --csv prospects.csv
+node dist/cli/main.js backup
+```
+
+`--json` gives machine output on every command; exit codes: 0 ok, 1 failed, 2 usage, 3 configuration, 4 busy, 130
+cancelled. Contact finding, drafts and type suggestions need an AI provider and arrive with MS1.
 
 ## Origin
 

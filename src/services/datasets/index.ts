@@ -466,6 +466,18 @@ export class DatasetsService {
   }
 
   /** Import history, newest first (runs are kept; only CSV undo deletes a run, spec-R239). */
+  /** Scopes with a succeeded import — the targets of "update" (states of a dataset, regions of the OSM extract). */
+  importedScopes(sourceId: string): { states: string[]; regions: string[] } {
+    const states = new Set<string>();
+    const regions = new Set<string>();
+    for (const r of this.deps.store.repos.importRuns.list({ sourceId, limit: 500 })) {
+      if (r.status !== "succeeded") continue;
+      if (typeof r.scope.state === "string") states.add(r.scope.state);
+      if (typeof r.scope.region === "string") regions.add(r.scope.region);
+    }
+    return { states: [...states].sort(), regions: [...regions].sort() };
+  }
+
   history(filter: { sourceId?: string; limit?: number } = {}): ImportRunRow[] {
     const f: { sourceId?: string; limit: number } = { limit: Math.min(Math.max(filter.limit ?? 50, 1), 500) };
     if (filter.sourceId) f.sourceId = filter.sourceId;
