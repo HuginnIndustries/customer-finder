@@ -1,0 +1,50 @@
+sqlite_version 3.53.1
+[PASS] migration applies; user_version = 1
+[PASS] seed: 9 org types incl. 'other'
+[PASS] seed: 22 query templates (v1 P-QT verbatim)
+[PASS] integrity_check ok
+[PASS] foreign_key_check empty
+[PASS] failing migration rolls back: user_version 0
+[PASS] timestamp format ISO-8601 ms Z (2026-10-06T00:40:24.966Z)
+[PASS] org type id must be a slug ('School' rejected)
+[PASS] org type id with dash rejected
+[PASS] user-defined org type accepted (dental_practice)
+[PASS] deleting org type 'other' refused by trigger
+[PASS] run: mode web requires a search provider
+[PASS] run: ai_knowledge must not name a search provider
+[PASS] run: finished status requires finished_at
+[PASS] run: blank location rejected
+[PASS] prospect: unknown type rejected by FK
+[PASS] prospect: blank name rejected
+[PASS] prospect: 'assistant' provenance rejected (D027)
+[PASS] prospect: schemeless website rejected
+[PASS] prospect: javascript: website rejected
+[PASS] prospect: upper-case 'HTTP://' rejected (GLOB is case-sensitive; port-H9 closed)
+[PASS] prospect: 'https://' with empty host rejected
+[PASS] prospect: event_date 2026-02-30 rejected
+[PASS] prospect: event_date 'next Saturday' rejected
+[PASS] prospect: duplicate dedupe_key rejected
+[PASS] deleting an org type still referenced by a prospect is refused (FK)
+[PASS] prospect: status 'converted' settable manually (D027: no customers table)
+[PASS] prospect: converted -> qualified allowed (no convert guard under D027)
+[PASS] prospect: unknown status rejected
+[PASS] no customers table, no customer_id column (D027)
+[PASS] source: duplicate (prospect,url) rejected
+[PASS] contact: second primary rejected
+[PASS] contact: duplicate dedupe key rejected
+[PASS] contact: 'assistant' provenance rejected (D027)
+[PASS] outreach: 'sent' without sent_at rejected
+[PASS] outreach: 'failed' status rejected (no send integration, D027)
+[PASS] outreach: empty subject and body rejected
+[PASS] outreach: llm origin without prompt_version rejected
+[PASS] outreach: 'assistant' origin rejected (D027)
+[PASS] outreach: mark sent with sent_at accepted
+[PASS] deleting a contact detaches its outreach and keeps the recipient snapshot
+[PASS] api_usage: service 'crawl' not in v1 (Crawl4AI deferred)
+[PASS] purge cascades to contacts, outreach and sources
+[PASS] purge keeps the usage ledger row with prospect_id NULL
+[PASS] deleting a run sets prospects.search_run_id NULL
+[PASS] app_config: second row rejected
+[PASS] app_config: invalid JSON rejected
+[PASS] final integrity_check ok
+OVERALL: PASS

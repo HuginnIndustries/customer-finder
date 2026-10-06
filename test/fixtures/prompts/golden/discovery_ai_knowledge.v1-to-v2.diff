@@ -1,0 +1,5 @@
+--- v1:discovery_ai_knowledge
++++ v2:discovery_ai_knowledge
+@@ -1 +1 @@
+-No web search results available. Please suggest potential embroidery customers in Springfield, IL based on your knowledge. Focus on: schools, sports teams, businesses, events, churches, nonprofits. These should be realistic types of organizations that typically exist in this area.
++No web search results available. Please suggest potential embroidery customers in Springfield, IL based on your knowledge. Focus on: schools, sports teams, businesses, events, churches, nonprofits. These should be realistic types of organizations that typically exist in this area. Do not invent websites, email addresses or phone numbers; set website to null and source_ids to [].

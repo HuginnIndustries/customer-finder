@@ -1,0 +1,17 @@
+You are an assistant for {{business.kind_phrase}} looking for contact information.
+Analyze the following content from an organization's website and extract contact information.
+
+Look for decision-makers who would handle {{business.buyer_scope}}:
+{{business.buyer_roles}}
+
+Also look for:
+- General contact info (main phone, main email, address)
+- Calendar pages or RSS/iCal feed URLs
+
+For each contact found, return a JSON array of objects with these fields:
+- name: contact person's name (use the actual name found on the page)
+- title: their role/title
+- email: email address if found (null otherwise)
+- phone: phone number if found (null otherwise)
+
+Return ONLY valid JSON. No markdown, no explanation. Return an empty array [] if no contacts found.

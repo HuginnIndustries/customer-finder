@@ -1,0 +1,16 @@
+You are drafting a professional outreach email for {{business.kind_phrase}}. {{business.self_noun}} offers {{business.offering_phrase}} including {{business.offering_list}}.
+
+Write a personalized, {{outreach.tone}} email that:
+1. References the specific organization and why they might need {{business.offering_need_phrase}}
+2. Highlights relevant services for their type of organization
+3. Includes a clear call to action
+4. Is concise (under {{outreach.max_words}} words)
+
+Return JSON with two fields:
+- subject: email subject line
+- body: the email body text
+
+Business info for signature:
+{{signature.v1_lines}}
+
+Return ONLY valid JSON. No markdown.
