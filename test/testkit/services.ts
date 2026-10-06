@@ -3,8 +3,10 @@
 
 import type { Store } from "../../src/ports/store.js";
 import { CatalogueService } from "../../src/services/catalogue/index.js";
+import { ContactsService } from "../../src/services/contacts/index.js";
 import { DiscoveryService } from "../../src/services/discovery/index.js";
 import { OperationManager } from "../../src/services/operations/index.js";
+import { OutreachService } from "../../src/services/outreach/index.js";
 import { PipelineService } from "../../src/services/pipeline/index.js";
 import { type Config, SettingsService } from "../../src/services/settings/index.js";
 import { TrashService } from "../../src/services/trash/index.js";
@@ -26,6 +28,8 @@ export interface TestServices {
   trash: TrashService;
   extractor: InProcessExtractor;
   discovery: DiscoveryService;
+  contacts: ContactsService;
+  outreach: OutreachService;
   /** LLM factory calls (one per config generation). */
   llmBuilds: number;
   dispose(): void;
@@ -77,6 +81,27 @@ export async function createTestServices(
       catalogue,
       fetcher: c.fetcher,
       extractor,
+      redactor: c.redactor,
+      logger: c.logger,
+    }),
+    contacts: new ContactsService({
+      store,
+      clock: c.clock,
+      ops,
+      usage,
+      settings,
+      catalogue,
+      fetcher: c.fetcher,
+      extractor,
+      redactor: c.redactor,
+      logger: c.logger,
+    }),
+    outreach: new OutreachService({
+      store,
+      clock: c.clock,
+      ops,
+      settings,
+      catalogue,
       redactor: c.redactor,
       logger: c.logger,
     }),

@@ -419,3 +419,33 @@ written when MS1 lands; this milestone's gate closes then.
    `failed`; the transaction rolls back every insert (T-DISC-11).
 
 **Recheck items:** none in scope.
+
+## MS9 — Contacts + outreach
+
+**Modules:** spec-M24 `src/services/contacts` (SM5 under the per-prospect lock: website stage — normalise, homepage
+through the `PageFetcher`, extraction via the `HtmlExtractor` port, exact-origin contact links + path guesses capped at
+`budgets.contactPages`, fetched with the concurrency cap, pages kept with ≥ 100 characters of visible text, feed
+filled when null —; search fallback with the two contact queries; `no_data_source` without an LLM call; `contact@2`
+prompt with `<page>` / `<search_result>` blocks; decoder v2 with verbatim verification; one upsert transaction —
+dedupe key, fill-nulls only, first contact with an email primary, `general` details copied only where null —;
+manual add / edit / delete / set-primary; exported `upsertContacts` / `fillProspectDetails` for the A01 dataset
+contacts of MS18), spec-M25 `src/services/outreach` (generate as an operation, never persisted; recipient rule;
+save with origin / contact / snapshot / prompt version; edit only while `drafted`; delete drafts; SM3 marks;
+`buildMailto` per RFC 6068 with the 1 900-character limit). `domain/model`: error kind `no_data_source` (422).
+
+**Tests:** T-CONT-01..18, T-OUT-01..09, T-TRASH-01, + the 100-character page rule. 29 new tests; suite total 213.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-CONT-03 "schemeless website".* `prospects.website` has a DDL CHECK for `http(s)://`, so a schemeless value
+   cannot be stored; it is normalised to `https://school.example/` on write (spec-R093) and fetched as such. The
+   contact service still normalises defensively and reports "Website is not a valid http(s) URL" for an invalid
+   stored value (never a silent degrade).
+2. *Search fallback with zero results* (both queries succeed empty): the run ends `empty` — "No contacts found (web
+   search returned nothing)" — without an LLM call; if both queries fail it is `failed` with the search error.
+3. *Draft edits and deletes outside `drafted`* are refused with 409 (SM3 lists edit and delete only from `drafted`);
+   `notes` stay editable in every state.
+4. *Generate* takes no lock (spec-R070 names only find-contacts); an unknown `contactId` for the prospect → 404.
+5. *Counts message* of find-contacts: "N new, M updated, K unchanged" (+ ", J skipped (invalid)").
+
+**Recheck items:** none in scope.
