@@ -1547,5 +1547,21 @@ lifecycle scripts at all. The one-line install of the README (clone → frozen p
    incl. download, peak RSS 345 MB vs the research's 19.3 s / 355 MB); the **Texas run is still open** (≈ 0.8–1.5 GB
    RSS estimate, large download) — left for the owner's reference machine.
 5. *Full OS matrix:* pushes run Linux only (D043); the full Linux / macOS / Windows matrix of `check` and
-   `install-check` runs on `workflow_dispatch` / pull requests.
+   `install-check` runs on `workflow_dispatch` / pull requests. This was its **first run on the branch**, and it found
+   three platform issues that predate MS1 / MS16. Each was fixed and the matrix re-run:
+   - **macOS T-SRV-07.** A 2 MiB JSON body got `write ECONNRESET` (Node 24) or hung (Node 22) instead of the 413. The
+     server answered and closed with unread request data, and macOS resets such a connection, which drops the
+     answer. Fix in `server/body.ts`: an over-limit body is read and discarded before the 413 is sent. The drain is
+     bounded (64 MiB, 250 ms idle, 5 s total). Nothing beyond the cap is kept, so T-SRV-14's "nothing kept" still
+     holds. The test client also fails after 2 s instead of hanging when a chunked upload is reset.
+   - **Windows CI setup.** `npm install -g corepack` hit EEXIST on the runner's yarn shim, fixed with `--force`.
+     A bare `corepack` resolved to Node 22.19.0's bundled release, which cannot start pnpm 12, fixed with
+     `npx corepack@0.34.6 enable`.
+   - **Windows `install-check`.** The bin was called as `.cmd.cmd`, and killing the shell left the server holding
+     the database. Both are fixed in the script: `taskkill /T`, and the cleanup is best-effort.
+
+   Result: workflow_dispatch run 37543791477 is **all green**. `check` passed on Linux, macOS and Windows × Node
+   22.19.0 / 24.21.0, and `install-check` passed on Linux, macOS and Windows. Under npm 10 / 11 exactly the two
+   known no-op scripts ran (`@google/genai preinstall`, `protobufjs postinstall`), no compiler ran, and `--version`
+   and `serve` + launch + `/api/v1/session` passed.
 
