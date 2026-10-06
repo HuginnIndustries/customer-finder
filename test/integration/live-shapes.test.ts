@@ -15,7 +15,11 @@ import {
   USGS_LAYERS_V1,
   usgsQueryUrl,
 } from "../../src/adapters/datasets/index.js";
+import { osmElementToRecord } from "../../src/domain/osm/index.js";
+import { toResolvedLocation } from "../../src/services/geocode/index.js";
 import { fixtureBytes, zipStored } from "../helpers/zip.js";
+import { nominatimFixture } from "../testkit/fake-geocoder.js";
+import { seedRecords } from "../testkit/seed-records.js";
 import { createTestServices, type TestServices } from "../testkit/services.js";
 
 const live: TestServices[] = [];
@@ -245,5 +249,42 @@ describe("live shapes (smoke 2026-10-06)", () => {
     expect(t.store.repos.records.countLive("ipeds_hd", { state: "TX" })).toBe(0);
     expect(t.datasets.remove("ipeds_hd", { states: ["KS"] }, { confirm: true })).toMatchObject({ removed: 4 });
     expect(t.store.repos.records.query({ sourceIds: ["ipeds_hd"], includeStale: true })).toEqual([]);
+  });
+
+  it("LIVE-D046-01 the live USGS fire stations merge with their address-less OSM copies; other names stay apart", async () => {
+    const t = await setup();
+    expect((await imp(t, "usgs_structures")).report.status).toBe("succeeded");
+    const usgs = recs(t, "usgs_structures");
+    const s1 = usgs.find((r) => r.name === "Emporia Fire Department Station 1");
+    const s2 = usgs.find((r) => r.name === "Emporia Fire Department Station 2");
+    if (!s1?.lat || !s1.lon || !s2?.lat || !s2.lon) throw new Error("live USGS stations without coordinates");
+    const node = (id: number, lat: number, lon: number, tags: Record<string, string>) =>
+      osmElementToRecord("osm_extract", "node", id, tags, { lat, lon });
+    // as seen live: the OSM copies (imported from GNIS) carry no address; one ≈ 90 m, one ≈ 140 m away
+    seedRecords(t.store, [
+      node(9001, s1.lat + 0.0008, s1.lon, { amenity: "fire_station", name: "Emporia Fire Department Station 1" }),
+      node(9002, s2.lat, s2.lon + 0.0016, { amenity: "fire_station", name: "Emporia Fire Department Station 2" }),
+      node(9003, s1.lat + 0.00009, s1.lon, { amenity: "police", name: "Emporia Police Department" }),
+    ]);
+    const s = await t.discovery.run({
+      location: "Emporia",
+      resolved: toResolvedLocation(nominatimFixture()[0] as Parameters<typeof toResolvedLocation>[0]),
+      types: ["public_safety"],
+      mode: "sources",
+      confirm: true,
+    });
+    if (s.kind !== "started") throw new Error(`not started: ${s.kind}`);
+    const r = await s.done;
+    expect(r.report.status, JSON.stringify(r.report)).toBe("succeeded");
+    const ids = (r.value as { prospectIds: number[] }).prospectIds;
+    const rows = ids.map((id) => {
+      const p = t.store.repos.prospects.get(id);
+      return [p?.name, t.store.repos.prospects.recordsOf(id).length, p?.address ?? null];
+    });
+    expect(rows.sort()).toEqual([
+      ["Emporia Fire Department Station 1", 2, expect.stringContaining("120 East 5th Avenue")],
+      ["Emporia Fire Department Station 2", 2, expect.stringContaining("1427 Industrial Road")],
+      ["Emporia Police Department", 1, null],
+    ]);
   });
 });

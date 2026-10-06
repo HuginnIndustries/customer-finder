@@ -1,9 +1,10 @@
 // spec-M38 domain/records (A01) — NormalisedRecord normalisers (spec §Record normalisation, spec-R238),
-// field-precedence merge, `field_sources` map, prospect fields from a merged group (spec-R204, §Source planner).
-import { stateCode } from "../catalogue/index.js";
+// field-precedence merge, `field_sources` map, prospect fields from a merged group (spec-R204, §Source planner),
+// and the D046 proximity merge rule (matching names within 250 m).
+import { haversineKm, stateCode } from "../catalogue/index.js";
 import { isWebsiteKey, namesMatch, recordMergeKeys, zip5 } from "../dedupe/index.js";
 import type { NormalisedRecord, ProspectProvenance, RecordStatus, SourceId } from "../model/index.js";
-import { collapseWhitespace, normaliseEmail, normalisePhone } from "../text/index.js";
+import { collapseWhitespace, normaliseEmail, normalisePhone, normKey } from "../text/index.js";
 import { normaliseWebsite } from "../url/index.js";
 
 export { normalisePhone, zip5 };
@@ -185,9 +186,68 @@ export function mergeGroup(group: readonly MergeInput[], type: string): Prospect
   return draft;
 }
 
+/** D046: the largest distance at which two records with matching names are the same organisation. */
+export const PROXIMITY_MERGE_M = 250;
+
+/** Great-circle distance in metres (haversine, mean Earth radius). */
+export function distanceM(a: { lat: number; lon: number }, b: { lat: number; lon: number }): number {
+  return haversineKm(a, b) * 1000;
+}
+
 /**
- * Groups records that share a merge key (`host:`, `tel:`, `nz:`), transitively (union-find). Input order is kept
- * inside each group and groups are returned in order of their first member.
+ * D046 proximity rule: both records have coordinates, their normalised names match under the D045 rule (equal or
+ * token-prefix) and they lie within `PROXIMITY_MERGE_M`. A name mismatch never merges, whatever the distance.
+ */
+export function proximityMatch(
+  a: { name: string; lat?: number | null; lon?: number | null },
+  b: { name: string; lat?: number | null; lon?: number | null },
+): boolean {
+  if (a.lat == null || a.lon == null || b.lat == null || b.lon == null) return false;
+  if (!namesMatch(a.name, b.name)) return false;
+  return distanceM({ lat: a.lat, lon: a.lon }, { lat: b.lat, lon: b.lon }) <= PROXIMITY_MERGE_M;
+}
+
+/** Latitude span of `PROXIMITY_MERGE_M` in degrees, rounded up (sweep window; the exact test is `proximityMatch`). */
+const PROXIMITY_LAT_DEG = (PROXIMITY_MERGE_M / 1000 / 6371.0088) * (180 / Math.PI) * 1.001;
+
+/**
+ * Index pairs `[i, j]` (i < j) of records that match under the D046 proximity rule. Records whose names match share
+ * the first normalised name token, so the search is bucketed by that token and swept in latitude order.
+ */
+export function proximityPairs(
+  records: readonly { name: string; lat?: number | null; lon?: number | null }[],
+): [number, number][] {
+  const buckets = new Map<string, number[]>();
+  records.forEach((r, i) => {
+    if (r.lat == null || r.lon == null) return;
+    const first = normKey(r.name).split(" ").find(Boolean);
+    if (!first) return;
+    const b = buckets.get(first);
+    if (b) b.push(i);
+    else buckets.set(first, [i]);
+  });
+  const pairs: [number, number][] = [];
+  for (const bucket of buckets.values()) {
+    if (bucket.length < 2) continue;
+    const byLat = [...bucket].sort((x, y) => (records[x]?.lat as number) - (records[y]?.lat as number));
+    for (let p = 0; p < byLat.length; p++) {
+      const i = byLat[p] as number;
+      const ri = records[i] as { name: string; lat: number; lon: number };
+      for (let q = p + 1; q < byLat.length; q++) {
+        const j = byLat[q] as number;
+        const rj = records[j] as { name: string; lat: number; lon: number };
+        if (rj.lat - ri.lat > PROXIMITY_LAT_DEG) break;
+        if (proximityMatch(ri, rj)) pairs.push(i < j ? [i, j] : [j, i]);
+      }
+    }
+  }
+  return pairs;
+}
+
+/**
+ * Groups records that share a merge key (`host:`, `tel:`, `nz:`) or match under the D046 proximity rule (matching
+ * names within 250 m), transitively (union-find). Input order is kept inside each group and groups are returned in
+ * order of their first member.
  */
 export function groupByMergeKeys<T extends { record: NormalisedRecord }>(items: readonly T[]): T[][] {
   const parent = items.map((_, i) => i);
@@ -226,6 +286,9 @@ export function groupByMergeKeys<T extends { record: NormalisedRecord }>(items: 
       else union(i, j);
     }
   });
+  // D046 proximity key: matching names (D045 rule) AND both coordinates within PROXIMITY_MERGE_M. Matching names
+  // share their first token, so candidates are bucketed by it and swept in latitude order (bounded window).
+  for (const pair of proximityPairs(items.map((it) => it.record))) union(pair[0], pair[1]);
   const groups = new Map<number, T[]>();
   items.forEach((it, i) => {
     const root = find(i);

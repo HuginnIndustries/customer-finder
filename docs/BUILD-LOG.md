@@ -1229,3 +1229,16 @@ offline.
 LIVE-990N-01, LIVE-REMOVE-01/02), the TabularReader contract case "isolated malformed rows skipped …", LIVE-LOC-01 and
 the geocoder contract over the capture, LIVE-OVP-01, LIVE-NPI-01. Each fix was mutation-checked (fix reverted → the
 named test fails, restored by content).
+
+## Prep (before MS15) — D046 proximity merge key (amendment A03)
+
+`src/domain/records`: `PROXIMITY_MERGE_M = 250`, `distanceM`, `proximityMatch` (D045 name rule + both coordinates
+within 250 m) and `proximityPairs` (first-name-token buckets, latitude sweep); `groupByMergeKeys` unions those pairs
+after the key pass, so sources-mode discovery merges the live smoke's dataset + OSM duplicates (fire / police stations,
+the technical college) while a name mismatch never merges. Web-mode / CSV / prospect dedupe: no coordinates exist on
+those candidates in the v1 model → no-op (documented in `docs/spec/amendment-A03-proximity-merge.md`). D046 mirrored
+into `docs/decisions/DECISIONS.md`.
+
+**Tests:** `test/unit/d046-proximity.test.ts` (4 cases) and `LIVE-D046-01` on the live USGS Emporia fixture (no live
+fixture holds an OSM copy — the Overpass capture is `food_drink` — so the OSM side is seeded at the live offsets).
+Mutation: proximity pass removed → the unit merge case and LIVE-D046-01 fail.
