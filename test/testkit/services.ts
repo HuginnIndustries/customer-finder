@@ -3,11 +3,13 @@
 
 import type { Store } from "../../src/ports/store.js";
 import { CatalogueService } from "../../src/services/catalogue/index.js";
+import { DiscoveryService } from "../../src/services/discovery/index.js";
 import { OperationManager } from "../../src/services/operations/index.js";
 import { PipelineService } from "../../src/services/pipeline/index.js";
 import { type Config, SettingsService } from "../../src/services/settings/index.js";
 import { TrashService } from "../../src/services/trash/index.js";
 import { StoreUsageLedger } from "../../src/services/usage/index.js";
+import { InProcessExtractor } from "./fake-extractor.js";
 import { tempDb } from "./temp-db.js";
 import { createTestContainer, type TestContainer } from "./test-container.js";
 
@@ -22,6 +24,8 @@ export interface TestServices {
   catalogue: CatalogueService;
   pipeline: PipelineService;
   trash: TrashService;
+  extractor: InProcessExtractor;
+  discovery: DiscoveryService;
   /** LLM factory calls (one per config generation). */
   llmBuilds: number;
   dispose(): void;
@@ -58,9 +62,24 @@ export async function createTestServices(
   });
   await settings.init();
   if (opts.config) settings.update(opts.config);
+  const catalogue = new CatalogueService({ store });
+  const extractor = new InProcessExtractor();
   Object.assign(s, {
     settings,
-    catalogue: new CatalogueService({ store }),
+    catalogue,
+    extractor,
+    discovery: new DiscoveryService({
+      store,
+      clock: c.clock,
+      ops,
+      usage,
+      settings,
+      catalogue,
+      fetcher: c.fetcher,
+      extractor,
+      redactor: c.redactor,
+      logger: c.logger,
+    }),
     pipeline: new PipelineService({ store, clock: c.clock }),
     trash: new TrashService({ store, clock: c.clock, logger: c.logger }),
     dispose: () => {

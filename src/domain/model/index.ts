@@ -371,3 +371,19 @@ export class ServiceError extends Error {
 export function isServiceError(e: unknown, kind?: ErrorKind): e is ServiceError {
   return e instanceof ServiceError && (kind === undefined || e.kind === kind);
 }
+
+// ---------------------------------------------------------------- resolved location (LOC:1, spec-R046)
+
+/** A chosen Nominatim candidate as stored in `search_runs.location_resolved_json` (spec-R046; A01 bbox + state). */
+export interface ResolvedLocation {
+  osm_type: string;
+  osm_id: number;
+  display_name: string;
+  lat: number;
+  lon: number;
+  short_name: string;
+  /** `[south, north, west, east]`. */
+  boundingbox: [number, number, number, number] | null;
+  /** USPS state code when the candidate is in the US. */
+  state_code: string | null;
+}

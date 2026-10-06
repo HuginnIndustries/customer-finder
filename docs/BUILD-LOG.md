@@ -371,3 +371,51 @@ failure classification, template CRUD. 33 new tests; suite total 157.
 8. *Retention loop* lives in the trash service (clock-driven); the app container (MS13) starts it.
 
 **Recheck items:** none in scope (N3c: the catalogue is now read through the store).
+
+## MS8 — Discovery (web and AI-knowledge modes) — gate pending T-LLM-10/11 → MS1
+
+**Modules:** spec-M23 `src/services/discovery` (plan without network; mode rules — `web` only when chosen and a
+search provider is configured, `ai_knowledge` only when chosen and disclosed, no mode → `mode: null` / run `422
+needs_coverage` until the sources mode of MS18; server-side re-plan and confirmation; configuration refused before any
+call (profile, search, LLM readiness); one discovery at a time; SM4 run: run row inserted at start and finalised
+exactly once in every outcome — an abort finalises it at once, so a hung adapter cannot leave it `running`; searches
+with `budgets.concurrency`, results renumbered `R1..Rn` in plan order; partial / total search failure; empty search →
+no LLM call; `discovery@2` / AI-knowledge prompts; decoder v2; within-run dedupe (first wins, sources merged); trashed
+/ active duplicates; enrichment within `budgets.enrichmentLookups` (official-site query, homepage through the
+`PageFetcher`, links via the `HtmlExtractor` port, feed sniff, never fetching the feed; candidates beyond the budget →
+`skipped_budget` rows); one persistence transaction checked against the signal; interrupted-run recovery; run history
+with spend), spec-M30 `src/services/usage` completed (`aggregateUsage` by service / provider / operation kind / day,
+per-operation summaries, rolling 24 h meter). `services/operations` gained `mapLimit` (bounded concurrency).
+`domain/model` gained `ResolvedLocation` (spec-R046 shape). Store port: `UsageRepo.between`. Testkit:
+`InProcessExtractor` (HtmlExtractor over the pure extractor until the worker host of MS11), discovery wired into
+`test/testkit/services.ts`.
+
+**Tests:** T-DISC-01..23, T-OPS-05, T-SET-07, T-SET-08, + run history / usage aggregation. 27 new tests; suite total
+184. Mutation check: disabling the abort-time run finalisation fails T-DISC-12 (the LLM never answers there).
+
+**Pending (D044):** **T-LLM-10** (usage of a real discovery run through pi-ai against the recorder) and **T-LLM-11**
+(Test Connection and discovery send identical URL / auth header / model through the same `LlmClient`) in their full
+forms need the real `@earendil-works/pi-ai@1.0.4` adapter (MS1, release-age gate). Their service-side halves are
+covered on the fake LLM: token usage reaches `api_usage` from a discovery run (usage test, T-SET-13) and Test
+Connection and discovery share one client per config generation (T-SET-07, `llmBuilds = 1`). Both full tests are
+written when MS1 lands; this milestone's gate closes then.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Configuration errors before a run are refusals, not runs.* Blank location (422), missing profile, web mode
+   without search, and LLM not ready (`config_error`) are thrown before an operation or `search_runs` row exists
+   ("no calls", T-DISC-03/21, T-SET-08). Runs that start always get a row (spec-R054).
+2. *Prompt version of AI-knowledge runs* is stored as `discovery_ai_knowledge@2` (the system prompt is `discovery@2`;
+   the run records the delta that makes the mode).
+3. *Empty search with partial failures* (some queries failed, the rest returned nothing) finishes `empty` with the
+   failures as warnings — no LLM call on zero results (conservative reading of spec-R057).
+4. *Run status when every valid item was a duplicate* is `succeeded` with `inserted 0` (T-DISC-10); `empty` is
+   reserved for a valid empty answer or no search results.
+5. *Enrichment budget:* the first `enrichmentLookups` new candidates (LLM order) get at most one official-site search
+   and one homepage fetch each (estimate: `maxEnrichmentSearches` = `maxFetches` = `enrichmentLookups`); each
+   candidate beyond gets one `skipped_budget` row (`search` if it lacked a usable website, else `fetch`).
+6. *Stored location:* a decoded item without `location` takes the run's location query (used for its dedupe key too).
+7. *Persistence failure* (store fault) reports `internal` "Saving the prospects failed: …" and finalises the run
+   `failed`; the transaction rolls back every insert (T-DISC-11).
+
+**Recheck items:** none in scope.

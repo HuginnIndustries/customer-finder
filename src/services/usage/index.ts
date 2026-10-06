@@ -41,6 +41,56 @@ export class StoreUsageLedger implements UsageLedger {
   }
 }
 
+export type UsageGroupBy = "service" | "provider" | "operation_kind" | "day";
+
+export interface UsageAggregateRow {
+  key: string;
+  requests: number;
+  ok: number;
+  error: number;
+  skipped: number;
+  bytes: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+/** Aggregates over `[since, until)` grouped by service, provider, operation kind or UTC day (GET /api/v1/usage). */
+export function aggregateUsage(
+  store: Store,
+  q: { since: string; until: string; groupBy: UsageGroupBy },
+): UsageAggregateRow[] {
+  const rows = new Map<string, UsageAggregateRow>();
+  for (const e of store.repos.usage.between(q.since, q.until)) {
+    const key =
+      q.groupBy === "service"
+        ? e.service
+        : q.groupBy === "provider"
+          ? `${e.service}:${e.provider}`
+          : q.groupBy === "operation_kind"
+            ? e.operationKind
+            : e.at.slice(0, 10);
+    const r = rows.get(key) ?? {
+      key,
+      requests: 0,
+      ok: 0,
+      error: 0,
+      skipped: 0,
+      bytes: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+    };
+    r.requests++;
+    if (e.outcome === "ok") r.ok++;
+    else if (e.outcome === "skipped_budget") r.skipped++;
+    else r.error++;
+    r.bytes += e.bytes ?? 0;
+    r.inputTokens += e.inputTokens ?? 0;
+    r.outputTokens += e.outputTokens ?? 0;
+    rows.set(key, r);
+  }
+  return [...rows.values()].sort((a, b) => a.key.localeCompare(b.key));
+}
+
 export function summarise(entries: readonly UsageEntry[]): UsageSummary {
   const out: UsageSummary = { requests: 0, byService: {}, inputTokens: 0, outputTokens: 0 };
   for (const e of entries) {

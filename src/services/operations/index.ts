@@ -341,3 +341,25 @@ export class OperationManager {
     });
   }
 }
+
+/**
+ * Runs `fn` over `items` with at most `limit` in flight (spec-R055 `budgets.concurrency`), preserving input order in
+ * the result. Stops starting new items once `signal` aborts (items not started resolve to `undefined`).
+ */
+export async function mapLimit<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T, index: number) => Promise<R>,
+  signal?: AbortSignal,
+): Promise<(R | undefined)[]> {
+  const out: (R | undefined)[] = new Array(items.length).fill(undefined);
+  let next = 0;
+  const worker = async () => {
+    while (next < items.length && !signal?.aborted) {
+      const i = next++;
+      out[i] = await fn(items[i] as T, i);
+    }
+  };
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, items.length)) }, worker));
+  return out;
+}

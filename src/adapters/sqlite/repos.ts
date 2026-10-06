@@ -28,6 +28,7 @@ import type {
   UnitOfWork,
   UsageRepo,
 } from "../../ports/store.js";
+import type { UsageEntry } from "../../ports/usage.js";
 
 type Db = Database.Database;
 type Row = Record<string, unknown>;
@@ -1077,20 +1078,28 @@ function usageRepo(db: Db): UsageRepo {
       return { requests: r.n, bytes: r.bytes };
     },
     forOperation: (operationId) =>
-      (db.prepare("SELECT * FROM api_usage WHERE operation_id = ? ORDER BY id").all(operationId) as Row[]).map((r) => ({
-        operationId: r.operation_id as string,
-        operationKind: r.operation_kind as never,
-        service: r.service as never,
-        provider: r.provider as string,
-        outcome: r.outcome as never,
-        prospectId: (r.prospect_id as number | null) ?? null,
-        searchRunId: (r.search_run_id as number | null) ?? null,
-        inputTokens: (r.input_tokens as number | null) ?? null,
-        outputTokens: (r.output_tokens as number | null) ?? null,
-        durationMs: (r.duration_ms as number | null) ?? null,
-        bytes: (r.bytes as number | null) ?? null,
-        at: r.at as string,
-      })),
+      (db.prepare("SELECT * FROM api_usage WHERE operation_id = ? ORDER BY id").all(operationId) as Row[]).map(toUsage),
+    between: (sinceIso, untilIso) =>
+      (
+        db.prepare("SELECT * FROM api_usage WHERE at >= ? AND at < ? ORDER BY at, id").all(sinceIso, untilIso) as Row[]
+      ).map(toUsage),
+  };
+}
+
+function toUsage(r: Row): UsageEntry & { at: string } {
+  return {
+    operationId: r.operation_id as string,
+    operationKind: r.operation_kind as never,
+    service: r.service as never,
+    provider: r.provider as string,
+    outcome: r.outcome as never,
+    prospectId: (r.prospect_id as number | null) ?? null,
+    searchRunId: (r.search_run_id as number | null) ?? null,
+    inputTokens: (r.input_tokens as number | null) ?? null,
+    outputTokens: (r.output_tokens as number | null) ?? null,
+    durationMs: (r.duration_ms as number | null) ?? null,
+    bytes: (r.bytes as number | null) ?? null,
+    at: r.at as string,
   };
 }
 

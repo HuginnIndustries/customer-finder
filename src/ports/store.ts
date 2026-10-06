@@ -416,6 +416,8 @@ export interface UsageRepo {
   insert(e: UsageEntry, at: Iso): void;
   meter(service: string, provider: string, sinceIso: Iso): { requests: number; bytes: number };
   forOperation(operationId: string): (UsageEntry & { at: Iso })[];
+  /** Entries with `sinceIso <= at < untilIso`, oldest first. */
+  between(sinceIso: Iso, untilIso: Iso): (UsageEntry & { at: Iso })[];
 }
 
 /** The repositories, bound to one connection; inside `transaction` they share its transaction. */
