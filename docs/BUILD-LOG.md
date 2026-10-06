@@ -643,3 +643,73 @@ badges, caveats, the export dialog) are MS15; the CLI forms named in the Module 
 22. *`suggest()` failures before the call* (no profile, no ready provider) are thrown `config_error`s — no operation,
     no LLM call — like discovery; failures of the call are failed operations naming the provider (outcome text of
     §LLM outcomes, never "No new types suggested").
+
+## MS11 — FetchGate + worker host
+
+**Modules:** spec-M14 `src/adapters/fetch-gate` (`FetchGate`: WHATWG parse, http/https only, no userinfo, ports
+80/443, typed host with one trailing dot removed, host-name rules, A/AAAA through the `Resolver` port with **every**
+answer classified by spec-M03 (IPv4-mapped / NAT64 by the embedded IPv4), socket opened only to the first validated
+address by an undici `Agent` whose connector `lookup` returns that address (`Host`/SNI = the hostname), one resolution
+per hop, manual redirects (301/302/303/307/308) re-gated from step 1 with `fetch.maxRedirects` and `https → http`
+refused, `Content-Length` pre-check, streaming byte counter cut at `fetch.maxBytes`, content-type allowlist, connect
+timeout in the connector and a total timeout over the whole call, charset header → `<meta charset>`/`http-equiv` in
+the first 4 096 bytes → UTF-8, fixed `User-Agent: customer-finder/<v> (+local install)`, no cookies or credentials,
+errors and reasons through the redactor, one `api_usage` row per call); spec-M19 worker part
+`src/adapters/system/` — `worker-host.ts` (`ThreadWorkerHost`, the `WorkerHost` port over `node:worker_threads`:
+`resourceLimits`, deadline, cancel, `error` / exit mapping, the promise settles only after the thread has stopped),
+`html-extractor.ts` (`WorkerHtmlExtractor`, the `HtmlExtractor` port: input cap before the copy into the worker,
+64 MB old-generation heap (PH16), the per-page budget as deadline), `html-worker.ts` (worker entry over the pure
+spec-M09 extractor), `worker-protocol.ts`. Testkit: `stub-web-server.ts` (node:http on 127.0.0.1: routes by host +
+path, redirects, drip bodies, announced lengths, request log with peer / local address / headers; `silentTcp()`;
+`stubIsPublic`, `dialTo`, `dialNever`), `worker-host.ts` (the real host with the TS-source `execArgv`),
+`test/fixtures/workers/` (`ts-hooks.mjs`, `spin-extractor.mjs`); `createTestServices` takes `fetcher` / `extractor`
+overrides.
+
+**Tests:** T-GATE-01…T-GATE-12, T-KIT-02 (the shared `PageFetcher` contract on the real gate against the stub
+server), T-OPS-04, T-DOM-10 (in the worker), + the deep-nesting bound, the pre-worker input cap and the host outcome
+mapping (crash / exit code / cancel / overrun). 23 new tests; suite total 318. Mutation check (each guard disabled in
+turn, file restored by content): every-answer check, downgrade, pinned lookup, streaming cap, `Content-Length`
+pre-check, content-type allowlist, hop limit, port rule, per-hop re-gating and the usage row — each is killed by a
+named T-GATE / T-KIT-02 test. `dist/` checked by hand: the built `WorkerHtmlExtractor` runs `dist/.../html-worker.js`
+with no `execArgv`.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Usage attribution (spec §FetchGate step 8 vs the port).* The gate writes the `api_usage` row, but the MS5 port
+   `fetch(url, budgets, signal)` carried no operation. Additive-but-required fourth parameter `ctx: FetchContext
+   {operationId, operationKind, prospectId?, searchRunId?}`; discovery passes `enrich` + the run id, contacts
+   `find_contacts` + the prospect. One row per **call** (not per hop): `ok` / `blocked_gate` / `cancelled` / `error`,
+   provider = host of the requested URL, `bytes` = body bytes read, `durationMs`. `FakePageFetcher` records the
+   contexts but writes no rows (as before).
+2. *Test seams on the gate (spec harness: "a test-only address classifier … only in positive-path tests").*
+   `FetchGateOptions.testOnly` — `classifyResolved` replaces the IP policy for **DNS answers only** (IP-literal URLs
+   always meet the real policy, so the contract suite's `http://127.0.0.1/` stays refused) and `dial` maps port
+   80/443 to the stub's ephemeral port (optionally plain text for an `https:` hop); the socket still goes to the pinned
+   address, and `null` refuses the socket. Test hooks refuse any address other than 127.0.0.1, and negative-path gates
+   use `dialNever`, so even a broken gate cannot open a socket to a public address (found by the mutation run: two
+   mutants had attempted one). The app container (MS13) never sets `testOnly`.
+3. *Hop limit outcome.* More than `maxRedirects` redirects → `{blocked: "too many redirects (more than N)"}` (the
+   6th redirect of T-GATE-04 is refused; five are followed). `FakePageFetcher` was aligned (it returned an
+   `http_status` error).
+4. *Unspecified edges, conservative:* a response without `Content-Type` is refused (`content_type`); a redirect
+   status without `Location` is an `http_status` error; a non-numeric `Content-Length` is ignored (the streaming cap
+   still applies); a `<meta>`-declared UTF-16 decodes as UTF-8 (HTML rule); a body cut at the cap drops its
+   incomplete trailing character; unknown charset labels fall back to UTF-8. HTTP 4xx/5xx with an allowed type are
+   `ok` with their status (contacts already treats ≥ 400 as "not read").
+5. *Timers.* Connect timeout = undici connector `timeout`; total timeout = a real timer aborting the call (also bounds
+   DNS, which the gate races against the signal in case a resolver ignores it). Network timeouts are not on the
+   injected `Clock` (that clock only times `durationMs`).
+6. *Worker host shape.* One thread per run, terminated after the result as well (no pool); the deadline includes thread
+   start-up (conservative bound on the 2 000 ms budget). `ExtractOutcome.ok` gained optional `elapsedMs` (parse time
+   inside the worker).
+7. *T-DOM-10 in the worker.* The < 200 ms bound is asserted on the parse time measured inside the worker; thread
+   start-up (type stripping in tests) is excluded and bounded by the 2 000 ms budget. The 100 000-deep nesting shape
+   of the MS3 note now runs in the worker: `ok` or `timeout` at the budget, never a hang.
+8. *Workers from the TypeScript sources (tests only).* Node ≥ 22.18 strips types; `test/fixtures/workers/ts-hooks.mjs`
+   maps the sources' `.js` specifiers to `.ts`. The extractor picks its sibling entry by its own extension
+   (`html-worker.ts` from `src/`, `html-worker.js` from `dist/`). The worker entry and the domain modules it loads
+   use erasable syntax only.
+9. *T-OPS-04 and contacts.* Sub-pages whose extraction fails (overrun / crash) were silently dropped by the MS9
+   contacts service; they now add a step + warning ("<url> skipped (timeout)") and the operation continues. The
+   overrun is forced by a test-only extractor fixture (`spin-extractor.mjs`, busy loop on a marker) rather than by
+   htmlparser2's slow deep-nesting path.

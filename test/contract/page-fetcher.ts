@@ -1,7 +1,7 @@
 // T-KIT-02 shared contract suite: PageFetcher. Run for FakePageFetcher (MS5) and FetchGate against the stub web
 // server (MS11). `setup` serves the given pages and returns the fetcher plus the base URL of the served site.
 import { describe, expect, it } from "vitest";
-import type { FetchBudgets, PageFetcher } from "../../src/ports/fetch.js";
+import type { FetchBudgets, FetchContext, PageFetcher } from "../../src/ports/fetch.js";
 
 export interface PageSite {
   fetcher: PageFetcher;
@@ -19,12 +19,14 @@ export const CONTRACT_BUDGETS: FetchBudgets = {
   totalTimeoutMs: 15000,
 };
 
+export const CONTRACT_CTX: FetchContext = { operationId: "op-contract", operationKind: "find_contacts" };
+
 export function pageFetcherContract(name: string, setup: PageSiteSetup): void {
   const sig = () => new AbortController().signal;
   describe(`T-KIT-02 PageFetcher contract: ${name}`, () => {
     it("ok page with final URL, hops and byte count", async () => {
       const { fetcher, base } = await setup();
-      const out = await fetcher.fetch(`${base}/page`, CONTRACT_BUDGETS, sig());
+      const out = await fetcher.fetch(`${base}/page`, CONTRACT_BUDGETS, sig(), CONTRACT_CTX);
       expect(out.kind).toBe("ok");
       if (out.kind !== "ok") return;
       expect(out.finalUrl).toBe(`${base}/page`);
@@ -35,7 +37,7 @@ export function pageFetcherContract(name: string, setup: PageSiteSetup): void {
     });
     it("redirects are followed and recorded", async () => {
       const { fetcher, base } = await setup();
-      const out = await fetcher.fetch(`${base}/redirect`, CONTRACT_BUDGETS, sig());
+      const out = await fetcher.fetch(`${base}/redirect`, CONTRACT_BUDGETS, sig(), CONTRACT_CTX);
       expect(out.kind === "ok" && [out.finalUrl, out.hops]).toEqual([
         `${base}/page`,
         [`${base}/redirect`, `${base}/page`],
@@ -53,27 +55,27 @@ export function pageFetcherContract(name: string, setup: PageSiteSetup): void {
         "https://example.com:8443/",
         "file:///etc/passwd",
       ]) {
-        const out = await fetcher.fetch(u, CONTRACT_BUDGETS, sig());
+        const out = await fetcher.fetch(u, CONTRACT_BUDGETS, sig(), CONTRACT_CTX);
         expect(out.kind, u).toBe("blocked");
       }
     });
     it("byte cap: no Content-Length → truncated at the cap; announced above the cap → too_large", async () => {
       const { fetcher, base } = await setup();
-      const big = await fetcher.fetch(`${base}/big`, CONTRACT_BUDGETS, sig());
+      const big = await fetcher.fetch(`${base}/big`, CONTRACT_BUDGETS, sig(), CONTRACT_CTX);
       expect(big.kind === "ok" && [big.truncated, big.bytes <= CONTRACT_BUDGETS.maxBytes]).toEqual([true, true]);
-      const huge = await fetcher.fetch(`${base}/huge`, CONTRACT_BUDGETS, sig());
+      const huge = await fetcher.fetch(`${base}/huge`, CONTRACT_BUDGETS, sig(), CONTRACT_CTX);
       expect(huge.kind === "error" && huge.error).toBe("too_large");
     });
     it("content type outside html / xhtml / text → content_type error", async () => {
       const { fetcher, base } = await setup();
-      const out = await fetcher.fetch(`${base}/pdf`, CONTRACT_BUDGETS, sig());
+      const out = await fetcher.fetch(`${base}/pdf`, CONTRACT_BUDGETS, sig(), CONTRACT_CTX);
       expect(out.kind === "error" && out.error).toBe("content_type");
     });
     it("aborted → cancelled, never rejects", async () => {
       const { fetcher, base } = await setup();
       const ac = new AbortController();
       ac.abort();
-      await expect(fetcher.fetch(`${base}/page`, CONTRACT_BUDGETS, ac.signal)).resolves.toMatchObject({
+      await expect(fetcher.fetch(`${base}/page`, CONTRACT_BUDGETS, ac.signal, CONTRACT_CTX)).resolves.toMatchObject({
         kind: "error",
         error: "cancelled",
       });

@@ -4,6 +4,8 @@
 import path from "node:path";
 import { createDatasetAdapters } from "../../src/adapters/datasets/index.js";
 import { FileTabularReader } from "../../src/adapters/tabular/index.js";
+import type { PageFetcher } from "../../src/ports/fetch.js";
+import type { HtmlExtractor } from "../../src/ports/html.js";
 import type { Store } from "../../src/ports/store.js";
 import { BackupService } from "../../src/services/backup/index.js";
 import { CatalogueService } from "../../src/services/catalogue/index.js";
@@ -39,7 +41,9 @@ export interface TestServices {
   catalogue: CatalogueService;
   pipeline: PipelineService;
   trash: TrashService;
-  extractor: InProcessExtractor;
+  extractor: HtmlExtractor;
+  /** The PageFetcher the services use (the container's fake unless `opts.fetcher`). */
+  fetcher: PageFetcher;
   discovery: DiscoveryService;
   contacts: ContactsService;
   outreach: OutreachService;
@@ -72,7 +76,14 @@ export const TEST_PROFILE = {
 };
 
 export async function createTestServices(
-  opts: { container?: TestContainer; file?: boolean; config?: (c: Config) => void } = {},
+  opts: {
+    container?: TestContainer;
+    file?: boolean;
+    config?: (c: Config) => void;
+    /** Real adapters from MS11 on: the FetchGate and the worker extractor. */
+    fetcher?: PageFetcher;
+    extractor?: HtmlExtractor;
+  } = {},
 ): Promise<TestServices> {
   const c = opts.container ?? createTestContainer();
   const db = await tempDb({ memory: !opts.file });
@@ -98,7 +109,8 @@ export async function createTestServices(
   if (opts.config) settings.update(opts.config);
   const pending = new MemoryPendingStore();
   const catalogue = new CatalogueService({ store, ops, pending, logger: c.logger });
-  const extractor = new InProcessExtractor();
+  const extractor = opts.extractor ?? new InProcessExtractor();
+  const fetcher = opts.fetcher ?? c.fetcher;
   const backups = new TempBackupDirectory(path.join(db.dir, "backups"));
   const reader = new FileTabularReader();
   const overpass = new FakeProspectSource("osm_overpass");
@@ -132,6 +144,7 @@ export async function createTestServices(
     settings,
     catalogue,
     extractor,
+    fetcher,
     discovery: new DiscoveryService({
       store,
       clock: c.clock,
@@ -139,7 +152,7 @@ export async function createTestServices(
       usage,
       settings,
       catalogue,
-      fetcher: c.fetcher,
+      fetcher,
       extractor,
       redactor: c.redactor,
       sources,
@@ -152,7 +165,7 @@ export async function createTestServices(
       usage,
       settings,
       catalogue,
-      fetcher: c.fetcher,
+      fetcher,
       extractor,
       redactor: c.redactor,
       logger: c.logger,

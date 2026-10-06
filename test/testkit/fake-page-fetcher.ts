@@ -3,7 +3,7 @@
 // shape of outcomes as the real FetchGate (MS11); DNS and sockets are out of scope for the fake.
 import { classifyIp } from "../../src/domain/ip-policy/index.js";
 import { parseHttpUrl, refusedHostName } from "../../src/domain/url/index.js";
-import type { FetchBudgets, FetchOutcome, PageFetcher } from "../../src/ports/fetch.js";
+import type { FetchBudgets, FetchContext, FetchOutcome, PageFetcher } from "../../src/ports/fetch.js";
 import type { Resolver } from "../../src/ports/resolver.js";
 
 export interface FakePage {
@@ -17,6 +17,8 @@ export interface FakePage {
 
 export class FakePageFetcher implements PageFetcher {
   readonly requests: string[] = [];
+  /** The usage context of every call (the real gate writes one `api_usage` row per call from it). */
+  readonly contexts: (FetchContext | undefined)[] = [];
   readonly #pages = new Map<string, FakePage>();
   constructor(
     pages: Record<string, FakePage | string> = {},
@@ -29,7 +31,8 @@ export class FakePageFetcher implements PageFetcher {
     this.#pages.set(new URL(url).href, typeof page === "string" ? { body: page } : page);
     return this;
   }
-  async fetch(url: string, budgets: FetchBudgets, signal: AbortSignal): Promise<FetchOutcome> {
+  async fetch(url: string, budgets: FetchBudgets, signal: AbortSignal, ctx?: FetchContext): Promise<FetchOutcome> {
+    this.contexts.push(ctx);
     const hops: string[] = [];
     let current = url;
     for (let hop = 0; ; hop++) {
@@ -64,7 +67,7 @@ export class FakePageFetcher implements PageFetcher {
       if (!page) return { kind: "error", error: "network", message: `no route to ${p.url.href}` };
       if (page.redirect) {
         if (hop >= budgets.maxRedirects)
-          return { kind: "error", error: "http_status", message: "too many redirects", status: page.status ?? 302 };
+          return { kind: "blocked", reason: `too many redirects (more than ${budgets.maxRedirects})` };
         current = new URL(page.redirect, p.url.href).href;
         continue;
       }

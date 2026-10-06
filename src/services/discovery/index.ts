@@ -890,6 +890,7 @@ export class DiscoveryService {
                 totalTimeoutMs: cfg.fetch.totalTimeoutMs,
               },
               ctx.signal,
+              { operationId: ctx.id, operationKind: "enrich", searchRunId: runId },
             );
             if (page.kind === "ok") {
               const ex = await this.deps.extractor.extract(

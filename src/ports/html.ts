@@ -4,7 +4,11 @@ import type { ExtractOptions, PageText } from "../domain/heuristics/html.js";
 export type { ExtractOptions, PageText };
 
 export type ExtractOutcome =
-  | { kind: "ok"; page: PageText }
+  | {
+      kind: "ok";
+      page: PageText /** Parse time measured inside the worker (excludes thread start-up). */;
+      elapsedMs?: number;
+    }
   | { kind: "error"; error: "timeout" | "crash" | "cancelled"; message: string };
 
 export interface HtmlExtractor {

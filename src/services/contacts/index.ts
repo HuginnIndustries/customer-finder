@@ -210,6 +210,11 @@ export class ContactsService {
           ctx.signal,
         );
         for (const f of fetched) {
+          if (f && !f.ok && f.warn) {
+            // an extractor overrun / crash skips the page with a warning; the operation continues (T-OPS-04)
+            steps.push({ step: "website", outcome: "warning", message: f.message });
+            warnings.push(f.message);
+          }
           if (
             f?.ok &&
             codePointLength(f.page.content) >= MIN_PAGE_TEXT &&
@@ -410,9 +415,13 @@ export class ContactsService {
     url: string,
     budgets: FetchBudgets,
     cfg: Config,
-    _prospectId: number,
-  ): Promise<{ ok: true; finalUrl: string; page: PageText } | { ok: false; message: string }> {
-    const r = await this.deps.fetcher.fetch(url, budgets, ctx.signal);
+    prospectId: number,
+  ): Promise<{ ok: true; finalUrl: string; page: PageText } | { ok: false; message: string; warn?: boolean }> {
+    const r = await this.deps.fetcher.fetch(url, budgets, ctx.signal, {
+      operationId: ctx.id,
+      operationKind: "find_contacts",
+      prospectId,
+    });
     if (r.kind !== "ok") {
       const why = r.kind === "blocked" ? `blocked: ${r.reason}` : `${r.error}: ${r.message}`;
       return { ok: false, message: `${url} not read (${redactAndTruncate(this.deps.redactor, why, 200)})` };
@@ -423,7 +432,7 @@ export class ContactsService {
       { maxInputChars: cfg.fetch.maxBytes, maxChars: cfg.fetch.perPageTextChars, budgetMs: PAGE_BUDGET_MS },
       ctx.signal,
     );
-    if (ex.kind !== "ok") return { ok: false, message: `${url} skipped (${ex.error})` };
+    if (ex.kind !== "ok") return { ok: false, message: `${url} skipped (${ex.error})`, warn: ex.error !== "cancelled" };
     return { ok: true, finalUrl: r.finalUrl, page: ex.page };
   }
 
