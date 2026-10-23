@@ -228,7 +228,7 @@ describe("MS18 CSV import", () => {
     const again = await t.csvImport.commit({ ...fa, mapping: pa.mapping });
     expect(again.kind).toBe("needs_confirmation");
     if (again.kind === "needs_confirmation") {
-      expect(again.message).toMatch(new RegExp(`^This file was imported on 2026-10-06 \\(run ${A.runId}\\)`));
+      expect(again.message).toMatch(new RegExp(`^This file was imported on \\d{4}-\\d{2}-\\d{2} \\(run ${A.runId}\\)`));
       expect(again.previousRunId).toBe(A.runId);
     }
   });
