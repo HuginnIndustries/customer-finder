@@ -1,0 +1,5 @@
+SCHOOL_YEAR,NCESSCH,SCH_NAME,LEA_NAME,LEAID,LSTREET1,LSTREET2,LSTREET3,LCITY,LSTATE,LZIP,LZIP4,PHONE,WEBSITE,SY_STATUS_TEXT,UPDATED_STATUS_TEXT,SCH_TYPE_TEXT,CHARTER_TEXT,GSLO,GSHI,LEVEL
+2025-2026,200519000001,Emporia High School,Emporia,2005190,3302 West 18th Avenue,,,Emporia,KS,66801,,(620)341-2365,https://ehs.example/,Open,Open,Regular School,No,09,12,High
+2025-2026,200519000002,Escuela Peñasco Elementary,Emporia,2005190,100 Main Street,,,Emporia,KS,66801,,(620)555-0110,http://601 South Clinton Street,Open,Open,Regular School,No,KG,05,Elementary
+2025-2026,200519000003,Lowther North Middle,Emporia,2005190,200 Elm Street,,,Emporia,KS,66801,,(620)555-0111,lowther.example,Open,Open,Regular School,No,06,08,Middle
+2025-2026,200519000004,Closed Valley School,Emporia,2005190,9 Old Road,,,Emporia,KS,66801,,(620)555-0112,,Closed,Closed,Regular School,No,KG,08,Elementary

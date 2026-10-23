@@ -1,0 +1,16 @@
+{
+  "search_metadata": { "status": "Success" },
+  "organic_results": [
+    { "position": 1, "title": "Lincoln High School", "link": "https://lincoln.k12.example.edu/", "snippet": "Official website." }
+  ],
+  "local_results": {
+    "places": [
+      { "position": 1, "title": "Lincoln High School", "type": "High school", "address": "1 School Rd", "phone": "(217) 555-0100", "links": { "website": "https://lincoln.k12.example.edu/" } },
+      { "position": 2, "title": "Springfield Rec Center", "type": "Recreation center", "address": "3 Park Ave", "website": "https://rec.example.org/" },
+      { "position": 3, "title": "Corner Booster Shop", "type": "Store" }
+    ]
+  },
+  "events_results": [
+    { "title": "Homecoming 5K", "date": { "start_date": "Oct 10", "when": "Sat, Oct 10, 8 AM" }, "address": ["Lincoln HS", "Springfield, IL"], "link": "https://events.example/5k", "description": "Charity run." }
+  ]
+}

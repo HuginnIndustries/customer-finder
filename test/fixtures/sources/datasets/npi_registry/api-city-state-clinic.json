@@ -1,0 +1,73 @@
+{
+ "result_count": 2,
+ "results": [
+  {
+   "number": "1999999901",
+   "enumeration_type": "NPI-2",
+   "basic": {
+    "organization_name": "FLINT HILLS FAMILY CLINIC (FIXTURE)",
+    "authorized_official_first_name": "ROBIN",
+    "authorized_official_last_name": "EXAMPLE",
+    "authorized_official_title_or_position": "ADMINISTRATOR",
+    "authorized_official_telephone_number": "620-555-0130",
+    "status": "A"
+   },
+   "addresses": [
+    {
+     "address_purpose": "MAILING",
+     "address_1": "PO BOX 1",
+     "city": "EMPORIA",
+     "state": "KS",
+     "postal_code": "668010001",
+     "telephone_number": "620-555-0131"
+    },
+    {
+     "address_purpose": "LOCATION",
+     "address_1": "10 HEALTH WAY",
+     "city": "EMPORIA",
+     "state": "KS",
+     "postal_code": "668010002",
+     "telephone_number": "620-555-0132"
+    }
+   ],
+   "taxonomies": [
+    {
+     "code": "261QP2300X",
+     "desc": "Clinic/Center, Primary Care",
+     "primary": true
+    }
+   ],
+   "other_names": [
+    {
+     "organization_name": "FH FAMILY CLINIC",
+     "type": "Doing Business As"
+    }
+   ]
+  },
+  {
+   "number": "1999999902",
+   "enumeration_type": "NPI-1",
+   "basic": {
+    "first_name": "SAM",
+    "last_name": "INDIVIDUAL"
+   },
+   "addresses": [
+    {
+     "address_purpose": "LOCATION",
+     "address_1": "1 HOME ST",
+     "city": "EMPORIA",
+     "state": "KS",
+     "postal_code": "66801",
+     "telephone_number": "620-555-0199"
+    }
+   ],
+   "taxonomies": [
+    {
+     "code": "207Q00000X",
+     "desc": "Family Medicine",
+     "primary": true
+    }
+   ]
+  }
+ ]
+}

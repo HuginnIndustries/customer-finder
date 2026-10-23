@@ -1,0 +1,90 @@
+name: CI
+
+# D043: pushes run Linux x Node 22.19.0/24.21.0 only (conserve private-repo Actions minutes);
+# pull requests and manual runs use the full Linux/macOS/Windows matrix (spec §Implementation Sequence, PH1/PH2).
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: check (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        node: ["22.19.0", "24.21.0"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Enable corepack (pnpm from packageManager)
+        shell: bash
+        run: |
+          npm install --global --force corepack@0.34.6   # --force: Windows runners ship a yarn shim corepack replaces
+          # run the pinned corepack explicitly: on Windows the Node toolcache dir precedes the npm prefix on PATH, so a
+          # bare `corepack` is Node's bundled release (on 22.19.0 it cannot start pnpm 12)
+          npx --yes corepack@0.34.6 enable
+          pnpm --version
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      - name: Install (frozen lockfile, lifecycle scripts as reviewed by allowBuilds)
+        run: pnpm install --frozen-lockfile
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      - name: Check (Biome + tsc --noEmit + Vitest)
+        run: pnpm check
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+  # T-REL-02 (MS16): pack the built package, install it with npm into a fresh prefix (no compiler may run; only the
+  # known no-op scripts of protobufjs / @google/genai may run under npm), `--version`, then `serve --no-open` and the
+  # launch link + /api/v1/session. Needs the registry, so it is a CI job, not a test. Push: Linux only; PR / manual
+  # runs: every OS.
+  install-check:
+    name: install-check (${{ matrix.os }})
+    needs: check
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.19.0"
+      - name: Enable corepack (pnpm from packageManager)
+        shell: bash
+        run: |
+          npm install --global --force corepack@0.34.6   # --force: Windows runners ship a yarn shim corepack replaces
+          # run the pinned corepack explicitly: on Windows the Node toolcache dir precedes the npm prefix on PATH, so a
+          # bare `corepack` is Node's bundled release (on 22.19.0 it cannot start pnpm 12)
+          npx --yes corepack@0.34.6 enable
+          pnpm --version
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      - name: Install (frozen lockfile)
+        run: pnpm install --frozen-lockfile
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      - name: Build
+        run: pnpm build
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+      - name: Install check (T-REL-02)
+        run: node scripts/install-check.mjs
+        env:
+          COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"

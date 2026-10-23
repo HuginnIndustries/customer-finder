@@ -1,0 +1,72 @@
+{
+  "name": "customer-finder",
+  "version": "1.0.0-rc.1",
+  "private": true,
+  "description": "Local-first prospecting for small businesses: key-free sources, contact finding and outreach drafts with your own AI provider.",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/HuginnIndustries/customer-finder.git"
+  },
+  "keywords": [
+    "prospecting",
+    "local-first",
+    "openstreetmap",
+    "sqlite",
+    "cli",
+    "outreach"
+  ],
+  "type": "module",
+  "bin": {
+    "customer-finder": "dist/cli/main.js"
+  },
+  "files": [
+    "dist",
+    "!dist/**/*.map",
+    "LICENSE",
+    "NOTICE",
+    "README.md",
+    "CHANGELOG.md",
+    "SECURITY.md",
+    "docs/privacy.md"
+  ],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "packageManager": "pnpm@12.9.1",
+  "scripts": {
+    "lint": "biome check .",
+    "format": "biome format --write .",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p web/tsconfig.json",
+    "test": "vitest run",
+    "check": "biome check . && tsc --noEmit && tsc --noEmit -p web/tsconfig.json && vitest run",
+    "build": "node -e \"require('node:fs').rmSync('dist',{recursive:true,force:true})\" && tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('src/adapters/sqlite/migrations','dist/adapters/sqlite/migrations',{recursive:true})\" && vite build"
+  },
+  "dependencies": {
+    "@earendil-works/pi-ai": "1.0.4",
+    "@hono/node-server": "2.1.3",
+    "@napi-rs/keyring": "2.1.0",
+    "better-sqlite3": "13.0.3",
+    "csv-parse": "7.0.3",
+    "hono": "4.13.13",
+    "htmlparser2": "12.0.0",
+    "ipaddr.js": "2.5.0",
+    "osm-pbf-parser-node": "1.1.4",
+    "undici": "8.11.2",
+    "yauzl": "3.4.0",
+    "zod": "4.6.5"
+  },
+  "devDependencies": {
+    "@babel/core": "7.29.7",
+    "@biomejs/biome": "2.5.15",
+    "@preact/preset-vite": "2.10.6",
+    "@types/better-sqlite3": "9.6.0",
+    "@types/node": "22.20.5",
+    "@types/yauzl": "3.4.0",
+    "happy-dom": "20.14.5",
+    "preact": "10.29.8",
+    "typescript": "7.0.2",
+    "vite": "8.3.2",
+    "vitest": "5.0.3"
+  }
+}

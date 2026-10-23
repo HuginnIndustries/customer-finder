@@ -1,0 +1,1567 @@
+# Build log — customer-finder
+
+Implementation record against `docs/spec/reimplementation-spec.md` (amendment A01 + review fixes F01–F29), branch
+`build/v0`. One section per milestone: modules built, tests passing, deviations/ambiguities and how they were resolved,
+and the recheck items (`spec-review-A01-recheck.md`, N1–N7) addressed. Orchestrator decision **D043** governs this run:
+MS1 (pi-ai gate) is deferred until `@earendil-works/pi-ai@1.0.4` clears pnpm 12's default 24 h `minimumReleaseAge`
+(after 2026-10-06T21:47Z); the pure milestones proceed in spec order (MS0 → MS2 → MS17 → MS3 → MS4 → MS5 → MS6).
+
+Toolchain used locally: Node v22.22.3, pnpm 12.9.1 via `corepack pnpm` (`packageManager` field), TypeScript 7.0.2,
+Biome 2.5.15, Vitest 5.0.3.
+
+## MS0 — Bootstrap
+
+**Modules / files:** `package.json` (exact pins, `engines`, `packageManager`, `license`), `.npmrc` (`save-exact`,
+`engine-strict`), `.nvmrc` (24.21.0), `pnpm-workspace.yaml` (`allowBuilds` deny map only), `pnpm-lock.yaml`,
+`tsconfig.json` / `tsconfig.build.json`, `vitest.config.ts`, `biome.json` (recommended preset +
+`noDangerouslySetInnerHtml` as error), `NOTICE`, `src/app/paths.ts` (data directory per §Data directory),
+`.github/workflows/ci.yml`, `test/architecture.test.ts`, `test/arch/rings.ts` (pure ring-rule checker),
+`test/unit/app-paths.test.ts`.
+
+**Tests:** T-ARCH-01 (real tree + planted violations for every rule + negative control), T-ARCH-02, T-ARCH-03,
+T-ARCH-04, T-ARCH-05, T-ARCH-07, T-ARCH-08; app/paths unit tests. 13 tests passing.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Runtime dependency count (T-ARCH-08 says 12).* `@earendil-works/pi-ai@1.0.4` (and its `pi-telemetry`) is not
+   installed at MS0: pnpm 12's default 24 h `minimumReleaseAge` rejects it until ≈ 2026-10-06T21:47Z and the repo
+   commits no override (D043, recheck N1 alternative). T-ARCH-08 asserts the 11 other Locked-Stack runtime pins
+   exactly and that 11 + the deferred set = 12; MS1 removes pi-ai from `DEFERRED_RUNTIME` and the test then demands 12.
+   Web-build dev deps (`preact`, `@preact/preset-vite`, `@babel/core`, `vite` as a direct pin, `happy-dom`) are added at
+   MS15, their first consumer (their transitive pins were also too young on 2026-10-06). `vite@8.3.2` is present only
+   transitively through Vitest.
+2. *"Whole lockfile, all platforms" in T-ARCH-08.* The pnpm 12 lockfile (v9) records no build-script flags, so a
+   test cannot see the lifecycle scripts of packages for other platforms without network. Resolution: the test checks
+   every *installed* package's manifest (scripts / `gypfile`) against `allowBuilds`, checks the `allowBuilds` map is
+   exactly the three denials, and the CI matrix's `pnpm install --frozen-lockfile` on Linux/macOS/Windows covers the
+   other platforms (pnpm ≥ 11 fails with `ERR_PNPM_IGNORED_BUILDS` on any unreviewed build script). Note: with pi-ai
+   deferred, `@google/genai` and `protobufjs` are not in today's tree; their denials stay so MS1 needs no policy edit.
+   `fsevents@2.3.3` (macOS, optional, via Vite) is in the lockfile.
+3. *Release-age override detection (recheck N1).* T-ARCH-08 refuses any `minimumReleaseAge*` key, including
+   `minimumReleaseAgeExclude`, in `pnpm-workspace.yaml` or `.npmrc` (comment lines ignored; the detector is proven
+   on planted keys). The lockfile was resolved under pnpm's default policy (never `minimumReleaseAge: 0`); pnpm wrote
+   no exclusion because no pin in today's set is younger than 24 h. `CI=true pnpm install --frozen-lockfile` from an
+   empty `node_modules` exits 0.
+4. *Ports importing ports.* The ring rule says "ports imports domain types only"; `ports/sources.ts`
+   (`DatasetAdapter.join(store: RecordsRepo …)`) needs the store port's types. The checker allows ports → ports and
+   ports → domain, **type-only** in both cases (a value import from a port fails).
+5. *Service built-in ban.* "no `node:fs/net/http`" is enforced as fs, fs/promises, net, http, https, http2, dgram, dns,
+   dns/promises, tls (the network/file family; conservative reading).
+6. *CI pnpm.* CI installs `corepack@0.34.6` (the version verified locally) before `corepack enable` so the pinned
+   pnpm 12.9.1 is fetched by the same corepack release on Node 22.19.0 and 24.21.0.
+7. *TypeScript 7.0.2 (spec-SP7).* `tsc -p tsconfig.build.json` emits `dist/` correctly for the MS0 tree; no fallback to
+   6.x needed so far.
+
+**Recheck items:** N1 handled (no `minimumReleaseAge*` key; detector test; frozen install verified). N2–N7 not touched
+by MS0.
+
+## MS2 — Domain I
+
+**Modules:** spec-M01 `src/domain/model` (enums mirroring the DDL CHECK lists, `OperationReport`, `SearchResult` /
+`SearchOutcome`, `LlmRaw` / `LlmCallResult` / `LlmOutcome<T>`, A01 `SearchArea` / `NormalisedRecord` /
+`SourceOutcome`, coverage statuses, SM1/SM3 transition functions, SM4/SM6 state lists), spec-M02 `src/domain/url`,
+spec-M03 `src/domain/ip-policy`, spec-M04 `src/domain/redact`, spec-M05 `src/domain/text`, spec-M06
+`src/domain/dedupe`; plus `src/domain/heuristics/denylist.ts` (the denylist part of spec-M09).
+
+**Tests:** T-DOM-01, T-DOM-02, T-DOM-03, T-DOM-04 (+ A01 record merge keys), T-DOM-05, T-DOM-11, T-DOM-12, T-DOM-13,
+T-DOM-16, T-DOM-17, text normalisers. 12 new tests; suite total 25.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-DOM-05 gated at MS2, but the denylist belongs to M09 (MS3).* Built the denylist (data + host/dot-suffix matcher)
+   at MS2 as `src/domain/heuristics/denylist.ts`; the rest of M09 lands in MS3. No later test changes.
+2. *Domain types also named in `ports`.* `NormalisedRecord`, `SearchArea`, `SourceOutcome`, `LlmRaw`, `LlmCallResult`
+   are defined in `domain/model` (domain code — M11, M38 — needs them and may not import ports); `src/ports/*` (MS5)
+   re-exports them, keeping the shapes of §ProspectSource port / §LLM protocol.
+3. *IP policy is a superset of the spec list.* Besides every range of §FetchGate step 3 (each tested), anything
+   `ipaddr.js` does not class as ordinary `unicast` is refused (e.g. IPv6 6to4 `2002::/16` and Teredo, which can tunnel
+   to non-public IPv4; IPv4 AS112/AMT). Zone ids (`fe80::1%eth0`) and non-literals are refused. Both public examples of
+   T-DOM-12 pass. Conservative for an SSRF gate.
+4. *Redactor parameter set.* Credential query/form parameters redacted wherever they appear: `api_key`, `apikey`,
+   `key`, `token`, `access_token`, `auth_token` (spec names `api_key=`/`key=`/`token=`; the others are conservative
+   additions). Secret variants covered: raw, `encodeURIComponent`, form-encoded (`+`), `encodeURI`, JSON-escaped.
+   Errors are redacted including their `cause` chain and stack.
+5. *`tel:` merge key.* An 11-digit NANP number with leading `1` is keyed without it (`+16203412365` and
+   `(620) 341-2365` both → `tel:6203412365`), otherwise the record normaliser's `+1…` form would never meet a raw
+   10-digit phone. Keys still require ≥ 10 digits.
+6. *Prospect key with an invalid website* falls back to the name key (an invalid website is never stored, spec-R093).
+
+**Recheck items:** none touched.
+
+## MS17 — Source domain (pure, A01)
+
+**Modules:** spec-M37 `src/domain/catalogue` (zod selector grammar per source, `validateSelector` with field errors,
+OSM import key set + `man_made=works` / `place=farm`, literal `name_regex` matcher, `matchSelector` /
+`classifyRecord`, coverage-status rules and area requirements, US state ↔ USPS table), spec-M38
+`src/domain/records` (record name/website/phone/email/ZIP/state/status normalisers, `finaliseRecord`,
+`groupByMergeKeys` (transitive over `host:`/`tel:`/`nz:`), `mergeGroup` with precedence, primary record and
+`field_sources`), spec-M39 `src/domain/osm` (import predicate, tag mapping, GNIS / chain flags, bbox centre, Overpass
+QL builder, `/api/status` parser, area-id rule, ODbL constants and URL builders, Geofabrik region rules), spec-M40
+`src/domain/csv-import` (UTF-8 → windows-1252 decode with BOM strip, delimiter sniff, header synonyms + value
+sniffing, header fingerprint, row → record with `csv:<run>:row:<n>` keys, within-file dedupe, type-value mapping).
+
+**Tests:** T-OSM-04 (pure mapping + import predicate over the fixture tags), T-DS-06 (pure normalisers + pure merge),
+T-CAT-06 (selector validation, pure part; all 98 seeded selectors validate; the 19 spec-ddl reference classification
+cases), T-CAT-12 (pure part, incl. 100 000 × 200-char linear scan), T-CSV-02 (pure suggestions), plus CSV sniffing /
+row → record over the user-list fixtures, the Overpass QL builder against the probe's committed example query,
+the status parser against both status fixtures, and coverage-status rules. 11 new tests; suite total 36.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Fixture tags for T-OSM-04 at MS17.* The PBF parser is an adapter (MS20), so the pure test uses the node/way tags
+   exactly as `test/fixtures/probes/spec-sources/build_fixtures.py` writes them (copied into the test). The real
+   parse is T-OSM-02 at MS20.
+2. *Expected phone values.* The spec's `+162****0102` / `+162****2365` are masked in the document; the normaliser
+   rule (10 digits → `+1…`) gives `+16205550102` / `+16203412365`, which the tests assert.
+3. *Codes conventions for the matcher* (the spec defines selector JSON, not the record `codes` keys): OSM = all tags;
+   `nces_ccd` `{file, level}`; `nces_pss` `{level}`; `ipeds_hd` `{sector}`; `irs_bmf` `{ntee, subsection,
+   classification, foundation, filing_req}`; `usgs_structures` `{layer, fcode}`; `npi_registry` `{taxonomy_query}` —
+   the same keys the spec-ddl probe's reference classifier uses. The adapters (MS18/MS19) write these keys.
+4. *Selector strictness.* Selectors are strict objects (unknown fields → 422), `irs_bmf` needs at least one positive
+   criterion (an `exclude_ntee_prefix` alone is refused), `ipeds_hd` `sector` 0–9, USGS layers limited to the v1 set.
+   `osm_overpass` accepts any well-formed tag (spec-R214); `and` / `exclude_values` lists are capped (5 / 50).
+5. *Coverage-status precedence* (not stated by the spec): `disabled` → `needs_opt_in` (an opt-in source that is not
+   enabled) → `needs_area` → `not_imported` (local sources only) → `ready`. Area requirements: datasets need a state;
+   the OSM extract needs a bbox or a state; Overpass needs a relation id or a bbox; NPI needs city + state; CSV lists
+   are never blocked on area.
+6. *Overpass QL details not shown in the example:* `*` values → `["k"]`; `exclude_values` → `["k"!~"^(…)$"]`;
+   `name_regex` → `["name"~"…",i]` with `.` escaped; bbox coordinates rounded to 7 decimals. The canonical line order
+   (de-duplicated, sorted) reproduces the probe's example byte-for-byte.
+7. *CSV header fingerprint canonical form:* SHA-256 (WebCrypto global, no `node:*` import) of
+   `JSON.stringify(sorted lower-cased trimmed headers)`; the spec fixes only "SHA-256 of the sorted lower-cased
+   headers".
+8. *Region refusal:* whole-continent and `north-america/us` paths are refused with "Choose a state".
+9. M38 imports the state table from M37 (both pure domain, same milestone); the inventory lists M38 → M02/M05/M06.
+
+**Recheck items:** none touched.
+
+## MS3 — Domain II
+
+**Modules:** spec-M07 `src/domain/planner` (web plan: fair round-robin, cap, estimate; AI-knowledge estimate;
+confirmation rule; A01 sources plan with per-type coverage, local / online query lists and estimate),
+spec-M08 `src/domain/search-normalise` (P3.1 mapping verbatim, cap across sections, drift, error envelopes, HTTP
+status classes), spec-M09 `src/domain/heuristics` (scorer + `pickOfficialSite`, feed sniff incl. markdown link
+lists, contact-page URLs, contact / official-site queries, streaming HTML → text extractor core `html.ts`).
+Fixtures added: `test/fixtures/search/{serper,serpapi,google-cse}/all-sections.json` (synthetic, per the spec's
+"synthetic until spec-PP1"), `test/fixtures/html/{footer-contacts,homepage-links,multi-byte,malformed-100k}.html`.
+Test helper `test/helpers/catalogue.ts` reads the seeded catalogue by applying the real migration to `:memory:`.
+
+**Tests:** T-DOM-06, T-DOM-07, T-DOM-08, T-DOM-09, T-DOM-10 (in-process part), T-DOM-14 (+ sources-plan part),
+T-DOM-15, T-SRCH-04, T-SRCH-05, T-SRCH-06, T-SRCH-07 (pure parts). 12 new tests; suite total 48.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Malformed 100 000-char input.* The analysis workspace's `sem-html-extract` input is not in the repo; a
+   deterministic synthetic malformed document (unclosed tags, stray `<`, broken comments/CDATA, unterminated
+   attributes) is committed as `test/fixtures/html/malformed-100k.html`. A 50 000-deep unclosed `<div>` input is also
+   timed.
+2. *Hidden content and harvesting.* `mailto:`/`tel:` are harvested from every **rendered** element of the whole
+   document (header/footer included, fixing M1.5); links inside hidden subtrees are not harvested, so hidden
+   injected addresses never reach the prompt (T-DOM-09 asserts it). `svg`, `math`, `iframe`, `object` and
+   `<input type=hidden>` are also dropped. Whitespace: runs of spaces collapse to one, block boundaries become single
+   newlines.
+3. *Feed URLs.* `webcal:` links are stored as `https:` (the DDL requires http(s) for `calendar_feed_url`).
+4. *Contact URLs* exclude the homepage itself and non-http(s) hrefs; the cap (`budgets.contactPages`) applies to found
+   links + guesses together.
+5. *Search URL values* are kept as given (only empty → `null`); website provenance is enforced later by decoder v2
+   against the sourced-host set.
+6. *Sources-plan estimate:* Overpass = 1 call when ready, NPI = 6 pages per tile, capped by
+   `budgets.onlineSourceQueries`; enrichment = `enrichmentLookups` searches (only with a search provider) +
+   `enrichmentLookups` homepage fetches; `llmCalls` 0. Coverage lists every enabled mapping's source (including
+   disabled / opt-in ones, for T-CAT-08) in mapping sort order; types without a mapping get `no_mapping` + "no
+   structured source"; types with no ready source get the five spec-R201 actions.
+7. *CI follow-up (commit after MS4):* the MS3 push failed CI (run 37432197651) on an extra, non-spec assertion of
+   T-DOM-10 — a 50 000-deep unclosed `<div>` input took 600 ms on the runner. Cause: htmlparser2 12.0.0 keeps its
+   open-element stack with `Array#unshift`, which is superlinear on deep nesting (local: 12 500 → 19 ms, 50 000 →
+   955 ms). The spec's T-DOM-10 input (malformed 100 000 chars, < 200 ms) passes on CI. The extra check now asserts
+   completion on 10 000-deep input only; the worker's 2 000 ms per-page budget (spec-R130, MS11) is the bound for
+   the deep-nesting shape and must be exercised with it there.
+8. *Recheck N3c* applied in the test harness: the seeded catalogue is loaded by applying `0001_init.sql` directly
+   (also used at MS4 for T-SUG-01 / T-PRM-13).
+
+**Recheck items:** N3(c) addressed (test helper).
+
+## MS4 — Prompts + decoder
+
+**Modules:** spec-M10 `src/domain/prompts` (single-pass fail-closed engine, `deriveSlots` from the business profile
+and catalogue, shipped `discovery@2` / `discovery_ai_knowledge@2` / `contact@2` / `outreach@2` / `suggest_types@1`
+templates in `templates.ts`, user-message builders with untrusted-block escaping, prompt registry with delta ids and
+diff-hunk counts), spec-M11 `src/domain/decode` (JSON extraction, generic `decodeWith` classifier per §LLM outcomes,
+discovery / contact / outreach / suggest_types decoders, verbatim-verification of contacts, outcome messages).
+`docs/prompts-changelog.md` added. `.gitattributes` added (LF everywhere; `test/fixtures/**` never converted, so the
+byte-exact oracles survive a Windows checkout). Test helpers: `test/helpers/udiff.ts` (a port of Python
+`difflib.unified_diff(n=0)`, the probe's tool), embroidery slot values moved to
+`test/fixtures/prompts/embroidery-slots.json`.
+
+**Tests:** T-PRM-01..04 (v1 byte-for-byte), T-PRM-05 (shipped text = spec text; golden SHA-256), T-PRM-06 (the
+committed `.v1-to-v2.diff` files recomputed exactly; every hunk mapped to a registry delta), T-PRM-07..10, T-PRM-11
+(on `src/`), T-PRM-12, T-PRM-13, T-DEC-01..09, T-SUG-01 (system + user goldens), T-SUG-03 (decoder part), T-SUG-04.
+25 new tests; suite total 73.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Engine: "value not expanded" and "no `{{` left after render" (T-PRM-07) conflict when a slot value itself
+   contains `{{`.* Resolution: rendering is single-pass and a `{{` inside a slot value is neutralised to `{ {`; a
+   malformed placeholder in the template throws; a missing slot throws; a literal `}}` is kept.
+2. *T-PRM-11 vs the denylist (spec defect).* T-PRM-11 forbids `spiritshop.com` / `customink.com` in shipped code,
+   while §Web heuristics keeps the v1 denylist (which contains both hosts) verbatim as a data constant (T-DOM-05).
+   Resolution: the T-PRM-11 scan exempts exactly `src/domain/heuristics/denylist.ts` for exactly those two host names;
+   every other term and file is scanned. The same exemption must apply when T-PRM-11 runs on `dist/` at MS16.
+3. *spec-R219 vs `suggest_types@1`.* The rule says profile values appear only inside the escaped
+   `<business_profile>` block, but the shipped template (and its golden) puts `{{business.kind_phrase}}` and
+   `{{business.offering_phrase}}` in the system prompt. Resolution: the template is kept verbatim (golden unchanged)
+   and those two slots are block-escaped (`&`, `<`, `>`) for `suggest_types@1`, so injected markup cannot open or
+   close blocks anywhere (T-SUG-04 asserts both the user message and the system prompt).
+4. *spec-R008 placement of fixture values.* The embroidery golden slot values live in
+   `test/fixtures/prompts/embroidery-slots.json` (not inside test code), together with the test-only
+   `signature.v1_lines` value of recheck N4 (`Business: Stitch & Co\nEmail: hello@stitch.example\nPhone: 555-0100`).
+5. *Outcome details not fixed by the spec:* decoder failures while `stopReason = "length"` all report `truncated`;
+   an object root without the expected array (or an outreach object without non-empty `subject` and `body`) is
+   `unparseable{reason:"root"}`; an `all_items_invalid` outcome has the message "The AI response contained no valid
+   items"; config-error cause texts are defined in `CONFIG_CAUSE_TEXT`.
+6. *Contact verification:* email = case-insensitive substring of the supplied content; phone = its digits (≥ 7, a
+   leading NANP `1` ignored) equal the digits of a phone-like token of the content (not a substring of all digits,
+   which would match across unrelated numbers).
+7. *Website provenance:* a decoded website is kept only when its exact host (lower-cased, trailing dot removed)
+   is a host of this run's results; `www.` variants are not unified (conservative).
+8. *suggest_types decoder counts:* invalid items → `rejected`; dropped queries / tags, duplicates and items beyond 8
+   are reported in `stats`; rationale truncated to 300 code points; a missing / invalid `plural_label` defaults to
+   label + "s".
+
+**Recheck items:** N4 addressed (test-only `signature.v1_lines` fixture value); N3(c) addressed (T-SUG-01 / T-PRM-13
+load the seeded catalogue by applying `0001_init.sql` to `:memory:`).
+
+## MS5 — Ports + testkit
+
+**Modules:** spec-M12 `src/ports/` — `llm`, `search`, `fetch`, `resolver`, `geocoder`, `secrets`, `clock`, `ids`,
+`logger`, `usage`, `html` (HtmlExtractor), `worker` (WorkerHost, review F04), `store` (Store, StoreOpener,
+UnitOfWork and the repositories incl. A01 `RecordsRepo`, `CatalogueRepo`, `ImportRunsRepo`, `SourcesRepo`), A01
+`sources` (ProspectSource, DatasetAdapter, Artifact, Downloader, TabularReader, PbfImporter, RecordSink). Ports import
+domain types only (`import type`; enforced by T-ARCH). spec-M36 `test/testkit/` — `FakeClock`, `SeqIds`,
+`CaptureLogger` (redaction always on, verbose gated), `MemoryUsageLedger`, `MemorySecretStore`, `FakeLlm`,
+`FakeSearch` (recorded fixtures through the real normaliser), `FakeResolver`, `FakePageFetcher` (gate URL rules +
+resolver check), `FakeGeocoder` (Nominatim fixture), `FakeProspectSource`, `FakeDownloader` (fixture set, validators,
+Range/If-Range, truncation, redirects, cap), `osm-synthetic.ts` (the elements of `emporia-synthetic.osm.pbf` and their
+normalised records), `seedRecords()`, test-only `test-container.ts` (no app-container dependency, review F05).
+Shared contract suites in `test/contract/`: T-KIT-01 search, T-KIT-02 page fetcher, T-KIT-03 secret store + geocoder,
+T-KIT-04 prospect source, T-KIT-05 downloader.
+
+**Tests:** T-KIT-01..03 (fakes), T-KIT-04 (FakeProspectSource), T-KIT-05 (FakeDownloader) + 7 harness self-checks
+(incl. the synthetic OSM records = the T-OSM-02 list). 37 new tests; suite total 110.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Downloader failures.* The spec signature is `fetchToCache(url, {maxBytes, signal}): Promise<{path, bytes,
+   sha256}>` and does not say how `needs_confirmation`, refusals and network failures are reported. Kept the signature
+   (rejection on failure) and typed the rejection: an `Error` whose `cause` is a `DownloadFailure {kind, message}`
+   (`needs_confirmation | refused | network | http_status | checksum_mismatch | cancelled`). Additive optional
+   fields: `opts.validator` (stored ETag / Last-Modified for `If-Range`), result `warnings`.
+2. *`LlmRequest` shape* is not spelled out in the spec beyond §LLM protocol; defined as `{promptId, system, user,
+   signal, timeoutMs, maxOutputTokens, temperature?}`. MS1 (pi-ai adapter, deferred per D043) implements it and may
+   extend it additively.
+3. *Repository method sets* are the spec's named repositories with the methods the spec's rules imply
+   (insert-if-new by dedupe key, fill-nulls for contacts, RETURNING ids, stale marking, scope removal, cache hit,
+   run membership). Methods may be added by later milestones; none is removed without a log entry.
+4. *`seedRecords()`* is written against the Store port at MS5; its first real use and test is at MS6 (it needs the
+   SQLite store). *TabularReader contract* (the other half of T-KIT-05) is written at MS18 with the real reader — no
+   fake TabularReader is named by the spec.
+5. *Stub web server.* T-KIT-02 runs against `FakePageFetcher` here; `stub-web-server` (node:http on 127.0.0.1)
+   arrives with FetchGate at MS11, where the same suite runs against it.
+6. *FakePageFetcher Content-Length rule:* pages are served with a Content-Length by default, so a body above the cap
+   is `too_large` without reading (gate step 6); `chunked: true` serves without one (streamed, truncated at the cap).
+
+**Recheck items:** none specific to MS5.
+
+## MS6 — Store
+
+**Modules:** spec-M13 `src/adapters/sqlite/` — `index.ts` (migration loader for `migrations/NNNN_*.sql`, runner:
+each migration in one `BEGIN IMMEDIATE` transaction with `user_version` and, for migration 1, `application_id =
+1129727566` as its last statements; automatic pre-migration backup; refusal of newer / foreign / unmarked-but-non-empty
+databases; SQLite ≥ 3.45.0 check; PRAGMAs `foreign_keys=ON`, `journal_mode=WAL`, `busy_timeout=5000`,
+`synchronous=NORMAL`; single-flight opener; online backup converted to a single rollback-journal file and
+integrity-checked; offline restore with identity checks and a pre-restore backup), `repos.ts` (config, catalogue,
+sources, records incl. FTS5 query / R*Tree prefilter / batched upserts / stale marking / classification / run-membership
+links / scope removal, import runs incl. the online-query cache hit with the review-F08 guard, search runs, prospects,
+contacts, outreach, usage). `build` now copies `src/adapters/sqlite/migrations/` to `dist/` (verified: the built
+module opens a store and seeds 33 types).
+
+**Tests:** T-DB-01, T-DB-02 (all **132** spec-ddl probe cases ported from `probe.py` + `probe_a01.py` and replayed
+through the real store: 48 + 84, asserted by count), T-DB-03..07, plus repository behaviour (seedRecords through the
+real store, records area/FTS/stale/removal, cache hit + guard, prospects/contacts/outreach/runs/usage/config/catalogue
+round-trips, transaction rollback on throw and on abort, backup + restore refusals, read-only open). 13 new tests;
+suite total 123.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Store port: restore moved from `Store` to `StoreOpener.restore(dbPath, candidate, {backupDir})`.* Restore is
+   offline (spec-R101) — no store may be open on the file — so it cannot be a method of an open store. It refuses
+   while the opener holds the file open ("busy").
+2. *Pre-migration backup* (spec-R100) is taken whenever a pending migration meets a database that already has schema
+   objects; a brand-new empty file has nothing to back up. Backups go to `<db dir>/backups/` unless `backupDir` is
+   given (the app passes the data-dir `backups/` at MS13/MS14).
+3. *Foreign database rule:* `application_id` ≠ customer-finder's is foreign; `application_id = 0` is accepted only for
+   an empty database (`user_version 0`, no schema objects) — an unmarked database with tables is refused rather than
+   migrated over.
+4. *Probe port (T-DB-02):* the Python reference selector validator / classifier in `probe_a01.py` is replaced by the
+   real domain module (`validateSelector` + `osmSelectorKept`, `classifyRecord`), which the probe text names as the
+   reference semantics; the same 98 seeded selectors and 19 code cases pass. The probe's `fresh()` connections are
+   real `:memory:` stores opened by the opener (migration runner + PRAGMAs).
+5. *`alt_names`* are stored newline-separated (plain text for FTS5), read back as an array.
+6. *Area query* (records repo): with a bbox → R*Tree prefilter (±1e-4° slack for 32-bit floats) plus an exact
+   lat/lon check, or records without coordinates matching state + (city or ZIP5) (spec-R203); without a bbox →
+   state + city/ZIP only. The source-specific "area satisfied" rules stay in the domain (M37) / LocalRecordSource (MS18).
+7. *`seedRecords()`* writes extract/dataset records as a succeeded `download` run (placeholder Geofabrik URL and the
+   fixture's header timestamp as vintage, as the import-run CHECKs require) and CSV records as a `csv` run; online
+   sources are refused (their records reach runs only through their own query runs, review F08).
+8. *SQLite `fillNulls`* (contacts) compares the row before/after to report whether anything changed (spec-R076: manual
+   values are never overwritten).
+
+**Follow-up commit:** `test/testkit/temp-db.ts` (spec-M36 item that needs M13; recheck N3(b)) + its test → suite
+total 124.
+
+**Recheck items:** N3(b) addressed — the MS5 testkit items that need M13 (`seedRecords()`, `temp-db.ts`) are tested at
+MS6. N3(c) — the catalogue tests from MS3 still read the seed through `test/helpers/catalogue.ts`
+(raw migration on `:memory:`); from MS7 the catalogue service reads it through this store.
+
+## MS7 — Core services
+
+**Modules:** spec-M20 `src/services/operations` (OperationManager: ids, AbortControllers, lock keys — global
+discovery lock, per-prospect locks, the single import/re-classification lock —, progress events with subscribers,
+deadlines per spec-R140/R258 run on the injected clock, final report on cancel/deadline even when the work never
+settles, late-result fencing via the aborted signal + `Store.transaction(fn, signal)`, bounded table 50 / 1 h),
+spec-M21 `src/services/settings` (`config.ts`: zod config schema with every default and bound of §Config object,
+cross-field rules, pure `migrateConfig` v0 → v1; `index.ts`: init / atomic save / hot current config, write-only
+secrets registered with the redactor, one `LlmClient` per config generation from an injected `LlmFactory`, search
+provider from an injected `SearchFactory`, LLM and search Test Connection as operations with `api_usage` rows,
+provider health records), spec-M22 `src/services/catalogue` (types + templates CRUD with spec-R032/R033 invariants,
+planner / prompt views), spec-M26 `src/services/pipeline` (list / filter / stats / get / patch / manual add, SM1,
+URL normalisation), spec-M27 `src/services/trash` (SM2, confirmed purge, retention loop on the injected clock), and
+the store-backed `StoreUsageLedger` of spec-M30 (`src/services/usage`, S0; the rest of M30 is MS8).
+`domain/model` gained `ServiceError` (kind → HTTP status, fields, details) and `OperationReport.error`. Store port:
+`ProspectsRepo.sourcesOf` / `recordsOf`; the prospect `q` filter now also searches description and notes
+(spec-R091). Test helpers: `test/testkit/services.ts` (real services over a temp store + the container fakes),
+`test/fixtures/config/config-v0.json`.
+
+**Tests:** T-OPS-01, T-OPS-02, T-OPS-03, T-OPS-06, T-SET-01, T-SET-02, T-SET-03, T-SET-04, T-SET-06, T-SET-09,
+T-SET-10, T-SET-11, T-SET-12, T-SET-13, T-CAT-01..04, T-PIPE-01..08, T-TRASH-02..05, plus lock refusal, LLM test
+failure classification, template CRUD. 33 new tests; suite total 157.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Config v0.* The spec names a "stored `config_version 0` fixture" without defining v0. v0 is taken to be the
+   pre-A01 draft the spec mentions (no `config_version`, `location.contact`); migration moves it to
+   `network.contact`, A01 sections take defaults. Unknown keys are refused (strict objects); missing keys default.
+2. *Bounds not given by the spec:* `llm.maxOutputTokens` 1–200 000, `fetch.connectTimeoutMs` 1 000–60 000,
+   `fetch.totalTimeoutMs` 1 000–120 000, `npi.cacheTtlDays` 1–365, `privacy.trashRetentionDays` 1–3 650 or null,
+   text fields ≤ 200 code units, profile lists ≤ 12.
+3. *LLM readiness in the service.* spec-R112 places configuration resolution in the adapter (MS1). Settings also
+   resolves it before calling the client (no provider → `no_provider`, no model → `unknown_model`, keyless without
+   base URL → `invalid_base_url`, keyed provider without key → `missing_api_key`), so the same text appears in Test
+   Connection and features whatever adapter is wired. The outcome text for a missing key is now "AI provider not
+   ready: missing API key for <provider>" (T-SET-08 wording; `CONFIG_CAUSE_TEXT.missing_api_key` = "missing API
+   key").
+4. *Search failure text* (test and features): "Web search failed (<provider>): <redacted message>" (spec-R056).
+5. *Health drift count:* `shape_drift` outcomes and `ok` results carrying `driftCount > 0` increment; a clean
+   `ok`/`empty` clears.
+6. *Operation timeout report:* `status: failed`, `error: {kind: "timeout", message: "Timed out after N s"}`; a held lock
+   → `ServiceError("operation_busy")` (409) and nothing starts. Locks are released when the report is final (cancel
+   or deadline included), so a never-settling adapter cannot keep a lock.
+7. *Purge without `confirm: true`* → 422 whose message is the backup notice (`PURGE_CONFIRMATION_TEXT`, T-TRASH-06
+   asserts it at MS10); trash of an already-trashed row and restore of an active row → 409.
+8. *Retention loop* lives in the trash service (clock-driven); the app container (MS13) starts it.
+
+**Recheck items:** none in scope (N3c: the catalogue is now read through the store).
+
+## MS8 — Discovery (web and AI-knowledge modes) — gate closed at MS1 (T-LLM-10/11 full forms)
+
+**Modules:** spec-M23 `src/services/discovery` (plan without network; mode rules — `web` only when chosen and a
+search provider is configured, `ai_knowledge` only when chosen and disclosed, no mode → `mode: null` / run `422
+needs_coverage` until the sources mode of MS18; server-side re-plan and confirmation; configuration refused before any
+call (profile, search, LLM readiness); one discovery at a time; SM4 run: run row inserted at start and finalised
+exactly once in every outcome — an abort finalises it at once, so a hung adapter cannot leave it `running`; searches
+with `budgets.concurrency`, results renumbered `R1..Rn` in plan order; partial / total search failure; empty search →
+no LLM call; `discovery@2` / AI-knowledge prompts; decoder v2; within-run dedupe (first wins, sources merged); trashed
+/ active duplicates; enrichment within `budgets.enrichmentLookups` (official-site query, homepage through the
+`PageFetcher`, links via the `HtmlExtractor` port, feed sniff, never fetching the feed; candidates beyond the budget →
+`skipped_budget` rows); one persistence transaction checked against the signal; interrupted-run recovery; run history
+with spend), spec-M30 `src/services/usage` completed (`aggregateUsage` by service / provider / operation kind / day,
+per-operation summaries, rolling 24 h meter). `services/operations` gained `mapLimit` (bounded concurrency).
+`domain/model` gained `ResolvedLocation` (spec-R046 shape). Store port: `UsageRepo.between`. Testkit:
+`InProcessExtractor` (HtmlExtractor over the pure extractor until the worker host of MS11), discovery wired into
+`test/testkit/services.ts`.
+
+**Tests:** T-DISC-01..23, T-OPS-05, T-SET-07, T-SET-08, + run history / usage aggregation. 27 new tests; suite total
+184. Mutation check: disabling the abort-time run finalisation fails T-DISC-12 (the LLM never answers there).
+
+**Pending (D044):** **T-LLM-10** (usage of a real discovery run through pi-ai against the recorder) and **T-LLM-11**
+(Test Connection and discovery send identical URL / auth header / model through the same `LlmClient`) in their full
+forms need the real `@earendil-works/pi-ai@1.0.4` adapter (MS1, release-age gate). Their service-side halves are
+covered on the fake LLM: token usage reaches `api_usage` from a discovery run (usage test, T-SET-13) and Test
+Connection and discovery share one client per config generation (T-SET-07, `llmBuilds = 1`). Both full tests are
+written when MS1 lands; this milestone's gate closes then.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Configuration errors before a run are refusals, not runs.* Blank location (422), missing profile, web mode
+   without search, and LLM not ready (`config_error`) are thrown before an operation or `search_runs` row exists
+   ("no calls", T-DISC-03/21, T-SET-08). Runs that start always get a row (spec-R054).
+2. *Prompt version of AI-knowledge runs* is stored as `discovery_ai_knowledge@2` (the system prompt is `discovery@2`;
+   the run records the delta that makes the mode).
+3. *Empty search with partial failures* (some queries failed, the rest returned nothing) finishes `empty` with the
+   failures as warnings — no LLM call on zero results (conservative reading of spec-R057).
+4. *Run status when every valid item was a duplicate* is `succeeded` with `inserted 0` (T-DISC-10); `empty` is
+   reserved for a valid empty answer or no search results.
+5. *Enrichment budget:* the first `enrichmentLookups` new candidates (LLM order) get at most one official-site search
+   and one homepage fetch each (estimate: `maxEnrichmentSearches` = `maxFetches` = `enrichmentLookups`); each
+   candidate beyond gets one `skipped_budget` row (`search` if it lacked a usable website, else `fetch`).
+6. *Stored location:* a decoded item without `location` takes the run's location query (used for its dedupe key too).
+7. *Persistence failure* (store fault) reports `internal` "Saving the prospects failed: …" and finalises the run
+   `failed`; the transaction rolls back every insert (T-DISC-11).
+
+**Recheck items:** none in scope.
+
+## MS9 — Contacts + outreach
+
+**Modules:** spec-M24 `src/services/contacts` (SM5 under the per-prospect lock: website stage — normalise, homepage
+through the `PageFetcher`, extraction via the `HtmlExtractor` port, exact-origin contact links + path guesses capped at
+`budgets.contactPages`, fetched with the concurrency cap, pages kept with ≥ 100 characters of visible text, feed
+filled when null —; search fallback with the two contact queries; `no_data_source` without an LLM call; `contact@2`
+prompt with `<page>` / `<search_result>` blocks; decoder v2 with verbatim verification; one upsert transaction —
+dedupe key, fill-nulls only, first contact with an email primary, `general` details copied only where null —;
+manual add / edit / delete / set-primary; exported `upsertContacts` / `fillProspectDetails` for the A01 dataset
+contacts of MS18), spec-M25 `src/services/outreach` (generate as an operation, never persisted; recipient rule;
+save with origin / contact / snapshot / prompt version; edit only while `drafted`; delete drafts; SM3 marks;
+`buildMailto` per RFC 6068 with the 1 900-character limit). `domain/model`: error kind `no_data_source` (422).
+
+**Tests:** T-CONT-01..18, T-OUT-01..09, T-TRASH-01, + the 100-character page rule. 29 new tests; suite total 213.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-CONT-03 "schemeless website".* `prospects.website` has a DDL CHECK for `http(s)://`, so a schemeless value
+   cannot be stored; it is normalised to `https://school.example/` on write (spec-R093) and fetched as such. The
+   contact service still normalises defensively and reports "Website is not a valid http(s) URL" for an invalid
+   stored value (never a silent degrade).
+2. *Search fallback with zero results* (both queries succeed empty): the run ends `empty` — "No contacts found (web
+   search returned nothing)" — without an LLM call; if both queries fail it is `failed` with the search error.
+3. *Draft edits and deletes outside `drafted`* are refused with 409 (SM3 lists edit and delete only from `drafted`);
+   `notes` stay editable in every state.
+4. *Generate* takes no lock (spec-R070 names only find-contacts); an unknown `contactId` for the prospect → 404.
+5. *Counts message* of find-contacts: "N new, M updated, K unchanged" (+ ", J skipped (invalid)").
+
+**Recheck items:** none in scope.
+
+## MS10 — Export + backup + geocode service
+
+**Modules:** spec-M28 `src/services/export` (prospects / contacts CSV with the §Export formats headers, RFC 4180 +
+CRLF + formula guard via `csvWrite`, optional BOM, trashed rows only on request; JSON envelope for one / all
+prospects with `field_sources`, `records` (source, key, vintage), contacts, outreach, web sources and an
+`attribution` array per source with data; `ExportEnvelopeSchema` (zod) for the schema check; `sources` / `licence`
+CSV columns from the linked records), spec-M29 `src/services/backup` (Back up now through `Store.backup` —
+integrity-checked —, last 10 automatic backups kept, manual / pre-migration / pre-restore never pruned; confirmed
+offline restore through the `StoreOpener` port with identity refusals mapped to 422 and "busy" to 409), spec-M31
+`src/services/geocode` (`resolve(text, ctx)`, disclosure text, `canonicalShortName`, `toResolvedLocation` with bbox
+and USPS state, `chooseCandidate` / `editLocation`, failure text of T-LOC-05, `geocode` usage row). New port
+`src/ports/files.ts` (`BackupDirectory`). Testkit: `TempBackupDirectory`, `tempDb().opener`, export / backup /
+geocode (+ a shell-style `resolve` operation wrapper) in `test/testkit/services.ts`.
+
+**Tests:** T-EXP-01..07 (+ automatic-backup retention), T-TRASH-06, T-LOC-01 (service part), T-LOC-05, T-LOC-06.
+12 new tests; suite total 225.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Backup files without `node:fs` in services.* Retention (keep the last 10 automatic backups) needs to list and
+   delete files, which the ring rule forbids in services; a minimal `BackupDirectory` port (dir, pathOf, list,
+   remove) is added. The app (MS13) wires a real directory adapter.
+2. *Geocode service and the operation manager are both S0* (strictly-lower-layer rule), so `GeocodeService` exposes
+   `resolve(text, {id, signal})` and the caller (app container / shells) runs it as the `geocode` operation (30 s,
+   spec-R140). The geocode usage row is written by the service; the Nominatim adapter (MS12) must not write a second
+   row for the same request.
+3. *Restore precedence.* The opener refuses with "busy" while the database is open before it inspects the candidate,
+   so T-EXP-06 checks "busy" with the store open and the three identity refusals offline.
+4. *JSON envelope prospect fields* use the CSV column names (snake_case); contacts / outreach / web sources likewise.
+5. *`sources` CSV cell separator* is `"; "` (the spec's example); `licence` lists the distinct licences of the linked
+   sources. OSM share-alike notice, `.ATTRIBUTION.txt` and `excludeOsmValues` are MS18 (T-LIC-02, T-LIC-06).
+
+**Recheck items:** N3(d) handled — T-LOC-01 is tested in its service form here (no geocoder request from planning or
+running with typed text); the UI / CLI form stays with MS13 / MS15.
+
+## MS18 — (A01) Sources, catalogue mappings, CSV import, type suggestions, offline dataset parsing (on fakes)
+
+MS18 is large (≈ 75 gate tests), so it lands in three sequential sub-commits, each with `pnpm check` green and pushed;
+the last one closes the gate: **MS18a** tabular reader + dataset adapters + datasets service + CSV import, **MS18b**
+catalogue mappings / re-classification / restore, sources service (registry, search area, coverage,
+`LocalRecordSource`, records browser, promotion) and the sources mode of discovery, **MS18c** licensing / attribution
+/ export notices, type suggestions and the remaining gate tests. No network in any test: dataset adapters run on the
+`FakeDownloader` with the committed fixtures and real parsing (csv-parse 7.0.3, yauzl 3.4.0 — already pinned at MS0).
+
+### MS18a — TabularReader, dataset adapters, datasets service, CSV import
+
+**Modules:** spec-M42 `src/adapters/tabular` (`FileTabularReader`: ZIP entry by regex on the base name via yauzl,
+streaming `TextDecoder(<encoding>)`, csv-parse through `stream.pipeline`, header assertion → `schema_drift: <cols>`,
+headerless exact field count → `schema_drift: field count N != M`, raw mode for user lists, `inspect` = size cap /
+SHA-256 / first bytes / UTF-8 validity), spec-M45 `src/adapters/datasets` (`nces_ccd` school + LEA + EDGE joins,
+`nces_pss`, `ipeds_hd`, `irs_bmf` per state + Form 990-N join, `usgs_structures` REST pages through the injected
+Downloader; registry `createDatasetAdapters`), spec-M48 `src/services/datasets` (SM7 per state: run row at start,
+finalised once in every outcome, HEAD size confirmation, download, stream parse, upserts of 10 000 per transaction,
+joins, classification by mapping, stale marking committed together with success; removal of a state / OSM region with
+`{removed, keptLinked}`; history), spec-M49 `src/services/csv-import` (preview, saved mappings, dedupe review, commit
+operation, undo), `src/services/sources/persist.ts` (spec-M47 part: merged-group → prospect, dataset contacts,
+fill-null merge — shared with MS18b). Testkit: `GatedDownloader` (slow transfers), `serveDatasets` (fixture URLs),
+`test/helpers/zip.ts` (stored-ZIP writer for fixtures that the hosts ship zipped), datasets / CSV import in
+`test/testkit/services.ts`.
+
+**Tests:** T-KIT-05 (real `TabularReader` contract suite), T-DS-01, T-DS-05, T-DS-07, T-DS-08, T-DS-09, T-DS-10,
+T-DS-12, T-DS-13 (import part: cancel, 409; the "discovery during import" part is MS18b), T-DS-14, T-DS-17,
+T-CSV-01, T-CSV-03…T-CSV-09, + download-cap confirmation. 25 new tests; suite total 250.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Port additions (spec-M12, additive):* `Artifact.role` (`records` | `join`), `Artifact.required` (a required join
+   failing fails the run), `Artifact.raw` (arrays incl. header row); `TabularReader.inspect` (CSV sniffing needs size,
+   SHA-256, the first 64 KiB and whole-file UTF-8 validity, and services may not touch files); `TabularFailure` (typed
+   `cause`, like `DownloadFailure`); `Downloader.discard?` (delete after import unless `datasets.keepDownloads`);
+   `RecordsRepo.markStaleNotInRun` / `classificationInputs` / `hasRecords`; `ImportRunsRepo.latestBySha256`;
+   `ProspectsRepo.linkedProspects` / `createdByImportRun` / `remove`; `CsvMappingsRepo`.
+2. *`DatasetAdapter.join` signature.* The spec's `join(store, runId, signal)` gives the join no file and would write
+   from inside the adapter across awaits (the store's transactions are synchronous). Resolution: `join({artifact,
+   path}, keys, signal)` streams one downloaded join artefact and yields `RecordPatch`es (`set` overwrites lat/lon/
+   county, `fill` only fills website/email/phone/contact); the service applies them in its own transactions.
+3. *Deferred to MS19 (real Downloader, its gate T-DS-02/03/04/16):* the CCD file-listing lookup (MS18 uses the pinned
+   2025-26 artefacts), the HEAD-validator / SHA-256 "Up to date" decisions, and the `api_usage` `download` rows (spec
+   §Downloader: "every request is an api_usage row" — written by the Downloader adapter so a service never
+   double-counts). MS18 implements the HEAD size rule (`needs_confirmation` before any GET, confirmed cap 10 ×).
+4. *Run granularity and staleness.* One import run per (source, state), `scope_json = {"state":"KS"}` (the scope the
+   records repo removes / marks). Stale = records of the scope **not upserted by this successful run**
+   (`import_run_id <> run`) instead of a `last_seen_at` comparison — same rule, independent of clock resolution.
+5. *Joins (spec-R240):* the EDGE public-school file has a measured layout, so its drift fails the run (T-DS-05); the
+   EDGE LEA file (layout unmeasured; assumed equal to the school file) and Form 990-N (field order unverified) are
+   soft joins — a mismatch fails only that join with a warning and leaves the base records usable.
+6. *Encodings:* CCD latin1 (spec), EDGE latin1 (same publisher, assumption); PSS / IPEDS / BMF UTF-8 (unspecified; a
+   BOM is stripped) — T-DS-15 (live layouts, manual) verifies.
+7. *Counts and vintage:* `rows_rejected` = rows the adapter drops (no name, IPEDS `CYACTIVE ≠ 1`); out-of-state rows of
+   national files are not counted. Vintage = the artefact edition (CCD "2025-26 preliminary", PSS "2023-24", IPEDS
+   "HD2025"), else the newest USGS `LOADDATE`, else the HEAD `Last-Modified` date, else the download date.
+8. *CSV import specifics:* the service reads the uploaded file by path through the `TabularReader` port; mappings are
+   stored as target → header name, so a saved mapping applies to the same headers in any order (fingerprint is
+   order- and case-insensitive); rows collapsed within the file and rows the user skips produce no record; DB matches
+   are against active prospects (their own website / phone / name + ZIP5, or their linked records' keys) — a record no
+   prospect links is not offered for review (records merge later by record keys); "Keep separate" with a colliding
+   website key creates the separate prospect under the name key. A CSV `contact_name` becomes a contact with
+   provenance `dataset`, `verified 0` (the list is a structured record naming a person, spec-R210); CSV notes stay in
+   the record's `extra` (never in `prospects.notes`). Undo's "untouched" test: status `new`, no notes, no outreach, no
+   contacts other than `dataset` ones, `updated_at = created_at`; every kept prospect is reported with its reason.
+9. *Dataset contacts* (`persist.ts`) are inserted only when their dedupe key is new — an existing (e.g. manual) contact
+   is never touched (T-SRC-11), unlike `upsertContacts`' fill-nulls. Prospect descriptions use short source names
+   ("IRS EO BMF: NTEE X21", "NCES CCD: school High"); a user list gives no description.
+
+### MS18b — catalogue mappings and re-classification, sources service, sources mode of discovery
+
+**Modules:** spec-M22 extension (`mappings`, `addMapping` / `updateMapping` / `deleteMapping` with selector
+validation → 422 field errors, `restoreBuiltins`, the re-classification queue: one `reclassify` operation per source
+under the import lock, queued — never 409 — while an import or another re-classification runs, persisted through the
+new `PendingReclassifyStore` port, `resumePending()` at start, `stop()` at shutdown; a type deletion re-classifies
+its sources), spec-M47 `src/services/sources` (registry with effective opt-in state and per-scope vintages,
+`setEnabled` / `configureOverpass` / `configureNpi`, search area, coverage with the spec-R242/R255 notes, the source
+plan, `LocalRecordSource`, the SM6 run body: local then online queries → classify → merge → order and cap → one
+persist transaction; records browser, promotion, statements / OSM badges / IRS caveats), spec-M23 extension (sources
+is the default mode when a source is ready, plan carries `sources`, `#runSources` with the run row finalised inside
+the persist transaction, then the spec-R207 enrichment through the existing enrichment step; `needs_coverage` as
+before). Domain: `deriveSearchArea`, `haversineKm`, `bboxAround`, `recordInArea` (spec-M37), `TypeCoverage.notes`.
+SQLite: `CatalogueRepo.restoreBuiltins` (reads the 0001 seed into an in-memory database and re-inserts missing rows
+by id / natural key), `RunsRepo.setSearchProvider`. Testkit: `FilePendingStore` / `MemoryPendingStore`, Overpass /
+NPI `FakeProspectSource`s wired as the online sources, `seedRecords()` now re-classifies the whole source.
+
+**Tests:** T-SRC-01…T-SRC-15, T-KIT-04 (`LocalRecordSource` through the shared contract suite + the F08 refusal),
+T-CAT-05, T-CAT-06, T-CAT-07, T-CAT-08, T-CAT-09, T-CAT-10, T-CAT-11, T-CAT-12, T-DS-13 (discovery during an import),
+T-LIC-04 (service part). 34 new tests; suite total 284.
+
+**Deviations / ambiguities and resolutions**
+
+10. *Opt-in sources' `enabled`.* The registry row of `osm_overpass` / `npi_registry` is effective only while the
+    settings opt-in is complete (Overpass `public` + acknowledged or `custom` + endpoint; NPI enabled + acknowledged).
+    `PATCH /sources/:id {enabled:true}` on them without the opt-in → 409 "opt-in required"; `configureOverpass` /
+    `configureNpi` (the `PUT /sources/overpass|npi` routes) set settings and the row together. The Overpass / NPI
+    adapters themselves are MS20.
+11. *"Imported for the area" (`not_imported`, spec-R201):* a dataset counts as imported when current records exist
+    for the area's state; the OSM extract when records lie inside the area's bbox (else its state); CSV lists when
+    any record exists. A source can therefore be `ready` and still return nothing for a city (→ run `empty`).
+12. *Online records in a run.* The `ProspectSource` port returns records without ids; the MS20 adapters persist their
+    `online_query` runs (spec-R232 cache), so the run links online records by `(source_id, source_key)`; rows not
+    found in the store are reported as a warning. In MS18 the online sources are scripted fakes (errors / empty).
+13. *Merge against existing prospects.* A group whose record is already linked to a prospect counts as a duplicate
+    (or `skipped_trashed`); otherwise the prospect dedupe key decides (`ON CONFLICT DO NOTHING`). Duplicates do not use
+    the per-run cap; `more_available_count` = groups not attempted after the cap was reached (T-SRC-07 reads 70).
+14. *Type of a merged group* = the first selected type (catalogue order) that any member matched; ordering is
+    round-robin over the selected types in catalogue order; within a type: any member with a website, then a phone,
+    then the rest, ties by the primary's name.
+15. *Run outcome when only some sources fail:* `succeeded` with each failure as a warning; when at least one source
+    failed and none succeeded → `failed` ("Every source failed"); sources `skipped` count as neither. The run row is
+    finalised in the persist transaction (as in web mode); the enrichment (spec-R207) runs after the commit — its
+    cancellation is a step, not a run failure; `search_provider` is set only when enrichment searched (DDL comment).
+16. *IRS caveats / small-business note / "Add it on openstreetmap.org"* are coverage-row `notes` and
+    `prospectAttribution().caveats`; rendering is the UI's (MS15). Business-category types for the spec-R255 note:
+    business, trades, professional_services, retail, food_drink, salon_beauty, auto_services, fitness, studio,
+    real_estate, lodging, manufacturing, coworking (the spec names no list).
+17. *Re-classification queue failures:* a `reclassify` operation that fails drops its source from the queue with a
+    warning log (no endless retry); a cancelled one (shutdown) stays pending for the next start.
+18. *Pending-queue file adapter:* the port is in `ports/files.ts`; the app's `<data dir>/state/reclassify-pending.json`
+    adapter is wired with the container (MS13); tests use the testkit file / memory stores.
+
+### MS18c — licensing / attribution / export notices, type suggestions, record-seeded website — gate closed
+
+**Modules:** spec-M28 extension (`ExportOptions.excludeOsmValues` on the CSV / JSON exports — blanks every column
+whose `field_sources` source is OSM, keeps `sources`; `notice()` → the spec-R253 warning and the
+`<name>.ATTRIBUTION.txt` text with the export date and the newest OSM data timestamp; the JSON `attribution` entry of
+an OSM source carries the ODbL statement + notice), spec-M47 attribution helpers (`statement`, `prospectAttribution`,
+`osmCreditFor`, `osmCreditForProspects`, `osmBadge`, `recordBadges`), spec-M50 `src/services/type-suggest`
+(`suggest()` as a `suggest_types` operation, `approve()` with re-validation of edited items), spec-M24 behaviour
+(dataset contacts via `persist.ts`; the record-seeded website is the prospect's `website`, which Find contacts already
+fetches first — no code change needed, T-CONT-19 proves it).
+
+**Tests:** T-LIC-01, T-LIC-02, T-LIC-03, T-LIC-05, T-LIC-06, T-LIC-07 (service level; T-LIC-04 in MS18b), T-SUG-02,
+T-SUG-05, T-SUG-06, T-SUG-07, T-CONT-19. 11 new tests; suite total 295.
+
+**MS18 gate:** closed across the three sub-commits — T-SRC-01..15, T-CAT-05..12, T-SUG-02, T-SUG-05..07, T-CSV-01,
+T-CSV-03..09, T-LIC-01..07 (service level), T-CONT-19, T-DS-05, T-DS-07..10, T-DS-12, T-DS-13, T-DS-17, T-KIT-04
+(`LocalRecordSource`), T-KIT-05 (real `TabularReader`). The UI halves of T-LIC-01/02/04/05 (rendering of the credit,
+badges, caveats, the export dialog) are MS15; the CLI forms named in the Module Order row (`sources`, `records`,
+`datasets`, `import csv`, `types suggest`) arrive with the shells (MS13/MS14), as for every earlier milestone.
+
+**Deviations / ambiguities and resolutions**
+
+19. *When the ODbL notice applies.* "Contains OSM-derived values" = some exported prospect has a `field_sources`
+    entry naming `osm_extract` / `osm_overpass`; with `excludeOsmValues` those cells are blank, so no notice is due,
+    while the `sources` column still names the OSM record (a reference, not a value; spec-R254). A prospect merely
+    *linked* to an OSM record whose fields all came from other sources carries no OSM value either.
+20. *Blanked cells:* `name` becomes `""` (the JSON schema keeps it a string), other columns `null` / empty. The phone
+    keeps the export formula guard (`'+1…`, spec-R197).
+21. *Type-suggest approval* re-validates every item (the client sends the possibly edited suggestion): queries
+    1–200 code points without `{{` or line breaks (≤ 4), OSM tags as single-value selectors (≤ 4); one invalid item →
+    422 and nothing saved for it (items before it are saved — approvals are per item, as the UI approves them one by
+    one). OSM tags become an `osm_overpass` mapping and, when the extract keeps the tag, an `osm_extract` mapping.
+    An approved existing type is enabled and gets the approved queries not already present.
+22. *`suggest()` failures before the call* (no profile, no ready provider) are thrown `config_error`s — no operation,
+    no LLM call — like discovery; failures of the call are failed operations naming the provider (outcome text of
+    §LLM outcomes, never "No new types suggested").
+
+## MS11 — FetchGate + worker host
+
+**Modules:** spec-M14 `src/adapters/fetch-gate` (`FetchGate`: WHATWG parse, http/https only, no userinfo, ports
+80/443, typed host with one trailing dot removed, host-name rules, A/AAAA through the `Resolver` port with **every**
+answer classified by spec-M03 (IPv4-mapped / NAT64 by the embedded IPv4), socket opened only to the first validated
+address by an undici `Agent` whose connector `lookup` returns that address (`Host`/SNI = the hostname), one resolution
+per hop, manual redirects (301/302/303/307/308) re-gated from step 1 with `fetch.maxRedirects` and `https → http`
+refused, `Content-Length` pre-check, streaming byte counter cut at `fetch.maxBytes`, content-type allowlist, connect
+timeout in the connector and a total timeout over the whole call, charset header → `<meta charset>`/`http-equiv` in
+the first 4 096 bytes → UTF-8, fixed `User-Agent: customer-finder/<v> (+local install)`, no cookies or credentials,
+errors and reasons through the redactor, one `api_usage` row per call); spec-M19 worker part
+`src/adapters/system/` — `worker-host.ts` (`ThreadWorkerHost`, the `WorkerHost` port over `node:worker_threads`:
+`resourceLimits`, deadline, cancel, `error` / exit mapping, the promise settles only after the thread has stopped),
+`html-extractor.ts` (`WorkerHtmlExtractor`, the `HtmlExtractor` port: input cap before the copy into the worker,
+64 MB old-generation heap (PH16), the per-page budget as deadline), `html-worker.ts` (worker entry over the pure
+spec-M09 extractor), `worker-protocol.ts`. Testkit: `stub-web-server.ts` (node:http on 127.0.0.1: routes by host +
+path, redirects, drip bodies, announced lengths, request log with peer / local address / headers; `silentTcp()`;
+`stubIsPublic`, `dialTo`, `dialNever`), `worker-host.ts` (the real host with the TS-source `execArgv`),
+`test/fixtures/workers/` (`ts-hooks.mjs`, `spin-extractor.mjs`); `createTestServices` takes `fetcher` / `extractor`
+overrides.
+
+**Tests:** T-GATE-01…T-GATE-12, T-KIT-02 (the shared `PageFetcher` contract on the real gate against the stub
+server), T-OPS-04, T-DOM-10 (in the worker), + the deep-nesting bound, the pre-worker input cap and the host outcome
+mapping (crash / exit code / cancel / overrun). 23 new tests; suite total 318. Mutation check (each guard disabled in
+turn, file restored by content): every-answer check, downgrade, pinned lookup, streaming cap, `Content-Length`
+pre-check, content-type allowlist, hop limit, port rule, per-hop re-gating and the usage row — each is killed by a
+named T-GATE / T-KIT-02 test. `dist/` checked by hand: the built `WorkerHtmlExtractor` runs `dist/.../html-worker.js`
+with no `execArgv`.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Usage attribution (spec §FetchGate step 8 vs the port).* The gate writes the `api_usage` row, but the MS5 port
+   `fetch(url, budgets, signal)` carried no operation. Additive-but-required fourth parameter `ctx: FetchContext
+   {operationId, operationKind, prospectId?, searchRunId?}`; discovery passes `enrich` + the run id, contacts
+   `find_contacts` + the prospect. One row per **call** (not per hop): `ok` / `blocked_gate` / `cancelled` / `error`,
+   provider = host of the requested URL, `bytes` = body bytes read, `durationMs`. `FakePageFetcher` records the
+   contexts but writes no rows (as before).
+2. *Test seams on the gate (spec harness: "a test-only address classifier … only in positive-path tests").*
+   `FetchGateOptions.testOnly` — `classifyResolved` replaces the IP policy for **DNS answers only** (IP-literal URLs
+   always meet the real policy, so the contract suite's `http://127.0.0.1/` stays refused) and `dial` maps port
+   80/443 to the stub's ephemeral port (optionally plain text for an `https:` hop); the socket still goes to the pinned
+   address, and `null` refuses the socket. Test hooks refuse any address other than 127.0.0.1, and negative-path gates
+   use `dialNever`, so even a broken gate cannot open a socket to a public address (found by the mutation run: two
+   mutants had attempted one). The app container (MS13) never sets `testOnly`.
+3. *Hop limit outcome.* More than `maxRedirects` redirects → `{blocked: "too many redirects (more than N)"}` (the
+   6th redirect of T-GATE-04 is refused; five are followed). `FakePageFetcher` was aligned (it returned an
+   `http_status` error).
+4. *Unspecified edges, conservative:* a response without `Content-Type` is refused (`content_type`); a redirect
+   status without `Location` is an `http_status` error; a non-numeric `Content-Length` is ignored (the streaming cap
+   still applies); a `<meta>`-declared UTF-16 decodes as UTF-8 (HTML rule); a body cut at the cap drops its
+   incomplete trailing character; unknown charset labels fall back to UTF-8. HTTP 4xx/5xx with an allowed type are
+   `ok` with their status (contacts already treats ≥ 400 as "not read").
+5. *Timers.* Connect timeout = undici connector `timeout`; total timeout = a real timer aborting the call (also bounds
+   DNS, which the gate races against the signal in case a resolver ignores it). Network timeouts are not on the
+   injected `Clock` (that clock only times `durationMs`).
+6. *Worker host shape.* One thread per run, terminated after the result as well (no pool); the deadline includes thread
+   start-up (conservative bound on the 2 000 ms budget). `ExtractOutcome.ok` gained optional `elapsedMs` (parse time
+   inside the worker).
+7. *T-DOM-10 in the worker.* The < 200 ms bound is asserted on the parse time measured inside the worker; thread
+   start-up (type stripping in tests) is excluded and bounded by the 2 000 ms budget. The 100 000-deep nesting shape
+   of the MS3 note now runs in the worker: `ok` or `timeout` at the budget, never a hang.
+8. *Workers from the TypeScript sources (tests only).* Node ≥ 22.18 strips types; `test/fixtures/workers/ts-hooks.mjs`
+   maps the sources' `.js` specifiers to `.ts`. The extractor picks its sibling entry by its own extension
+   (`html-worker.ts` from `src/`, `html-worker.js` from `dist/`). The worker entry and the domain modules it loads
+   use erasable syntax only.
+9. *T-OPS-04 and contacts.* Sub-pages whose extraction fails (overrun / crash) were silently dropped by the MS9
+   contacts service; they now add a step + warning ("<url> skipped (timeout)") and the operation continues. The
+   overrun is forced by a test-only extractor fixture (`spin-extractor.mjs`, busy loop on a marker) rather than by
+   htmlparser2's slow deep-nesting path.
+10. *CI follow-up (commit after MS11): windows-1252 on Node 22.19.0.* The MS11 push failed CI on Node 22.19.0 only
+    (run 37448527606, T-GATE-09): that runtime's `TextDecoder("windows-1252")` decodes 0x80–0x9F as C1 controls
+    (`“` came out as U+0093); Node 24.21.0 and 22.22.3 decode per WHATWG. `domain/text` now has
+    `decodeWindows1252` (the WHATWG table for 0x80–0x9F) and `isWindows1252Label` (every WHATWG label of that
+    encoding, incl. `latin1` / `iso-8859-1` / `us-ascii`); the gate's charset decode and `<meta>` sniff, the CSV-import
+    fallback decode (MS18, `decodeCsvBytes`) and the tabular reader's `latin1` / `windows-1252` artefacts (MS18) all
+    use it, so imports of cp1252 lists and NCES latin1 files decode the same on every supported Node. +2 unit tests;
+    suite total 320.
+
+## MS12 — Search, Nominatim, secrets, logger
+
+**Modules:** spec-M15 `src/adapters/search` (`SerperSearch`, `SerpApiSearch`, `GoogleCseSearch`,
+`createSearchProvider`: origins are frozen constants of the module — no origin parameter —, the requests of §Search
+provider protocol (Serper `POST /search` JSON `{q, num}` + `X-API-KEY`; SerpAPI `GET /search.json?engine=google&q&num
+&api_key`; Google `GET /customsearch/v1?key&cx&q&num=min(n,10)`), `User-Agent: customer-finder/<v>`, one undici
+`Pool` per provider with the 5 s connect timeout, a 15 s total timer, a 2 MiB streaming cap, 3xx never followed,
+every message through the shared redactor after the adapter registers its own key, responses through the pure
+normaliser), spec-M18 `src/adapters/geocoder-nominatim` (`NominatimGeocoder`: endpoint and contact read per request,
+`GET <endpoint>/search?q&format=jsonv2&addressdetails=1&limit=5`, UA `customer-finder/<v> (+<contact | "local
+install">)`, no redirects, 5 s / 10 s timeouts, 256 KiB streaming cap, ≤ 1 request/s on the injected `Clock` —
+queued, cancellable —, a process-lifetime cache keyed by endpoint + normalised text, defensive zod parsing),
+spec-M17 `src/adapters/secrets` (`KeychainSecretStore` over a `KeyringBackend` — production `@napi-rs/keyring`
+`Entry` / `findCredentials`, service `customer-finder`, account = slot —, `FileSecretStore` (`secrets.json`, temp
+file `wx` 0600 + fsync + rename, data dir 0700, group/other-readable file refused with a chmod fix-it),
+`UnavailableSecretStore`, `probeKeychain`, `openSecretStore`, `moveSecrets`), spec-M19 rest of `src/adapters/system`
+(`JsonlLogger`, `SystemClock`, `RandomIds`, `acquireInstanceLock`). Domain / ports: `SearchOutcome.provider_error`
+gained optional `reason` (`http | redirect | timeout | too_large | network`); `GeocodeOutcome.ok` gained optional
+`cached`; the geocode service writes no usage row for a cache hit.
+
+**Tests:** T-SRCH-01, T-SRCH-02, T-SRCH-03, T-SRCH-08, T-SRCH-09, T-SRCH-10, T-SRCH-11, T-SRCH-12, T-SEC-07, T-KIT-01
+(the shared contract on each of the three real adapters under MockAgent), T-LOC-02, T-LOC-03, T-LOC-04, T-LOC-07,
+T-LOC-08, T-KIT-03 (Geocoder contract on the real adapter; SecretStore contract on the keychain store and the file
+store), T-SEC-05, T-SEC-06, + T-LOC-05 on the real adapter, response-cap / parsing, cancel, keychain error texts,
+logger redaction / verbose gate / rotation / failure, clock, ids, instance lock. 50 new tests + 3 opt-in (skipped);
+suite total 370 passed, 3 skipped. Mutation check (restored by content): message redaction and key registration
+(T-SRCH-08), streaming caps (T-SRCH-11, Nominatim cap test), rate limit (T-LOC-03), cache (T-LOC-07/08), file-mode
+refusal (T-SEC-05), source deletion on switch (T-SEC-05), keychain probe (T-SEC-06), verbose gate — all killed.
+Survivors are deliberate double guards: the adapter redacts both the caught error and the final message; the logger
+redacts each field and the serialised line (removing both is killed); the secrets temp file is created 0600 and
+chmod-ed 0600; rotation deletes the oldest file before a rename that would replace it anyway.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Keychain tests never touch the developer's keychain (owner rule).* The keychain store is tested through the
+   shared contract over an in-memory `KeyringBackend`; the same contract against the real OS keychain (throw-away
+   service `customer-finder-test-<uuid>`, entries removed afterwards) runs only with `CF_TEST_REAL_KEYCHAIN=1` and is
+   **skipped** in CI and by default. T-SEC-05's "CI on all 3 OS; Linux with a Secret Service" is therefore not run
+   yet: it needs a CI change (a Secret Service on the Linux runner, the PR matrix for macOS / Windows) and belongs with
+   spike spec-SP6 (keychain matrix). The `@napi-rs/keyring` wrapper (`napiKeyring`) is type-checked and its module
+   load is T-ARCH-04.
+2. *`auto` without a keychain.* Every operation — `list` included — fails with the spec-R021 `config_error`, and an
+   explicit `keychain` choice without a working keychain behaves the same. `SettingsService.init()` calls `list()` at
+   start, so the app container (MS13) must open the store before `init` and surface the error instead of failing to
+   start (logged here for MS13). The backend switch (spec-R022) is `moveSecrets(from, to)`: copy, verify each value,
+   then delete from the old backend; wiring it to `secrets.backend` changes is MS13 (app container).
+3. *Slot names* are validated as `llm|search:[a-z0-9_]{1,40}`; foreign accounts under the keychain service (e.g. a
+   left-over probe entry) are never listed.
+4. *File layout:* `{"version": 1, "secrets": {slot: value}}`, keys sorted. An unreadable / non-JSON / wrong-layout
+   file is a `config_error` naming the path (never silently treated as empty).
+5. *Nominatim timeouts.* spec-R043 names "the configured-endpoint timeouts" without values; the adapter uses connect
+   5 s / total 10 s (the `fetch.*` defaults). The rate limiter and the cache are per adapter instance; "process-wide"
+   holds because the app constructs exactly one. A cancelled queued request keeps its reserved slot (the next request
+   still waits — conservative). Only `ok` outcomes are cached.
+6. *Geocode usage on a cache hit.* spec-R129 meters egress attempts; a cache hit makes none, so `GeocodeService`
+   writes no row for an `ok` outcome with `cached: true` (MS10 wrote one per resolve). T-LOC-08 asserts one row for
+   the first resolve and none for the cached repeat.
+7. *Search error detail.* Transport failures are `provider_error` with `reason` (`timeout` retryable, `too_large` not,
+   `network` retryable), a 3xx is `reason: "redirect"`, non-retryable; a non-JSON 2xx body is `shape_drift`. The
+   adapters write no `api_usage` rows (discovery, contacts and the settings test already do, per call).
+8. *T-SRCH-10* runs on Vitest fake timers (`setTimeout` / `clearTimeout`), which drive both MockAgent's `delay(20 s)`
+   and the adapter's 15 s timer — no real 15 s wait; the result is unsettled at 14.9 s and `provider_error{timeout}`
+   right after 15 s.
+9. *Logger.* At most 5 files of ≤ 5 MB (live file + `.1`…`.4`; conservative reading of "5 × 5 MB"); files 0600,
+   `logs/` 0700; `undefined` fields dropped; the reserved keys `at` / `level` / `event` cannot be overwritten by
+   fields. The instance lock (spec-R007) is implemented here with unit tests; its shell behaviour T-CLI-05 is MS13.
+
+## A02 — Review fixes (code review @0a0bdc0, F1–F12; ruling D045)
+
+Spec impact recorded in [`docs/spec/amendment-A02-review-fixes.md`](spec/amendment-A02-review-fixes.md) (the big
+spec file is not regenerated). Governing decisions D043–D045 are now mirrored in `docs/decisions/DECISIONS.md` (F12).
+
+**Changes:** `domain/dedupe` (D045: `websiteKey` — `host:` for ordinary hosts, `page:<host>/<segment>` or none for
+shared hosts = `denylist@2` + `SHARED_PLATFORM_HOSTS`; `namesMatch` token-prefix gate; `resolveProspectKey`;
+`firstWinsDuplicates`), `domain/records.groupByMergeKeys` (name-gated website keys), the prospect key resolution in
+web / AI-knowledge persistence, sources `insertGroup`, CSV import (DB match) and manual add; `ProspectsRepo
+.findByDedupeKey` returns the holder's name. New `services/operations/run-finaliser.ts` (F2) used by all four run
+bodies; `SourcesRunInput.onCommitted` / `onRolledBack`. Type-suggest failures redacted + truncated and
+`OperationManager` redacts every final report (F3). Sources-mode enrichment writes fenced (F4). Ring checker (F5).
+Atomic restore through `<db>.restore-tmp` (F6). Per-batch contact dedupe (F7). All-or-nothing type approval with
+`details.failedItem` (F8). T-DOM-11 encoded secrets outside credential parameters (F9). T-OPS-02 awaits its report;
+contacts late-result test (F10). F11 gap tests.
+
+**Tests:** `test/integration/review-fixes-a02.test.ts` (14: F1 ×3, F2 ×3, F3 ×2, F4, F10, F7, F8, F11 ×2), two
+`T-DOM-04 (A02/D045)` unit tests, `T-ARCH-01 (A02 F5)`, `T-PIPE-07 (A02/D045)`, the store's atomic-restore test;
+T-DOM-11 extended. 19 new tests; suite total 389 passed, 3 skipped.
+
+**Mutation re-check** (scratch copy, each mutation reverted after its run): the four surviving mutations of the review
+are now **killed** — M10 within-run last-wins (`F1/F11 web mode within one run`), M11 redactor without the
+`encodeURIComponent` form (T-DOM-11), M13 CSV undo ignoring edits (`F11 undo keeps an edited prospect`), M14 CSV match
+ignoring linked records (`F11 DB match through a prospect's linked record`). Each fix reverted in turn is killed by its
+named test: shared host → `host:` (T-DOM-04 A02), no name gate in merge grouping / prospect keys (F1 tests), success
+flag set inside the transaction (all three F2 tests), type-suggest unredacted (F3), no central redaction (F3 safety
+net), restore by plain copy (atomic-restore test), no per-batch contact dedupe (F7), non-atomic approval (F8),
+backtick dynamic import missed (T-ARCH-01 A02). F4: removing the signal check alone survives — the transaction's own
+signal fence is a second guard; removing both is killed by the F4 test.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-PIPE-07 and T-DISC-16* used a duplicate with a different name on the same host ("Other name", "Old name"); under
+   D045 (b) those are separate organisations, so both tests now use a matching name and T-PIPE-07 gained the D045
+   case. Spec test text "a duplicate host → 409" is read as "same host and matching name".
+2. *`page:` keys are name-gated like `host:`* (D045 only says "use `page:`"): a first path segment such as
+   `wikipedia.org/wiki` or `facebook.com/pages` is shared by unrelated pages — conservative.
+3. *Shared-host matching is by dot-suffix* (as the denylist): a subdomain tenant of a platform gets `page:` with its
+   path, a bare tenant homepage no website key (merges then rely on phone / name+ZIP). The platform list is a data
+   constant in `domain/dedupe` (spec-NG7 style); `domain/dedupe` imports `heuristics/denylist.ts` (domain → domain).
+4. *Central report redaction* (F3 defence in depth) redacts only — truncation stays per provider message (spec-R117),
+   so long step lists are never cut.
+5. *Approval failure* keeps the original error kind (e.g. 409 conflict, 422 validation) with "— nothing was saved"
+   and `details {failedItem, saved: []}`; re-classification is requested once after the commit.
+6. *F4 run status:* a cancel during sources-mode enrichment still leaves the run row `succeeded` (it was committed
+   before the enrichment) while the operation reports `cancelled`; only the late writes are dropped, as spec-R141
+   requires.
+
+## MS19 — (A01) Downloader
+
+**Modules:** spec-M41 `src/adapters/download` (`HttpDownloader`: per-instance host allow-list and cache directory,
+`https` only — `http` only where `httpAllowed(host)` says so (the class-2 loopback / LAN rule of spec-R120 for the OSM
+extract base) —, manual redirects (≤ 5) only to an allow-listed host with the same or an upgraded scheme, HEAD with
+whichever validators were sent, GET into `<sha16(url)><ext>.part` with SHA-256 + byte counter, `Range` + `If-Range`
+only with a stored validator, `206` append (checked against `Content-Range`), `200` to a `Range` request → restart
+from zero with "server does not support resume", announced and streamed caps → `needs_confirmation` ("size not
+announced; larger than 500 MB"), `Content-Length` equality when no `Content-Encoding`, atomic rename, 3 retries with
+5 s / 20 s / 60 s backoff on network errors and 5xx, no cookies, `accept-encoding: identity`, User-Agent of
+spec-R227, one `api_usage` `download` row per request with the counted bytes). spec-M45: the CCD file-listing lookup
+(`ccdListingUrl`, `pickCcdFiles`; pinned fallback with a warning), every request carries the operation's
+`DownloadContext`, per-source Downloaders through `downloaderFor`. spec-M48: HEAD of every artefact before the run,
+"Up to date" by the validators the servers sent (no download, no run), downloads before parsing and the SHA-256
+"Up to date (content unchanged)" run (`succeeded`, 0 rows, previous vintage, `error_kind = up_to_date`, nothing
+stale), resume warnings as operation warnings. Testkit: `MockFileHost` (the `FakeFile` vocabulary served through an
+undici `MockAgent` on the real hostnames, plus `Set-Cookie`, request log, `patch`) and `startLoopback` (the same files
+from a 127.0.0.1 node:http server); `serveDatasets` serves any `FileServer`.
+
+**Tests:** T-KIT-05 (the shared Downloader contract on the real `HttpDownloader` twice: MockAgent on the real hostnames
+and a 127.0.0.1 stub as a class-2 endpoint), T-DS-03 (http / off-list redirect / https→http refused, allow-listed
+redirect followed, Content-Length shorter / longer → `network` after 3 retries, Range ignored → restart with warning,
+no Cookie ever sent, one usage row per request with bytes), T-DS-16 (a)–(f) (service level on the measured
+`www.irs.gov` shape, plus the downloader-level (e)/(f)), T-DS-02, T-DS-04, T-DS-11, T-DS-01 + T-DS-14 (all five v1
+datasets imported through their own allow-listed real Downloaders give exactly the records and counts of the
+FakeDownloader runs), retries/backoff. 22 new tests; suite total 411 passed, 3 skipped.
+
+**MS19 gate:** T-DS-01..04, T-DS-11, T-DS-14, T-DS-16, T-KIT-05 (real Downloader) — closed. T-DS-04's CLI half
+("CLI without `--yes` refuses") arrives with the CLI (MS13).
+
+**Deviations / ambiguities and resolutions**
+
+1. *Port additions (additive):* `DownloadContext {operationId, operationKind}` as an optional parameter of
+   `Downloader.head`, `FetchToCacheOptions.ctx`, `DatasetAdapter.resolve` / `rows` (USGS follow-up pages are metered
+   too); `Artifact.warning`; `DatasetsDeps.downloaderFor` / `DatasetAdapterDeps.downloaderFor` (one Downloader per
+   source = its allow-list + `<data dir>/cache/<source>/`; the app container wires them at MS13 with the version and
+   `network.contact`). Without a context no usage row is written (only tests do that).
+2. *Several artefacts per run (CCD + LEA + EDGE, BMF + 990-N).* `import_runs` has one `etag` / `last_modified` /
+   `sha256` column. Resolution: one artefact → the values as sent; several → a JSON array per field in resolve order
+   (`validatorsOf`), and `sha256` = SHA-256 of the artefacts' hex digests joined by newlines (`compositeSha`).
+   "Up to date" by validators needs **every** artefact to have sent an ETag or Last-Modified, equal encoded values,
+   the same first URL and (when every artefact sent one) the same total size; anything else downloads and compares
+   the composite SHA-256. A soft join that failed enters the digest as "-", so that run is never "unchanged".
+3. *REST artefacts (USGS)* are never "up to date": a first page's SHA-256 says nothing about the later pages, and
+   ArcGIS query URLs are not HEAD-ed. Every update re-imports them (conservative).
+4. *"Up to date" by validators inserts no run* (spec-R235: the run is "inserted when the download started"); the
+   state result reports the current run's id with `errorKind: up_to_date` and the step message "Up to date".
+5. *CCD listing:* school-year ids pinned+1 (41) then pinned (40) are tried; every string of the JSON is scanned for
+   `ccd_(sch|lea)_029_<yyyy>_w_<release>_<digits>.zip` (SAS / SPSS variants are ignored), the newest year then the
+   greatest name wins, an absolute nces.ed.gov URL in the listing is used as given, else `CCD_BASE + name`. Nothing
+   usable → the pinned names and the warning "CCD file listing could not be read (…); using the pinned 2025-26
+   preliminary files". T-DS-02's "0 downloads" counts artefact downloads; the listing GETs are metadata requests
+   (metered like every request).
+6. *Joins are downloaded before parsing* (the content check needs every artefact). A soft join's download failure is
+   still a warning; a join that needs size confirmation stops the state run with `needs_confirmation` (a question to
+   the user rather than a silent skip).
+7. *Timeouts* (not fixed by the spec): connect 10 s, headers / body idle 120 s per request (Geofabrik stalls of 60 s
+   were observed); retries 5 s / 20 s / 60 s on network errors and 5xx only (4xx and refusals are final).
+8. *Edge cases:* a `206` whose `Content-Range` does not continue the `.part` → `network` (part removed); a network
+   break keeps the `.part` for a resume, an over-cap abort deletes it; a GET (not HEAD) announcing more than the cap →
+   `needs_confirmation` "size N above cap"; a refused redirect hop is metered as `blocked_gate`, a followed one as
+   `ok` with 0 bytes.
+
+## MS20 — (A01) OSM extract importer, Overpass, NPI
+
+MS20 is large (≈ 26 gate tests over three adapters), so it lands in sequential sub-commits, each green and pushed:
+**MS20a** OSM offline extract (spec-M43 + the region import of spec-M48), **MS20b** Overpass (spec-M44), **MS20c**
+NPI Registry (spec-M46) — the last one closes the gate.
+
+### MS20a — OSM offline extract importer
+
+**Modules:** spec-M43 `src/adapters/osm-extract` (`WorkerPbfImporter`: the two-pass import of spec §OSM offline
+extract in a worker thread through the `WorkerHost` port — `pbf-worker.ts` keeps named POI nodes / ways
+(`isImportablePoi`), way→node refs and the needed-node set in a scratch SQLite database next to the extract
+(`node:sqlite`, `journal_mode OFF`), counts and skips relations, resolves pass-2 coordinates and writes each way's bbox
+centre; the main thread pages the kept POIs (10 000 per batch) through `osmElementToRecord` into the `RecordSink`
+and awaits each write; a worker `error` / exit → "Unsupported or corrupt PBF file" (`PbfFailure` `unsupported_pbf`);
+the scratch database is always removed). spec-M48: `DatasetsService.importOsmRegion(region, {confirm})` (SM7 for a
+region: HEAD, "Up to date" by validators, download through the class-2 Downloader of the extract base, "Up to date
+(content unchanged)" by SHA-256, import, classification by the `osm_extract` mappings, stale marking of the region,
+vintage = PBF header timestamp else Last-Modified, `data_timestamp` = the header timestamp), `planOsmRegion` (HEAD
+size, the measured Kansas reference, a size-proportional time labelled `estimate`, `needsConfirmation` above
+`maxDownloadBytes`), `regionPath` (a state code / name → `north-america/us/<slug>`; whole countries → 422 "Choose a
+state"). Domain: `OSM_IMPORT_REFERENCE`, `osmImportEstimateSeconds`. Ports: `PbfFailure`. Testkit: `MockFileHost`
+`cutOnceAt` (a first GET cut mid-body). Fixture: `test/fixtures/sources/osm/emporia-synthetic-no1002.osm.pbf`, built
+by `build_no1002.py` with the spec-sources probe's own PBF encoder (the probe extract without node 1002).
+
+**Tests:** T-OSM-01 (loopback mirror as a class-2 endpoint: URL shape, cut at 40 % then a `Range` + `If-Range` resume,
+SHA-256 recorded, above the cap → confirmation before any GET), T-OSM-02, T-OSM-03 (cancel at the pass-2 boundary
+with 8 way refs held in the scratch table; nothing stale; the worker source holds no `Set` / `Map`; a later run
+succeeds; no scratch file left), T-OSM-05, T-OSM-06, T-OSM-07 (and the process imports a good file afterwards),
+T-OSM-08 (+ "Up to date" with no GET and no run), T-SRC-06 and T-CONT-19 re-run with the PBF imported for real.
+9 new tests; suite total 420 passed, 3 skipped. T-OSM-04 (pure) stays MS17; T-OSM-09 is the manual MS16 benchmark.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Scratch database engine.* The spec puts the way refs in "a temporary SQLite table in a scratch database next to
+   the cache file" while the M43 dependency list names only `osm-pbf-parser-node` (better-sqlite3 belongs to the store
+   adapter, and adapters never import each other). Resolution: Node's built-in `node:sqlite` (`DatabaseSync`,
+   unflagged since Node 22.13, so present on the 22.19.0 floor) in the worker and for the main-thread read-back. On
+   Node 22 it prints one `ExperimentalWarning` per process; no new dependency. **Superseded (prep commit before
+   MS13):** the scratch database now uses `better-sqlite3` (already a Locked-Stack runtime pin, loads in worker
+   threads), so the CLI prints no `ExperimentalWarning` on Node 22; the ring checker lists `better-sqlite3` as an
+   `osm-extract` package (the spec's Locked-Stack row rejects `node:sqlite` for exactly this warning; the Depends On
+   cell of spec-M43 is read as "its third-party packages", conservative). Verified on the built `dist/` (Node
+   22.22.3): the synthetic PBF imports 11 records with no warning on stderr.
+2. *Back-pressure.* The `WorkerHost` port carries messages one way only, so records are not streamed through
+   `postMessage`; the worker writes POIs to the scratch table and the main thread reads them back in 10 000-row pages
+   awaiting the sink — memory stays bounded by the batch size.
+3. *Where the region import lives.* spec-M48 ("datasets and OSM regions"): `DatasetsService` gained an optional
+   `osm` dependency (importer, `osm.extract.baseUrl` getter, Downloader factory for that base — allow-list exactly its
+   host, `http` only for a loopback / LAN host); the app container wires it at MS13. `region` may be a USPS code /
+   state name or a Geofabrik path.
+4. *Cancelled bodies never delete downloads* (all dataset and OSM imports): the operation's report is final at the
+   cancel, so a new import may start on the same cache path while the old body is still unwinding; its clean-up would
+   delete the new download (found by T-OSM-03). The next successful run removes the file instead.
+5. *Operation error kind* for an unsupported PBF is `schema_drift` (the operation error vocabulary has no
+   `unsupported_pbf`); the import run keeps the SM7 kind `unsupported_pbf` and the exact message.
+6. *Ways whose nodes are missing from the extract* are stored without coordinates (matched by city / ZIP like other
+   uncoded records).
+
+### MS20b — Overpass (opt-in online)
+
+**Modules:** spec-M44 `src/adapters/overpass` (`OverpassSource`: endpoint only after the opt-in — `public` needs the
+policy acknowledgement, `custom` its URL; `needs_area` without a relation id / bbox; areas above
+`osm.overpass.maxAreaKm2` → `area_too_large` "Use the offline extract for large areas"; one canonical union query
+(`buildOverpassQuery`); the `online_query` cache of spec-R232 checked first (hit = the run's `import_run_records`
+link set, served with no request; a run whose link count differs from `rows_upserted` is a miss and logs
+`overpass.cache_damaged`); a process-wide single flight; the rolling 24 h caps per endpoint host over `api_usage`
+(the public host clamped to 100 requests / 10 MB) → `skipped_budget` row + `budget` skip; the `/api/status` preflight
+(free slot → go; wait ≤ 60 s → cancellable sleep on the clock; longer → `busy` skip; a custom endpoint without a
+status page is tolerated); `POST data=<query>` (form-encoded) with the identifying User-Agent; backoff 30 s / 60 s
+on 429 / 406 / 504 / timeout, 3 attempts, then "Overpass is busy — try later or use the offline extract"; no
+redirects, 16 MiB cap, connect 5 s / total 45 s; invalid JSON, a `remark` or a missing `elements` array is an error
+(never an empty ok, C02); elements → `osm_overpass` records via `osmElementToRecord` (nodes `lat/lon`, ways /
+relations `center`), `data_timestamp` = `osm3s.timestamp_osm_base`, `osm3s.copyright` kept in the run scope).
+spec-M47: `SourcesService` passes a `SourceQueryContext` (operation id + a per-run `budgets.onlineSourceQueries`
+counter shared by Overpass and NPI), turns actionable skips into warnings with texts (`SKIP_MESSAGES`), classifies an
+online record that no mapping classified yet by the query's own selectors, and returns `OVERPASS_DISCLOSURE` from
+`configureOverpass` (the operators' rules, "about 50 requests per day", self-hosted / paid note). Ports:
+`SourceQueryContext` (optional 4th `query` argument). Usage: `meter` ignores `skipped_budget` rows (they are not
+requests; counting them would extend a cap window forever). Testkit: `MockApi` / `startStubApi` (MockAgent on the real
+hostname, or a 127.0.0.1 stub with an in-flight probe), `FakeClock.autoAdvance` (sleeps up to a bound advance the
+clock at once), `createTestServices({online})` (real online adapters), and the T-KIT-04 contract's `unsupported`
+option.
+
+**Tests:** T-OVP-01..12, T-KIT-04 for `OverpassSource` (the `truncated` case is reported n/a: Overpass answers have
+no record cap — `out center tags;` is unlimited and the 16 MiB cap is an error).
+
+**Deviations / ambiguities and resolutions**
+
+1. *Status preflight for custom endpoints.* spec-R229 requires it for `overpass-api.de` and tolerates a custom
+   endpoint without a status page; the adapter asks every endpoint's `/api/status` and proceeds on anything but a
+   parsable "no slot" answer (self-hosted servers usually expose the same page).
+2. *Bbox area rule* uses the resolved bbox even when a relation id is present (the relation is the place's own
+   boundary; its bbox is the best size estimate available without geometry).
+3. *Cache-key text* is `sha256(endpoint + "\n" + query)`; the query text is canonical (sorted, de-duplicated
+   selector lines), so equal selector sets in any order share an entry.
+4. *Overlapping queries* (T-OVP-11) need no special code: each run's link set is its own, so re-upserting a record
+   under a newer run never shrinks an older hit.
+5. *T-KIT-04 needs_area for real adapters* is exercised by stripping the contract's area to its label (the contract's
+   area always carries a relation id and a city).
+
+### MS20c — NPI Registry (opt-in online) — closes MS20
+
+**Modules:** spec-M46 `src/adapters/npi-registry` (`NpiSource`: `needs_opt_in` unless `npi.enabled` and acknowledged;
+`needs_area` without both city and state — never `state` alone; one tile per distinct `taxonomy_description`; the
+tile cache first (spec-R232 semantics: link set, count guard, `truncated` repeated as "Results truncated — narrow the
+area"); pages `skip = 0…1000` of 200, stop on a short page, a full sixth page = the 1 200 cap → `truncated`; each page
+takes one unit of the run's `budgets.onlineSourceQueries` (exhausted → a `skipped_budget` usage row, a warning, later
+tiles not queried, partial tiles shown but never cached; nothing at all → `budget` skip); ≥ 1 s between requests on
+the injected clock; GET with the identifying User-Agent, no redirects, 2 MiB cap, connect 5 s / total 15 s; an
+`Errors` answer, an unknown shape, invalid JSON or HTTP ≠ 200 is an error, never empty (C02); `npiResultToRecord`
+drops every row whose `enumeration_type` is not `NPI-2` before reading any field (spec-R245), reads the rest with
+zod (all optional), prefers the LOCATION address, keeps ZIP5, other names as `altNames`, the authorized official as
+`contactName` / `contactTitle` (→ dataset contact on promotion, spec-R210), `codes.taxonomy_query` (the selector
+grammar) and the public NPPES page as `extra.publicPage`; one `online_query` run per tile keyed
+`sha256(endpoint + city + state + taxonomy_description)`, `npi.cacheTtlDays`).
+
+**Tests:** T-NPI-01, T-NPI-02 (budget 20: 12 paced requests, URL shape, truncated warning; default budget 10: 10
+requests then `skipped_budget`), T-NPI-03 (the NPI-1 row leaves no trace in any table, log line or report),
+T-NPI-04, T-NPI-05, a short-page / `Errors` case, and T-KIT-04 for `NpiSource`. The MS20 gate (T-OSM-01..03,
+T-OSM-05..08, T-OVP-01..12, T-NPI-01..05, T-KIT-04 real adapters, T-SRC-06 / T-CONT-19 with the real PBF) is green.
+
+**Deviations / ambiguities and resolutions**
+
+1. *City capitalisation.* The search area keeps the city lower-cased; the API is sent the conventional form
+   ("Emporia", as T-NPI-02 expects). The cache key uses the sent value.
+2. *Pacing scope.* The ≥ 1 s spacing is per `NpiSource` instance (the app holds one, so it is process-wide there) and
+   clamped to one interval, so a clock set backwards never stalls the queue.
+3. *Vintage* of an NPI tile run is the query date (the API states no data timestamp; `data_timestamp` stays null).
+4. *Directory name* `npi-registry` follows the spec-M46 module path (the ring checker's adapter allow-list).
+5. *Wiring.* Overpass, NPI and the OSM importer are constructed by the app container at MS13 (no container exists
+   yet); tests construct them through `createTestServices({online})` and `DatasetsService({osm})`.
+
+## Prep (before MS13) — OSM scratch database on better-sqlite3
+
+`src/adapters/osm-extract` (worker and main-thread read-back) moved from `node:sqlite` to `better-sqlite3` (already a
+Locked-Stack runtime pin; loads in worker threads), so the CLI prints no `ExperimentalWarning` on Node 22. The ring
+checker lists `better-sqlite3` for `osm-extract`. All OSM tests unchanged and green; the built `dist/` imports the
+synthetic PBF without a warning (also asserted by the MS13 child-process test). Suite total unchanged (454 + 4 skipped).
+
+## MS13 — CLI shell (v0 complete) — gate closed (T-CLI-06 at MS14, recheck N3e; the MS1 parts at MS1)
+
+**Modules:** spec-M32 `src/app/` — `container.ts` (the composition root: data directory 0700, instance lock for
+writers / read-only database without lock for readers, store with pre-migration backups into `backups/`, the secret
+store chosen from the stored config **before** `SettingsService.init()` — a missing keychain is a visible state
+(`secretsStatus()`), not a startup failure —, every real adapter built so far: `FetchGate` over the new
+`SystemResolver`, `ThreadWorkerHost` + `WorkerHtmlExtractor`, the three search adapters through the settings
+`SearchFactory`, `NominatimGeocoder`, one `HttpDownloader` per dataset source (its allow-list and
+`cache/<source>/`), the dataset adapters, the OSM region import (`WorkerPbfImporter`, a class-2 downloader whose
+`http` is allowed only for a loopback / LAN extract host), `OverpassSource`, `NpiSource`, `JsonlLogger`; all services;
+crash recovery of `running` search runs and import runs; the persisted re-classification queue
+(`state/reclassify-pending.json`); stale CSV uploads removed; the trash retention timer for long-running shells; the
+secret-backend switch (`setSecretBackend`: move + verify + delete, then the config) and the offline restore),
+`paths.ts`, `lock.ts` (`operation_busy` "customer-finder is running (pid N) — use the web app or stop it"),
+`config-bootstrap.ts` (stored `secrets.backend` read with the settings' pure migration / validation). spec-M33
+`src/cli/` — `main.ts` (process entry: stdio, hidden TTY input for secrets, y/N prompts, SIGINT → cancel and a hard
+exit 130 after 1.8 s), `run.ts` (strict `node:util.parseArgs`, longest-match command table, per-command access,
+operations with progress on stderr, confirmations, `--json`), `output.ts` (exit codes, error mapping, tables),
+`args.ts`, `commands/{settings,catalogue,sources,discovery,pipeline}.ts` — the whole §CLI command surface except
+`serve` / `open` (MS14). New adapters: `adapters/llm-unavailable` (placeholder `LlmClient`, see below),
+`adapters/system/dns-resolver.ts` (`SystemResolver`: `dns.promises.lookup` all/verbatim, raced against the signal),
+`adapters/system/files.ts` (`FsBackupDirectory`, `FilePendingStore` with atomic writes). Testkit: `cli.ts`
+(`CliHarness`: in-process `runCli` over the real container in a temp data dir with an in-memory keychain, one
+MockAgent for every fixed host, a scripted LLM, a fake resolver and the test-only gate dial hook), `memory-keyring.ts`,
+`build-dist.ts` (compiles the app into `node_modules/.cache/…` for child-process tests).
+
+**Tests:** T-CLI-01 (+ the N5 case), T-CLI-02, T-CLI-03 (in-process and with a real SIGINT to the built binary),
+T-CLI-04, T-CLI-05, T-CLI-07, T-CLI-08, T-DS-04 (CLI half), T-LOC-09 (CLI) + T-LOC-01 (CLI form: `plan` makes no
+geocoder request), T-E2E-01, T-E2E-03, T-SEC-01 / T-SEC-02 / T-SEC-03 (CLI e2e scan), the keychain-unavailable
+startup path, the backend switch, the LLM placeholder, `--version` / usage errors of the built entry. 18 new tests;
+suite total 472 passed, 4 skipped. Mutation check: removing the secret registration of `SettingsService.init` is
+killed by the T-SEC scan (a key appears in a report).
+
+**Pending MS1 (D043/D044):** the real pi-ai adapter. Until then the container's `LlmFactory` builds
+`UnavailableLlmClient` (`adapters/llm-unavailable`), whose every call is `config_error` with the new cause
+`not_installed` — "AI provider not ready: AI provider support is not installed in this build yet" (never an empty
+result, C02); MS1 replaces `defaultLlmFactory` in `app/container.ts` (one line) and deletes the module. Gate parts that
+need the real adapter: T-E2E-01's "recorder" (the run uses the scripted FakeLlm; everything else is real: Serper via
+MockAgent, fetch gate to a 127.0.0.1 stub, worker extractor, SQLite, exports, backup) and T-SEC-03's LLM half
+(T-LLM-13, redirects of the LLM client). Both close when MS1 lands.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-CLI-06 (recheck N3e)* compares the CLI with HTTP; the server is MS14, so the test is gated there (the MS13 gate
+   row names it; logged here, run at MS14).
+2. *T-CLI-01/02 without a mode (recheck N5).* Under spec-R053 / R200 a discover without `--mode` and without ready
+   sources is `needs_coverage` (no run row). The CLI tests use the harness default `--mode web` with Serper
+   configured; a separate T-CLI-01 case asserts the no-mode result. `needs_coverage` (and `no_data_source`) exit with
+   **3** (configuration: import data or choose a mode; the coverage actions are printed).
+3. *Exit-code mapping* beyond spec-R185: `validation` errors and confirmations refused without `--yes` → 2 (usage);
+   `config_error`, `needs_coverage`, `no_data_source` → 3; an operation report `failed` with error kind `config_error`
+   (e.g. the LLM placeholder) → 3, other failures → 1; `operation_busy` → 4; `cancelled` → 130; `not_found` /
+   `conflict` / `duplicate` → 1.
+4. *Subcommand reading of §CLI command surface:* the `a | b` notation lists subcommands of the leading word, so the
+   commands are `trash <id>`, `trash restore <id>`, `trash purge <id>`, `trash purge-expired`, `backup [--to]`,
+   `backup restore <file>`, `types map|mapping edit|unmap|restore-builtins`, `sources overpass …`, `sources npi …`,
+   `datasets runs`, `osm import|update|remove`, `records add`.
+5. *Opt-ins without acknowledgement* (`sources overpass public`, `sources npi on`) exit 3 with "Re-run with
+   --acknowledge-policy to acknowledge the Overpass usage policy …" (T-CLI-08) and print the disclosure.
+6. *`secret backend file`* needs `--yes` (or a TTY confirmation) for the plaintext acknowledgement (the API's
+   `acknowledgePlaintext`); switching while the keychain is unavailable moves nothing (there is nothing readable).
+   The switch lives in the container (the only constructor of adapters); the server reuses it at MS14.
+7. *`--resolve`* (discover / plan / coverage / records search) discloses the endpoint, takes the first candidate
+   non-interactively and prints it with the OSM attribution; a geocoder failure keeps the typed text (T-LOC-05).
+8. *Read-only commands on a fresh data directory* create the database (and take the lock for that one run).
+9. *Additive flags* (no spec change in meaning): `profile set --name/--email/--phone`, `usage --group-by`,
+   `list/records search --limit`, `datasets runs --source`, `export … --exclude-osm` (spec-R254), `types add` defaults
+   `--plural` to label + "s", `types suggest --approve` matches suggestion `type_id`s.
+10. *`export prospect <id> --json <file>` / `export all --json <file>`:* `--json` is the global flag, so the file is
+    the trailing positional (or `--file`). CSV exports with OSM values print the share-alike warning and write
+    `<file>.ATTRIBUTION.txt` (spec-R253).
+11. *`datasets update` / `osm update`* re-import every scope with a succeeded run (new
+    `DatasetsService.importedScopes`); the up-to-date checks of MS19 decide what is downloaded. `import csv
+    --mapping <name>` uses the new `CsvImportService.mappingByName`.
+12. *Test Connection classification:* a `config_error` returned by the client (the placeholder) is reported with
+    error kind `config_error` (was `provider_error`).
+13. *Retention timer* runs only in long-running shells (`serve`); the CLI offers `trash purge-expired`.
+14. *Child-process tests* run the built entry: the sources use parameter properties (not type-strippable), so
+    `test/testkit/build-dist.ts` compiles the app into `node_modules/.cache/cf-test-dist-*` (≈ 1 s with TypeScript 7)
+    and removes it afterwards. The child's data directory selects the file secret backend first, so no test touches
+    the developer's keychain.
+
+## MS14 — Local server — gate closed (T-SRV-01..14, T-SEC-04, T-SEC-08, T-ARCH-06; T-CLI-06 from MS13)
+
+**Modules:** spec-M34 `src/server/` — `index.ts` (`startServer`: `@hono/node-server` on **127.0.0.1 only**, port 0
+by default, a fresh `SessionStore` per start, `close()` drops open connections and SSE streams), `main.ts` (the server
+process: instance lock in mode `serve`, `server.json` 0600 written atomically, the launch URL printed, the browser
+opened unless `--no-open`, SIGINT / SIGTERM → cancel operations, close server and database, release the lock, remove
+`server.json`, exit 0), `app.ts` (Hono app: security middleware first, `/launch`, `/`, `/assets/*`, every route of
+§Local HTTP API incl. A01, the spec-R157 error envelope — redacted, never a stack), `security.ts` (Host allowlist on
+every route, `OPTIONS` → 403, no `Access-Control-*` ever, `nosniff` / `no-referrer` / `DENY` everywhere, the spec CSP
+on HTML, `no-store` on the API, session on `/api/*` and `/`, CSRF token + `Origin` + `Sec-Fetch-Site` +
+JSON-only for state-changing requests with the single CSV-upload exception), `session.ts` (256-bit launch token,
+constant-time comparisons, `cf_session` HttpOnly SameSite=Strict Path=/ cookie, per-session CSRF token, > 5 failures
+per minute → 429), `body.ts` (1 MiB JSON cap → 413, zod → 422 with fields, CSV upload streamed to `imports/` 0600 with
+the 50 MiB cap), `sse.ts` (replay + live progress, 15 s heartbeat, final `done|failed|cancelled` event with the
+report, then close), `static.ts` (UI shell from `dist/web` — a placeholder page until MS15; assets confined to the web
+root), `routes/{settings,catalogue,sources,discovery,pipeline,operations,common}.ts`, `api-types.ts` (type-only API
+shapes for the web UI). CLI: `serve [--port N] [--no-open]` and `open [--no-open]` (`src/cli/commands/server.ts`).
+Testkit: `server.ts` (`ServerHarness`: the CliHarness seams behind the real server; raw node:http client that sets
+any Host / Origin header; login, API calls, operation polling).
+
+**Tests:** T-SRV-01, T-SRV-02, T-SRV-03 (+ the lock-out window), T-SRV-04, T-SRV-05, T-SRV-06, T-SRV-07, T-SRV-08,
+T-SRV-09 (real `serve` process: 0600 file, removed after SIGTERM, stale file ignored by `open` and replaced),
+T-SRV-10, T-SRV-11, T-SRV-12, T-SRV-13 (real process: SIGTERM during a sources-mode discovery hanging on a silent
+Overpass endpoint → run `cancelled`, lock and `server.json` gone, exit 0), T-SRV-14 (+ 413 announced and chunked,
+nothing kept), T-SEC-04, T-SEC-08, T-ARCH-06, T-CLI-05 against a real `serve`, T-CLI-06. 21 new tests; suite total
+493 passed, 4 skipped. Mutation check (restored by content): Host check removed → T-SRV-02 fails; CSRF comparison
+removed → T-SRV-04 and T-SRV-14 fail; `Sec-Fetch-Site` check removed → T-SRV-04 fails.
+
+**Deviations / ambiguities and resolutions**
+
+1. *`serve` starts a server process.* The ring rule lets the shells import only `app` / services (the checker forbids
+   cli ↔ server imports) while the single binary is `dist/cli/main.js`. `customer-finder serve` therefore spawns
+   `dist/server/main.js` with the same environment, pipes its output and passes its exit code through (SIGTERM is
+   forwarded; SIGINT reaches both from the terminal). The lock and `server.json` belong to the server process, so
+   T-CLI-05 prints the server's pid. `serve` needs the built app.
+2. *`needs_confirmation` of imports.* The HEAD size check of datasets / OSM regions runs inside the import operation
+   (MS18/MS19 design), so `POST /datasets/:source/import` and `/osm/regions/import` always answer `202 {operationId}`;
+   a download above the cap ends that operation with status `needs_confirmation` and the client re-posts with
+   `confirm: true` (spec table: "200 needs_confirmation"). Discovery runs, dataset / region removal without `confirm`
+   and a CSV re-import answer `200 {needsConfirmation: true, …}` synchronously.
+3. *`PUT /api/v1/config`* refuses a different `secrets.backend` (422, use `PUT /api/v1/secrets-backend`, which moves
+   the secrets — spec-R022).
+4. *Launch limiter* is per process (every client is local): more than five failures in a sliding 60 s window → 429,
+   and while limited even the right token is refused (conservative).
+5. *Bodies:* an absent body on a state-changing route is `{}` (e.g. `POST /settings/test-llm`); `DELETE` routes that
+   take a body (`/prospects/:id`, `/datasets/:source`, `/osm/regions`) accept JSON like any other.
+6. *Error envelope* (spec-R157) additionally carries `details` (redacted) and, for a 409 duplicate, a top-level
+   `existingId` (the route table's `409 {existingId}`).
+7. *Records route:* `state` is applied as a filter on the page; `includeStale=false` (default) drops stale rows.
+8. *CSV uploads* are kept by upload id (= file name in `imports/`) in memory; a restart forgets them (404) and the next
+   start deletes files older than 24 h; a successful commit deletes the file. The client may send the original name in
+   `X-File-Name` (sanitised).
+9. *Exports over HTTP:* a prospects CSV with OSM values carries the share-alike warning in `X-Export-Notice`
+   (URL-encoded); the attribution text comes from `GET /api/v1/attribution` (the UI offers it with the download, MS15).
+10. *SSE format:* `event: progress` + the `ProgressEvent` JSON, `event: heartbeat` every 15 s, a final
+    `event: done|failed|cancelled` with `{report, value}`, then the stream ends.
+11. *`/`* without a session answers 401 with the "open the launch link printed in your terminal" page; `/assets/*`
+    needs no session (static, same Host check). Until MS15 `/` serves a placeholder page.
+12. *T-ARCH-06* spies on `net.Socket.prototype.connect`, `dns.lookup` and `globalThis.fetch` while the container and
+    the server start and the UI's idle reads run (session, config, sources, catalogue, prospects, runs, a plan); the
+    only connections are the test client's to the server port.
+13. *Graceful shutdown* waits 50 ms after cancelling the operations so their abort handlers finalise run rows before
+    the database closes.
+
+## Live smoke (2026-10-06)
+
+The first live end-to-end run of the built CLI (`dist/cli/main.js`) against the real key-free sources, Kansas (KS),
+in a throw-away data directory (`CUSTOMER_FINDER_HOME=$TMPDIR/cf-live`, `secret backend file`, `network.contact` set),
+sequential, one download per artefact (plus one capture download each for the fixtures). No paid search API was called
+(no keys). Overpass and NPI were opted in for one tiny query each and switched off again. Tests still never touch the
+network: the captures are trimmed into `test/fixtures/sources/live/` (README there: URLs, date, trimming) and replayed
+offline.
+
+| Source | Before fix: rows in / upserted / rejected | After fix | Time | Issue → fix |
+|---|---|---|---|---|
+| `usgs_structures` KS (7 layers, 1 page each) | 2 776 / **0 / 2 776** | 2 776 / 2 776 / 0 | 40 s | live ArcGIS attributes are lower case (`name`, `permanent_identifier`, …; upper case only in `fieldAliases`) → keys upper-cased in `rows()`, fixture `layer16_ks_page0.json` re-keyed to the live shape (LIVE-USGS-01); `exceededTransferLimit` is `true` while more remain and **absent** on a last page (pagination confirmed) |
+| `nces_ccd` KS (listing + school + LEA + 2 EDGE) | 1 699 / 1 699 / 0, LEA join **skipped** (`field count 34 != 23`), 3 PW/MH/FM agencies imported | 1 696 / 1 696 / 0; EDGE school 1 342 + LEA 338 patched (geo 1 680 / 1 696) | 43–68 s | EDGE LEA layout measured: 34 fields, LEAID 0, CNTY 8, LAT 10, LON 11 → `EDGE_LEA_FIELDS` + per-file layout (LIVE-CCD-01); national files leaked rows whose LSTATE is not a US state code (normalised `state` empty passed the old "other state" filter) → adapters expose `rowState()` and the service scopes on the raw code **before** normalising |
+| `nces_pss` KS | 165 / 165 / 0 | same | 5 s | none (no website column in PSS — expected) (LIVE-PSS-01) |
+| `ipeds_hd` KS | 148 / 79 / 69 (69 = inactive rows of **every** state; 3 = FM/PW/MH colleges) | 77 / 76 / 1 | 2 s | same national-file scoping fix; `IALIAS` is `\|`-separated → split into several alt names (LIVE-IPEDS-01/02) |
+| `irs_bmf` KS + 990-N | 18 473 / 18 473 / 0, 990-N join **skipped** (`field count 27 != 26`) | 18 473 / 18 473 / 0; 990-N patched 8 982 (1 853 websites, 60 e-mails, 8 948 officers) | 45–93 s | the 285 MB 990-N file has 5 malformed rows out of 1.55 M (unescaped `\|` in website / DBA) and 2 leading empty lines; the reader failed the whole join on the first → for headerless fixed-count files the **first** row decides the layout, later odd rows are skipped unless > 1 in 1 000 (min. 10) (`MALFORMED_MIN`; contract test + LIVE-990N-01); the field order of the data dictionary is confirmed |
+| `osm import KS` (Geofabrik 116 470 419 B) | 29 813 / 29 813 / 0 | — | 38.5 s wall incl. download, peak RSS 345 MB | none; 17 800 records have no `addr:state` (geo-located, discovery uses the bbox) |
+| `locate "Emporia, KS"` (Nominatim) | 1 candidate, relation 129669 | — | 0.4 s | none; live jsonv2 adds `licence`, `place_rank`, `importance`, `name`, `ISO3166-2-lvl4` — tolerated (LIVE-LOC-01 + the geocoder contract on the capture) |
+| `discover --mode sources` (school, church, nonprofit, public_safety, government, college, food_drink) | 267 suggested, 50 inserted (cap), 217 more | — | 2.9 s (+ 33 homepage fetches, 10 ok, 23 skipped) | see the duplicate observation below |
+| Overpass (public, opted in; `food_drink` in relation 129669) | status ok → **504** (dispatcher timeout, HTML) → retry after 30 s → 200, 46 elements (37 nodes, 9 way centres) | — | 41.8 s | none — the 504 backoff worked live (LIVE-OVP-01 replays status / 504 / 200 and the exact query). 7 requests in total incl. the capture, ≥ 30 s apart (spec-SP9 budget 10) |
+| NPI (opted in; `Dentist` in Emporia, KS) | 1 page, 9 NPI-2 organisations | — | 1.1 s | none — `result_count`, string `number`, `enumeration_type`, `Dentist` taxonomy confirmed (LIVE-NPI-01) |
+| `records search`, `export prospects --csv` | ok (50 rows + `.ATTRIBUTION.txt`, ODbL notice) | — | < 1 s | none |
+| `datasets remove … --state KS` then `datasets import …` | **"Up to date", 0 rows** — the data was gone and could not be re-imported until the publisher changed the file | re-imported | — | the up-to-date checks compared with the last succeeded run even after a removal → `#lastForUpToDate` ignores it when the scope has no live records (`RecordsRepo.countLive`) (LIVE-REMOVE-01); state scopes also own stateless records their runs upserted, so the FM/PW/MH rows leaked by an earlier import are removed / marked stale (LIVE-REMOVE-02) |
+
+**Spikes / open questions answered:** spec-SP8 (dataset layout capture: CCD listing JSON shape — `selectionGroupModels…files[].fileURL`, absolute `https://nces.ed.gov/ccd/data/zip/…`; the year after the pinned one answers 200 with no files —, EDGE LEA layout, 990-N field order, USGS `exceededTransferLimit`, NPI field names and the `Dentist` query) and A01-OQ1 are closed; the dataset / USGS / Nominatim / Overpass / NPI half of arch-OQ4 (live response shapes) is closed; spec-SP9 partly (POST `data=` accepted, the relation-area query form, the live `/api/status` text "Rate limit: 4 / 4 slots available now." and the HTML 504; the bbox form and a JSON `remark` were not seen); spec-SP10 Kansas data point above (Texas not run). **Still open:** mech-OQ2 / spec-PP1 (paid search envelopes, no keys), the CMS hospital CSV URL (RM4).
+
+**Data-quality observations for the owner (not changed):**
+
+1. *Cross-source duplicates in discovery.* Merge keys are website host, phone and name + ZIP (D045); OSM objects
+   imported from USGS GeoNames have no address, so "Emporia Fire Department Station 1/2", "Emporia Police Department",
+   "Flint Hills Technical College" appear twice (dataset + OSM) — 5 pairs in 95 prospects. A name + distance (≈ 150 m)
+   merge key would catch them; that is a D045 change, left for a decision.
+2. *Catalogue mapping choices visible live:* USGS layer 3 (post offices) and OSM `amenity=community_centre` (e.g.
+   "Emporia Senior Center") land in **government**; OSM `amenity=college` on single buildings ("Morse Hall Complex")
+   in **college**; IRS 990-N websites sometimes point at a parent (Beta Alpha Psi → `emporia.edu`).
+3. *Shared-host websites:* every USD 253 school in CCD carries `usd253.org/<path>`; D045 b keeps them apart by name
+   (works), but contact finding will crawl the same district site for each.
+4. *Coverage:* BMF has no phone / coordinates (records match the area by city / ZIP); PSS has no websites; 720 KS BMF
+   rows have no mapped type (unmapped NTEE codes).
+
+**Tests:** `test/integration/live-shapes.test.ts` (LIVE-USGS-01, LIVE-CCD-01, LIVE-IPEDS-01/02, LIVE-PSS-01,
+LIVE-990N-01, LIVE-REMOVE-01/02), the TabularReader contract case "isolated malformed rows skipped …", LIVE-LOC-01 and
+the geocoder contract over the capture, LIVE-OVP-01, LIVE-NPI-01. Each fix was mutation-checked (fix reverted → the
+named test fails, restored by content).
+
+## Prep (before MS15) — D046 proximity merge key (amendment A03)
+
+`src/domain/records`: `PROXIMITY_MERGE_M = 250`, `distanceM`, `proximityMatch` (D045 name rule + both coordinates
+within 250 m) and `proximityPairs` (first-name-token buckets, latitude sweep); `groupByMergeKeys` unions those pairs
+after the key pass, so sources-mode discovery merges the live smoke's dataset + OSM duplicates (fire / police stations,
+the technical college) while a name mismatch never merges. Web-mode / CSV / prospect dedupe: no coordinates exist on
+those candidates in the v1 model → no-op (documented in `docs/spec/amendment-A03-proximity-merge.md`). D046 mirrored
+into `docs/decisions/DECISIONS.md`.
+
+**Tests:** `test/unit/d046-proximity.test.ts` (4 cases) and `LIVE-D046-01` on the live USGS Emporia fixture (no live
+fixture holds an OSM copy — the Overpass capture is `food_drink` — so the OSM side is seeded at the live offsets).
+Mutation: proximity pass removed → the unit merge case and LIVE-D046-01 fail.
+
+## MS15 — Web UI — gate closed (T-WEB-01..12, T-E2E-02, T-LOC-09 UI, T-LIC-01/02 UI; T-LIC-03/04/05 UI parts)
+
+**Modules:** spec-M35 `web/` (Preact 10.29.8, built by Vite 8.3.2 with `@preact/preset-vite` 2.10.6 into `dist/web/`,
+served by M34 at `/` and `/assets/*`): `index.html`, `styles.css` (system fonts only, AA-contrast colours, visible
+focus, reduced motion), `src/main.tsx`, `src/api.ts` (the only API door: same-origin `fetch`, the CSRF token in
+`sessionStorage` only and in `X-CSRF-Token` on every state-changing request with one refresh on a stale token, the
+spec-R157 envelope → `ApiError`, CSV upload as `text/csv`, SSE progress read from a streamed `fetch` with a polling
+fallback, `keepalive` cancels), `src/state.ts` (hash routing, `useAction` pending / error / done that always re-enables
+its control, `useLoad` with a sequence guard, `useOperation` that cancels with `keepalive` and drops late answers when
+its view unmounts), `src/components/{ui,attribution}.tsx` (validated external links, labelled fields, modal / confirm
+dialogs with Escape and focus, progress and report views; OSM credit and badges, provenance badges incl. "AI
+suggestion — not from a search result", source statements, IRS caveats, coverage notes with the openstreetmap.org
+link), `src/views/` — `prospects` (status chips, filters, list + detail modal), `prospect-detail` (fields as text,
+status, notes, contacts with verified / AI-extracted / dataset marks, Find contacts, drafts with Copy subject / Copy
+body / Open in email app / Mark sent·replied·bounced, trash), `discover` (Resolve with the endpoint disclosure, types,
+mode, plan with coverage and the per-kind estimate before running, confirmation above the threshold, SSE progress with
+Cancel, results with badges and OSM credit, run history), `records` (records browser with statements, OSM badges, GNIS
+label, promotion), `sources` (datasets / OSM regions import·update·remove with progress and the size confirmation,
+Overpass and NPI opt-in dialogs with disclosure + required acknowledgement, other sources, coverage panel, import
+history with CSV undo, attribution list), `csv-wizard` (upload, preview as text, mapping, fixed type or type column,
+duplicate review Merge / Keep separate / Skip, re-import confirmation), `catalogue` (types, templates, mappings with
+selector JSON, restore built-ins, AI suggestions with Approve / Edit / Reject and the "AI-suggested" marker), `trash`,
+`settings` (every spec-R177 section incl. write-only keys, connection tests, secret-storage switch, export with the
+ODbL warning first + attribution file, backup, usage, provider health). Toolchain: `vite.config.ts` (root `web/`,
+out `dist/web`, no module-preload polyfill, no inlined assets), `web/tsconfig.json` (DOM lib, `jsxImportSource`
+preact; `pnpm typecheck` / `check` run it), `pnpm build` ends with `vite build`, Vitest includes `*.test.tsx` (Oxc JSX
+automatic / preact). Server additions (no CSP / CSRF / Host change): see deviations 3–5.
+
+**Tests:** `test/web/components.test.tsx` (T-WEB-01, T-WEB-02 incl. `ftp:`, T-WEB-03 cancel-on-close + the stale
+detail response, T-WEB-04, T-WEB-05, T-WEB-06, T-LIC-01 UI in detail / list / records browser, T-LIC-03/04 UI
+statements and IRS caveats, T-LIC-05 UI coverage notes / GNIS label), `test/web/views.test.tsx` (T-WEB-07, T-WEB-08
+client- and server-side confirmation, T-LOC-09 UI, T-WEB-09, T-WEB-10, T-LIC-02 UI, the app shell / launch hint),
+`test/web/server.test.tsx` on the real server (T-WEB-11 with the UTF-8-BOM fixture, T-WEB-12 with FakeLlm, the MS1
+placeholder error in the suggestions view), `test/web/e2e.test.tsx` (T-E2E-02), `test/server/server.test.ts` (MS15 API
+additions; the new matches route joins the T-SRV-14 CSRF list). 25 new tests; suite total 536 passed, 4 skipped.
+Mutation checks (restored by content): CSRF header dropped from `api.ts` → T-E2E-02, T-WEB-11, T-WEB-12 fail; the
+unmount cancel removed from `useOperation` → T-WEB-03 fails; the scheme check removed from `httpHost` → T-WEB-02
+fails; the client-side confirmation bypassed → T-WEB-08 fails; the acknowledgement no longer required → T-WEB-10
+fails; the detail sequence guard removed → the stale-response T-WEB-03 case fails.
+
+**Pending MS1:** T-E2E-02 and T-WEB-12 run the real server with the scripted FakeLlm (the CliHarness hook), like
+T-E2E-01; with MS1 the "not installed yet" placeholder test is replaced by the real adapter's error path.
+
+**Dependencies (dev, exact Locked-Stack pins):** `preact` 10.29.8, `vite` 8.3.2, `@preact/preset-vite` 2.10.6,
+`@babel/core` 7.29.7 (the preset's peer), `happy-dom` 20.14.5. Every lockfile package was older than 24 h at install
+(npm publish times checked for all 219 entries; youngest `magic-string` 1.4.3 at 32 h), so `pnpm install
+--frozen-lockfile` passes pnpm 12's default `minimumReleaseAge` with no override. No new build scripts: Vite 8's
+bundler (`rolldown` 1.2.12) and `lightningcss` 1.33.0 ship prebuilt platform binaries as optional dependencies,
+`esbuild` is not in the tree; `pnpm ignored-builds` still lists only the three denied packages (T-ARCH-08 green).
+
+**Manual smoke (built `dist/`):** `CUSTOMER_FINDER_HOME=$TMPDIR/cf-ui node dist/cli/main.js serve --no-open` printed
+`http://127.0.0.1:<port>/launch?token=…`; with curl: `/launch` → 303 + `cf_session` (HttpOnly, SameSite=Strict); `/`
+with the cookie → 200 HTML carrying the exact spec-R155 CSP, `nosniff`, `no-referrer`, `DENY`; the page references
+one module script `/assets/index-*.js` and one stylesheet `/assets/style-*.css` (no inline script, style or handler,
+no external origin), both 200 with `text/javascript` / `text/css`; `/` without the cookie → 401 launch page; a foreign
+Host → 403; `GET /api/v1/session` with the cookie returned the CSRF token. No browser was available, so rendering was
+verified by the happy-dom tests above, not visually.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Browser test tooling.* The Locked Stack pins only `happy-dom` (no Testing Library, no headless browser): views are
+   rendered with Preact's own `render` into happy-dom and driven with DOM events (`test/web/kit.tsx`). Files that also
+   run the real server in-process stay in Vitest's node environment and install happy-dom globals per test
+   (`test/web/dom.tsx`) — Vitest's web transform gives `import.meta.url` an http URL, which breaks the server modules.
+2. *T-E2E-02 "built UI".* The Vite build of `web/` is served by the real server from a temp web root and checked (CSP,
+   one same-origin module script, one stylesheet, no inline script / style / handlers, no external origin, assets with
+   the right types). The flow itself is driven by the same UI modules mounted in happy-dom (happy-dom does not
+   execute the module bundle with a cookie-carrying fetch); every request goes through a browser-like fetch (Host,
+   session cookie from `/launch`, `Origin`, `Sec-Fetch-Site: same-origin`) and the real port-H3 middleware.
+3. *New route `POST /api/v1/imports/csv/:uploadId/matches` `{mapping}` → `{matches}`.* spec-R249 asks the UI for a
+   per-match Merge / Keep separate / Skip choice and the commit takes `decisions`, but the API table has no way to list
+   the matches before committing. The route exposes the existing read-only `CsvImportService.matches` (the CLI
+   `--dry-run` path); it writes nothing and sits behind the full CSRF / Origin / JSON checks (added to T-SRV-14).
+4. *Opt-in disclosures in `GET /sources`.* The Overpass disclosure was returned only by `PUT /sources/overpass`, i.e.
+   after the opt-in; `SourceView.disclosure` is now filled for `osm_overpass` and `npi_registry` (new
+   `NPI_DISCLOSURE`: city + state + taxonomy description to CMS, identifying User-Agent, NPI-2 only) so the dialog
+   shows the text before the acknowledgement (spec-R226, R246).
+5. *Geocode candidates carry `resolved`.* The UI cannot compute the stored `ResolvedLocation` (state table in the
+   domain); `POST /geocode` values now include `resolved` per candidate, which the UI sends back unchanged to
+   `discovery/plan` / `runs` (`ResolvedSchema` accepts it — asserted).
+6. *Export notices in the UI (spec-R253).* CSV: the `X-Export-Notice` header triggers the warning dialog before
+   anything is saved; JSON: the envelope's OSM attribution entry carries the warning text. The attribution file
+   offered with the download is composed from `GET /api/v1/attribution` (ODbL statement, export date, newest OSM data
+   timestamp, other sources' statements) — BUILD-LOG MS14 deviation 9 anticipated this.
+7. *Routing and layout.* Hash routes (`#/prospects/12`, `#/settings/privacy`): the server serves only `/`. Catalogue
+   and Sources & data are their own views; their Settings sections link there (one primary action per view,
+   spec-R178). Mapping selectors are entered as JSON and validated by the server (422 field errors shown).
+8. *SSE.* Progress is read from a streamed `fetch` of `GET …/events` (CSP `connect-src 'self'`, same cookie) instead of
+   `EventSource`, with polling of `GET /operations/:id` as the fallback; the final event's report / value end it.
+9. *No state-reset effects.* Editable sections are keyed by their stored values and the discovery plan is invalidated
+   in the input handlers (not in effects), so a late effect can never overwrite what the user typed (found as a
+   T-WEB-06 flake under load).
+
+## A04 — Review fixes (code review @eef5614, F1–F13; ruling D047)
+
+Spec impact recorded in [`docs/spec/amendment-A04-review-fixes.md`](spec/amendment-A04-review-fixes.md); D047 is
+mirrored in `docs/decisions/DECISIONS.md`. Three commits on `build/v0` (majors; minors; F8 + docs), each with
+`pnpm check` green.
+
+**Changes:** `adapters/download` (F1: `<part>.meta` validator, resume only on equality; `FetchToCacheOptions.validator`
+documented as the server's *current* validator; FakeDownloader mirrors it; contract helper `seedPart`).
+`adapters/secrets` (F2: `keychainService(dataDir)`, `LEGACY_KEYCHAIN_SERVICE`, `migrateLegacyKeychain`; F3:
+`KeyringBackend.describe()`, `napiEntryOptions` pins Linux to the Secret Service, the probe also lists),
+`app/container` (per-dir service, default-dir-only migration via `platformDefaultDataDir()`, test hook
+`defaultDataDir`; writes refused while the store failed at start-up). `domain/records.groupByMergeKeys` (F4 complete
+linkage for name-gated joins). `domain/ip-policy` (F5 `::/96`; F10 `configuredEndpointProblem`, `isLoopbackOrLanHost`
+moved here and re-exported by the container). `services/settings/config` (F10 save-time rule; `validateStoredConfig`
+for start-up). `server/session` (F6, F13), new `server/uploads` (F7 `UploadRegistry`, hourly prune in `startServer`).
+`adapters/search` (F9 `x-goog-api-key`). `adapters/overpass`, `adapters/npi-registry` (F12 signal on the cache write).
+F8: migration `0002_osm_extract_membership.sql`, OSM import links its records per batch, `pruneRegionRunRecords`,
+region removal re-owns covered records and drops the removed region's membership.
+
+**Tests (findings → tests):**
+
+- F1 → `A04-F1 file replaced between runs … no splice` (the reviewer's 400 B + 600 B loopback repro, now exactly v2,
+  no `Range` sent) and `A04-F1 unchanged file … resumed with Range + If-Range = the stored validator`; contract case
+  `D047 F1 a part stored under another validator … restarts from zero` (FakeDownloader and HttpDownloader ×2).
+- F2 → `A04-F2 a scratch data dir's backend switch / set / clear never touches the primary install's keys` (the
+  reviewer's two-dir probe on one `MemoryKeyring`), `A04-F2 the service name is a stable hash …`, `A04-F2 legacy
+  un-namespaced entries migrate only into the default data dir …`; T-SEC-05 updated to the namespaced service.
+- F3 → `A04-F3 injected keyutils descriptor …` (no call reaches the volatile store), `A04-F3 probe ok but list fails …`,
+  `A04-F3 CLI: secret set never prints Stored … status agrees (unavailable)`, `A04-F3 the production backend pins Linux
+  entries to the Secret Service …`. No test touches the developer's keychain or kernel keyring.
+- F4 → `test/unit/d046-proximity.test.ts` § D047: A='Emporia Fire' / B='… Station 1' / C='… Station 2' in all six input
+  orders (B and C never together), the review's Fire / Police / 'Emporia' repro, the same through a shared website
+  host, a fully compatible chain still merges, a name-gated join must also match tel-joined members.
+- F5 `A04-F5 …`; F6 `T-SRV-03` (both cases rewritten: the right token works while limited; wrong tokens 429); F7
+  `A04-F7 uploads expire …` (registry + stray files) and `A04-F7 server: an upload older than 24 h is 404 …`; F8
+  `A04-F8 overlapping regions …` and `A04-F8 run membership is accepted for OSM extract runs only …`; F9 `T-SRCH-03`
+  (rewritten); F10 `A04-F10 configured endpoints at save …` (unit table + the real PUT routes + stored config still
+  loads); F11 in `T-SRV-07` (chunked), `T-SRV-14` (415), `T-NPI-03` (NPI-1 with an organisation name); F12
+  `A04-F12 the abort signal reaches the cache write …` (NPI); F13 `A04-F13 sessions expire …`.
+
+Suite: 561 passed, 4 skipped (eef5614: 536 + 4). `pnpm build` green.
+
+**Mutation re-check** (scratch harness, content restore + hash check, anchors asserted): the review's three surviving
+test-gap mutants are now **killed** — M10 JSON streaming cap removed (T-SRV-07), M11 CSV route accepts any content
+type (T-SRV-14 A01), M20 NPI-1 filter removed (T-NPI-03). Each A04 fix reverted is killed by its named test: F1
+resume with the caller's validator; F2 shared service, migration into every dir; F3 descriptor ignored, probe without
+list, Linux not pinned; F4 single linkage; F5 `::/96` public; F6 right token refused while limited; F7 registry never
+expires; F8 no re-own, no membership linking, removed region keeps its membership; F9 key back in the query; F10 http
+for any host; F12 NPI write without the signal; F13 no idle expiry (17 + 3 mutants, all killed). The reviewer's probes
+re-run against the fixed tree: the downloader probe now yields v2 exactly and the D046 chain probe keeps fire and police
+apart; the keychain probe reports `moved: []` (it then fails only on its own diagnostic read of a `secrets.json` that
+is, correctly, never written).
+
+**Deviations / ambiguities and resolutions**
+
+1. *F4 scope of complete linkage.* D047 says a record joins a group only if its name matches every member. Applied to
+   the name-gated joins of D045/D046 (website keys, proximity). `tel:` / `nz:` keys keep joining unconditionally:
+   the accepted A02 test T-DOM-04 merges "Emporia High" and "EHS Booster Club" through a shared phone, which literal
+   complete linkage would split; `nz:` implies equal names. A name-gated join is still checked against tel-joined
+   members. **For orchestrator confirmation**; switching `tel:` to complete linkage is a one-line change
+   (`tryJoin(…, false)` → `true`) plus that test.
+2. *F2 "default data dir"* = the platform data directory with `$CUSTOMER_FINDER_HOME` ignored, so scratch homes (the
+   live-smoke procedure) never pull legacy entries; an install that has always run under `$CUSTOMER_FINDER_HOME` sets
+   its keys again (pre-release: no users affected). The migration runs whenever the default dir opens the keychain
+   store (also read-only commands; it only touches the keychain).
+3. *F3* — besides the descriptor check, Linux entries are pinned to the Secret Service, so the production backend
+   cannot fall back to keyutils at all; non-Linux platforms keep the default store. The probe adds `list` (the same
+   `findCredentials` call `list()` already depended on at start-up on every OS).
+4. *F8 needed a schema migration* (0002, schema version 2) — the 0001 trigger allowed run membership for
+   `online_query` runs only. Store tests that pinned "one migration" now use the shipped count; T-DB-03 builds its v1
+   database from migration 1 alone; T-EXP-07 adds a test migration on top of the shipped ones. Membership is kept only
+   for a region's newest content run; failed runs' rows are pruned at the next success and never count as coverage.
+5. *F9* is not live-verified (tests never touch the internet): `x-goog-api-key` is Google APIs' documented header form
+   of the API key. Re-check Google CSE at the next live smoke; reverting is the two-line change in `GoogleCseSearch`.
+6. *F10 at start-up.* A stored config with a now-refused endpoint still loads (`validateStoredConfig`), otherwise the
+   app could not start to fix it; the Downloader keeps refusing public `http` at download time.
+7. *F13 limits* (12 h idle, 7 days absolute, 32 sessions) are implementer choices; the CLI `open` relaunches with the
+   same per-process token after expiry.
+8. *F12* is tested for NPI only; Overpass uses the identical `persistUnlessCancelled` helper.
+
+Nothing from the D047 list was skipped.
+
+## MS1 — LLM-library gate (PI-1 confirmed) — gate closed (T-LLM-01..09, T-LLM-12..15; + T-LLM-10/11 full, T-E2E-01 recorder, T-SEC-03 LLM half)
+
+Run by the scheduled MS1 job once `@earendil-works/pi-ai@1.0.4` (published 2026-10-05T21:44:42Z) was past pnpm 12's
+default 24 h `minimumReleaseAge` (pre-flight 2026-10-06T22:10Z: tree clean and in sync at 81489f2, `pnpm check` 561 + 4
+skipped). Evidence: [`docs/spikes/spec-SP1/report.md`](spikes/spec-SP1/report.md).
+
+**Dependency:** `@earendil-works/pi-ai` **1.0.4** exact (runtime dependency 12 of 12; its `@earendil-works/pi-telemetry`
+resolves to 1.0.4, also > 24 h old). `pnpm add` passed under the default release-age policy and wrote **no**
+`minimumReleaseAge*` key; `CI=true pnpm install --frozen-lockfile` in a scratch copy of the tree exits 0. Build-script
+policy unchanged: `pnpm ignored-builds` lists exactly `@google/genai`, `fsevents`, `protobufjs` as explicitly denied
+(the two pi-ai scripts are now in the tree, as the MS0 policy anticipated). T-ARCH-08 now demands the full 12-pin set
+(`DEFERRED_RUNTIME` removed).
+
+**Modules:** spec-M16 `src/adapters/llm-pi` (`PiLlmClient`: one `MutableModels` per config generation from
+`createModels({credentials, authContext})` with the read-only `SecretStore` bridge (`modify` / `delete` throw) and the
+locked `AuthContext`; only the configured provider is registered — the pi-ai built-in of that id, or for
+`openai_compatible` a `createProvider()` descriptor over `openAICompletionsApi()`; configuration resolved before any
+request; the key passed explicitly on every call with `signal`, `timeoutMs`, `maxRetries`, `maxTokens`, `temperature`;
+a per-call `fetch` wrapper with `redirect: "error"`; `AssistantMessage` → `LlmRaw` with usage, parsed HTTP status,
+named transport failures (`timeout`, `network error`, `redirect refused`) and the message redacted + truncated to 500;
+never rejects). `test/testkit/llm-recorder-server.ts` (spec-M36) + `recorderLlmFactory` (the real adapter pointed at the
+recorder for container / services tests). `app/container.ts`: `defaultLlmFactory` builds the real adapter (lazy —
+see 4); `adapters/llm-unavailable` deleted. `createTestServices({llmFactory})` hook.
+
+**Tests:** `test/integration/llm-pi.test.ts` — the pin, T-LLM-01 (both wire protocols), T-LLM-02, T-LLM-03, T-LLM-04,
+T-LLM-05 (adapter **and** the library-level lock-out: `getAuth` undefined with env sentinels set, `completeSimple`
+without key → "not configured", zero requests), T-LLM-06, T-LLM-07, T-LLM-08, T-LLM-09, T-LLM-12 (14-row outcome
+table), T-LLM-13 (307 and 302; plus the fetch-refusing provider), the spec-SP1 per-provider custom-fetch row (7
+offered providers, counted fetch), T-LLM-14, T-LLM-15, spec-R112 / R113 cases, read-only bridge. Pending tests closed:
+**T-LLM-10** and **T-LLM-11** full forms (`test/integration/discovery.test.ts`, real pi-ai through the test services:
+`api_usage` row 321 / 54 tokens; Test Connection + discovery identical path / `x-api-key` / model, one instance, a new
+generation → a new instance); **T-E2E-01** now runs discover → contacts → draft through real pi-ai against the recorder
+(3 requests, key header, model; `usage --group-by service` shows 300 / 60 tokens); **T-SEC-03 LLM half** (CLI: a 307
+from the LLM endpoint → "redirect refused", the second server sees nothing, the key is in no output); the CLI
+placeholder test → production-factory error paths (unknown model, unsupported provider: exit 3) + a recorder 401
+(exit 1, never "No prospects found"); the UI "not installed yet" test → the suggestions view shows the real adapter's
+"AI provider error (anthropic): 401 …" (recorder) and, with the production factory, "AI provider not ready: the model
+is not known for this provider". Suite: **585 passed, 4 skipped** (was 561 + 4).
+
+**Mutation check** (scratch harness, content restore asserted): `redirect: "error"` removed → T-LLM-13 fails;
+`AuthContext.env` reading `process.env` → T-LLM-05 fails; `maxRetries` forced to 2 → T-LLM-03; redaction removed →
+T-LLM-02; `timeoutMs` dropped → T-LLM-07; `signal` dropped → T-LLM-06; usage dropped → T-LLM-14; google offered →
+T-LLM-13. 8 / 8 killed.
+
+**PI-1 / PI-2:** PI-1 confirmed, PI-2 **not** triggered — no gate test failed because of pi-ai's own behaviour
+(details and the raw observations in the spike report). Adapter mappings needed (status from the message text,
+transport-failure names) are adapter work, which the trigger rule excludes.
+
+**Deviations / ambiguities and resolutions**
+
+1. *Google Gemini not offered (spec-R118, T-LLM-13).* pi-ai's `google-generative-ai` adapter throws "Custom fetch is
+   not supported" when a fetch is injected — documented library behaviour, not a PI-2 trigger. Conservative reading of
+   spec-R118 ("not offered until handled"): `LlmConfigCause` gains `unsupported_provider` (replacing the placeholder's
+   `not_installed`); the adapter and `SettingsService.llm()` refuse `google` before any key read or request; the web UI
+   no longer lists it (a stored `google` value is shown as "not supported in this build"); `google` stays in the config
+   enum so a stored config still loads. Gemini is reachable through OpenRouter. Recorded as D048.
+2. *Unknown model = not in pi-ai's catalogue* (spec-R112) for built-in providers. The catalogue is static per pi-ai
+   release, so a model newer than 1.0.4 is refused with "the model is not known for this provider" until pi-ai is
+   updated (or the user goes through `openai_compatible` / OpenRouter). `openai_compatible` accepts any model id.
+3. *`openai_compatible` request fields:* `max_tokens` (not `max_completion_tokens`), no `store`, no `developer` role,
+   no `reasoning_effort` (pi-ai's URL-based auto-detection would send the OpenAI-cloud set to a LAN server); asserted
+   by T-LLM-08. The model descriptor uses `contextWindow` 128 000 / `maxTokens` 200 000 (only `maxOutputTokens` from
+   the config is sent).
+4. *Lazy load.* A static import of pi-ai raised `--version` from 0.19 s / 94 MB to 0.37 s / 130 MB (it loads every
+   provider SDK). The container's factory returns a thin per-generation wrapper that `import()`s `adapters/llm-pi` on
+   the first `complete()` and then reuses one `PiLlmClient`; a failed module load is a visible provider error.
+   Startup is back to 0.19 s. The production-factory CLI / UI tests exercise this path.
+5. *Error messages:* the HTTP status is parsed from pi-ai's `errorMessage` (`401 {…}`, `429: {…}`, `… (403): …`);
+   "Connection error." is shown as `network error: the provider could not be reached (Connection error.)`, "Request
+   timed out." as `timeout after N s (…)`, a refused redirect as `redirect refused: … credentials are never forwarded`.
+6. *Requests carry SDK telemetry headers* (`x-stainless-*` OS / arch / runtime versions) and pi's `User-Agent` to the
+   configured provider only — documented in docs/privacy.md (MS16); no third party is contacted.
+7. *Tests never reach a real provider:* every real-adapter test uses the recorder (built-in base URL replaced) or a
+   configuration that fails before any request; the production factory is only exercised on such configurations.
+
+## MS16 — Release hardening — gate closed (T-REL-01, T-REL-03, T-PRM-11 on dist/; T-REL-02 scripted + CI job)
+
+**Packaging:** `package.json` — version `1.0.0-rc.1` (release candidate; nothing published, `private: true` kept so
+`npm publish` refuses until the owner decides, D028), `bin` `customer-finder` → `dist/cli/main.js` (node shebang;
+`dist/server/main.js` too), `engines.node >=22.19.0`, `files` = `dist` (minus `*.map`), `LICENSE`, `NOTICE`,
+`README.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/privacy.md`; `repository`, `keywords`. `pnpm build` now removes
+`dist/` first (a stale `dist/adapters/llm-unavailable/` from before MS1 was found in the local build), then `tsc`, the
+SQL migrations and the Vite web build. The packed tarball (1.0.0-rc.1): `dist/` (app + `web/` + both migrations +
+both worker entries) and the six docs; no `src/`, `test/`, fixtures, maps, lockfile or spec.
+
+**Docs:** `docs/privacy.md` (every egress class of spec-R120 with each destination, what is sent and when, the
+User-Agent and `network.contact`, the AI provider hosts and what each AI feature sends, the SDK headers, what is never
+sent, how to switch things off — spec-R257), `docs/architecture.md` (rings, flows, the LLM boundary, security
+boundaries, data directory), `SECURITY.md` (private reporting, threat model, out of scope), `CHANGELOG.md`
+(1.0.0-rc.1), README (status, the one-line install from the repo, quick start incl. AI and local models).
+
+**Tests:** `test/release.test.ts` over a package staged exactly like `pnpm build` + `files` (new
+`test/testkit/build-package.ts`, under `node_modules/.cache`, never the repo's `dist/`): packaging metadata,
+**T-REL-01** (`npm pack --dry-run --json`; required files incl. web assets, workers and every shipped migration;
+nothing from `test/`, `src/`, fixtures, `.codecarto`, maps — the staging plants decoys of each), **T-PRM-11 on dist/**
+(the BUILD-LOG §MS4 denylist exemption applied to `dist/domain/heuristics/denylist.js`), **T-REL-03** (privacy doc vs
+the spec-R120 classes, the search origins, `DATASET_HOSTS`, the default Nominatim / extract endpoints, the public
+Overpass host, every offered AI provider's API host read from pi-ai's catalogue, the refused provider marked "not
+offered", and every networked row of the `sources` seed mapped to documented hosts — a new networked source fails the
+test until it is documented). Suite: **589 passed, 4 skipped**. Mutation check (5/5 killed): maps packed, privacy
+doc not packed (T-REL-01); USGS host and the Groq host removed from the doc (T-REL-03); a `"spirit wear"` string
+planted in `src/domain/text` (T-PRM-11 on dist).
+
+**T-REL-02 (install check):** needs the registry, so it is `scripts/install-check.mjs` + the CI job
+`install-check` (after `check`; Linux on push, Linux / macOS / Windows on PR and manual runs): `pnpm pack`, `npm
+install --global --prefix <tmp> <tarball> --foreground-scripts` (fails if node-gyp / a compiler runs or any lifecycle
+script other than the two known no-op ones of `protobufjs` / `@google/genai`), `customer-finder --version` = the
+package version, `serve --no-open` in a temp data dir → the printed launch link answers 303 + `cf_session`, then
+`GET /api/v1/session` 200, SIGTERM. Local run (Fedora 44, Node 22.22.3, npm 12.0.1): PASS in 10.5 s — npm 12 ran no
+lifecycle scripts at all. The one-line install of the README (clone → frozen pnpm install → build → `npm install -g
+.`) was run in a scratch clone with a temp prefix: the linked `customer-finder --version` printed `1.0.0-rc.1`.
+
+**Deviations / ambiguities and resolutions**
+
+1. *T-REL-02 "fresh VM per OS without a C/C++ toolchain"* cannot run in this session. The scripted check proves the
+   same properties on the CI runners (which do have compilers, so "no compiler invoked" is asserted from the install
+   log rather than guaranteed by absence). A run on a clean VM without a toolchain stays a **manual release check**.
+2. *Version* `1.0.0-rc.1`: the spec calls MS16 "v1 release (local; publish only after user approval)"; a release
+   candidate marks the build without implying a release. Changing it is one line.
+3. *One-line install* links the global command to the clone (`npm install -g .`), so the runtime dependency tree is
+   pnpm's frozen lockfile tree (no registry re-resolution, no install scripts). Installing the packed tarball with npm
+   (T-REL-02) resolves the runtime dependencies from the registry without our lockfile (exact top-level pins,
+   transitive ranges float); an `npm-shrinkwrap.json` would pin those too — left for the owner (publishing decision).
+4. *Manual checks before a release (spec MS16 row):* **T-DS-15** (live layouts, one real download per v1 dataset,
+   KS scope) was done in the 2026-10-06 live smoke (§Live smoke: every dataset, USGS paging, NPI fields, 990-N order;
+   captures committed as fixtures) — considered done. **T-OSM-09**: the Kansas run is recorded there (38.5 s wall
+   incl. download, peak RSS 345 MB vs the research's 19.3 s / 355 MB); the **Texas run is still open** (≈ 0.8–1.5 GB
+   RSS estimate, large download) — left for the owner's reference machine.
+5. *Full OS matrix:* pushes run Linux only (D043); the full Linux / macOS / Windows matrix of `check` and
+   `install-check` runs on `workflow_dispatch` / pull requests. This was its **first run on the branch**, and it found
+   three platform issues that predate MS1 / MS16. Each was fixed and the matrix re-run:
+   - **macOS T-SRV-07.** A 2 MiB JSON body got `write ECONNRESET` (Node 24) or hung (Node 22) instead of the 413. The
+     server answered and closed with unread request data, and macOS resets such a connection, which drops the
+     answer. Fix in `server/body.ts`: an over-limit body is read and discarded before the 413 is sent. The drain is
+     bounded (64 MiB, 250 ms idle, 5 s total). Nothing beyond the cap is kept, so T-SRV-14's "nothing kept" still
+     holds. The test client also fails after 2 s instead of hanging when a chunked upload is reset.
+   - **Windows CI setup.** `npm install -g corepack` hit EEXIST on the runner's yarn shim, fixed with `--force`.
+     A bare `corepack` resolved to Node 22.19.0's bundled release, which cannot start pnpm 12, fixed with
+     `npx corepack@0.34.6 enable`.
+   - **Windows `install-check`.** The bin was called as `.cmd.cmd`, and killing the shell left the server holding
+     the database. Both are fixed in the script: `taskkill /T`, and the cleanup is best-effort.
+
+   Result: workflow_dispatch run 37543791477 is **all green**. `check` passed on Linux, macOS and Windows × Node
+   22.19.0 / 24.21.0, and `install-check` passed on Linux, macOS and Windows. Under npm 10 / 11 exactly the two
+   known no-op scripts ran (`@google/genai preinstall`, `protobufjs postinstall`), no compiler ran, and `--version`
+   and `serve` + launch + `/api/v1/session` passed.
+

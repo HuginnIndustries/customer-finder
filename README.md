@@ -1,43 +1,153 @@
 # customer-finder
 
 AI-assisted, local-first prospecting for small businesses. Describe what you sell and where, and
-customer-finder searches the web with **your own** search API key, uses **your own** AI provider to pick out
-likely buyers, finds decision-maker contacts on their websites, and drafts outreach emails. Everything is
-stored in a SQLite file on your machine.
+customer-finder finds likely buyers **without any paid API key**: it searches an OpenStreetMap extract and public
+datasets (US schools, colleges, nonprofits and churches, fire/police/town halls, healthcare organisations) that it
+downloads into a local SQLite file, plus any lists you import. It then finds decision-maker contacts on the
+organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
+optional. Everything is stored on your machine.
 
-> **Status: pre-implementation.** This repository currently holds the build spec and verified seed
-> artifacts. Code starts at milestone MS0 in [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md).
+> **Status: v1 feature-complete on `build/v0`, awaiting owner review** (version `1.0.0-rc.1`, not published).
+> Every spec milestone is done (MS0–MS20 and review amendments A02–A04; see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)).
+> That covers the key-free sources, contacts, outreach drafts, the CLI, the hardened local web UI and your own AI
+> provider through `@earendil-works/pi-ai` 1.0.4 (MS1 gate passed). Before a release, two manual checks remain:
+> the Texas extract benchmark (T-OSM-09) and a fresh-VM install without a compiler (T-REL-02 on a clean machine).
+> The build follows [`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md).
+
+## Install (one line, from the repository)
+
+You need Node.js ≥ 22.19 (corepack ships with Node), git, and access to the private repository:
+
+```bash
+git clone -b build/v0 https://github.com/HuginnIndustries/customer-finder.git && cd customer-finder && corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build && npm install -g .
+```
+
+The command installs the exact locked dependency tree with no install scripts and no compiler, builds `dist/`, and
+links the `customer-finder` command to the clone, so keep the folder. If `npm install -g` needs root on your
+system, run `npm install -g --prefix ~/.local .` instead and make sure `~/.local/bin` is on your `PATH`.
+`npm uninstall -g customer-finder` removes the command. To update, run `git pull` and repeat the install and build
+steps.
+
+## Quick start
+
+```bash
+customer-finder --help
+customer-finder serve                       # web UI on 127.0.0.1: prints a one-time launch link and opens it
+```
+
+In the browser, configure **Settings → Business profile** (what you sell), and optionally **AI provider** and **Web
+search**. Then use **Sources & data** to import a state's datasets or OpenStreetMap extract, and **Discover**.
+The same flow on the command line:
+
+```bash
+customer-finder config set network.contact '"you@example.com"'  # sent in the User-Agent to OSM / dataset hosts / NPI
+customer-finder profile set --kind "a sign and banner shop" --offering "custom signs and banners"
+customer-finder datasets import nces_ccd --state KS --yes      # US public schools for Kansas (nces.ed.gov)
+customer-finder osm import KS --yes                            # the Geofabrik Kansas extract (≈ 116 MB), searched offline
+customer-finder discover --location "Emporia, KS" --resolve --type school --type church --yes
+customer-finder list
+# AI features (contacts, drafts, type suggestions, web / AI-knowledge discovery) — your own provider and key:
+customer-finder config set llm.provider '"anthropic"'          # or openai, openrouter, groq, xai, mistral, deepseek, openai_compatible
+customer-finder config set llm.model '"claude-sonnet-4-5"'     # a model id from pi-ai 1.0.4's catalogue (any id for openai_compatible)
+customer-finder secret set llm:anthropic                       # reads the key from stdin (never from argv)
+customer-finder test llm
+customer-finder contacts find <id>
+customer-finder draft <id> --save
+customer-finder export prospects --csv prospects.csv
+customer-finder backup
+```
+
+A local model works too: set `llm.provider` to `"openai_compatible"` and `llm.baseUrl` to
+`"http://127.0.0.1:11434/v1"` (Ollama). No key is needed. The other datasets work like CCD, and every one needs
+`--state`:
+
+- `nces_pss`: private schools.
+- `ipeds_hd`: colleges.
+- `irs_bmf`: nonprofits, plus Form 990-N websites (≈ 96 MB).
+- `usgs_structures`: fire, police, town halls, hospitals, post offices.
+
+Two online sources are optional, opt-in and for small areas only: `sources overpass public --acknowledge-policy`
+and `sources npi on --acknowledge`. If your system has no OS keychain, `secret backend file --yes` stores keys in
+a plaintext `0600` file.
+
+**Web UI.** `customer-finder serve` starts the local server on `127.0.0.1` (random port), prints a one-time launch
+link and opens it in your browser. `--no-open` only prints the link, and `customer-finder open` prints the link of a
+running server again. The UI has these views:
+
+- **Prospects**: pipeline list and detail, with contacts, outreach drafts (copy / email / mark sent) and notes.
+- **Discover**: the plan and call estimate first, then live progress.
+- **Records**.
+- **Sources & data**: dataset and OpenStreetMap imports, the Overpass / NPI opt-ins, the CSV import wizard,
+  coverage and attribution.
+- **Types**: templates, source mappings and AI suggestions.
+- **Trash**.
+- **Settings**: AI provider, search, business profile, location, privacy, secret storage, export / backup, usage
+  and provider health.
+
+The UI loads nothing from other sites (no fonts, CDNs or analytics) and runs under a strict
+Content-Security-Policy.
+
+`--json` gives machine output on every command. Exit codes: 0 ok, 1 failed, 2 usage, 3 configuration, 4 busy, 130
+cancelled.
+
+**What leaves your machine, and when:** [`docs/privacy.md`](docs/privacy.md). **How it is built:**
+[`docs/architecture.md`](docs/architecture.md). **Reporting a vulnerability:** [`SECURITY.md`](SECURITY.md).
+**Changes:** [`CHANGELOG.md`](CHANGELOG.md).
+
+### From a clone without installing
+
+```bash
+corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build
+node dist/cli/main.js --help           # same commands as `customer-finder …`
+corepack pnpm@12.9.1 check             # lint + typecheck + the offline test suite (no test touches the internet)
+```
 
 ## Origin
 
 A standalone port of the "Customer Finder" feature from Aimbroidery
 (`TheAmericanMaker/Aimbroidery` @ `afa2416`). The feature was mapped with a CodeCartographer
-`full-with-deep-audit` run (7/7 phases). The analysis workspace, with all findings, probes and evidence, lives at
+`full-with-deep-audit` run (7/7 phases), then amended (A01: key-free data sources and an expandable type
+catalogue). The analysis workspace, with all findings, probes, research notes and evidence, lives at
 `<analysis workspace>/.codecarto/`.
 
-No Aimbroidery code is copied. The v1 prompt text appears only as test fixtures (`test/fixtures/prompts/`)
-that prove the new template engine reproduces it.
+No Aimbroidery code is copied. The four v1 prompt texts appear only as test fixtures
+(`test/fixtures/prompts/v1/`, extracted byte-for-byte by the analysis probe) that prove the new template engine
+reproduces them; they never ship (D025).
 
-## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D029)
+## Decided shape (see `docs/decisions/DECISIONS.md`, D024–D029, D038–D048)
 
 | | |
 |---|---|
 | Form | Local web app: TypeScript on Node ≥ 22.19, server on `127.0.0.1` only, browser UI; CLI first as the test shell |
 | Audience | Any small business (prompts driven by your business profile; no built-in vertical preset) |
 | Location | Free text, plus an explicit "Resolve location" button using OpenStreetMap Nominatim (no type-ahead) |
-| Scope v1 | Search → prospects → contacts → outreach drafts (copy / `mailto:` / mark sent), pipeline, trash, CSV/JSON export. No email sending, no chat assistant, single user |
-| AI | Bring your own provider via `@earendil-works/pi-ai@1.0.4` (exact pin) behind an internal `LlmClient` |
-| Search | Bring your own key: Serper, SerpAPI or Google Custom Search |
+| Discovery (default, key-free) | OpenStreetMap regional extract (Geofabrik, downloaded once, searched offline); public datasets imported per state into SQLite + FTS5: NCES public/private schools and districts (with EDGE geocodes), IPEDS colleges, IRS exempt organisations + Form 990-N, USGS fire/police/town-hall/hospital structures; CSV import of your own lists. Opt-in only: Overpass (small areas, rate-limited, your chosen endpoint) and the CMS NPI Registry |
+| Organisation types | 33 built-in, editable types (schools to salons, trades, HOAs, civic clubs …); each type maps to web-search templates, OSM tags and dataset codes, so one type drives every source; "Suggest types from my business profile" (AI) with your approval |
+| Contacts | The organisation's own website, crawled through an SSRF-safe fetch gate; named officials from datasets as unverified contacts |
+| Paid search | Optional, bring your own key (Serper, SerpAPI or Google Custom Search): fills missing websites and powers a separate web mode; AI-knowledge mode is the clearly labelled last resort |
+| Licensing | "© OpenStreetMap contributors" (ODbL) credit and export notices; dataset publisher and vintage shown per record |
+| Scope v1 | Sources → prospects → contacts → outreach drafts (copy / `mailto:` / mark sent), pipeline, trash, CSV/JSON export. No email sending, no chat assistant, single user. Roadmap: state business registries, self-hosted SearXNG, more datasets |
+| AI | Bring your own provider via `@earendil-works/pi-ai@1.0.4` (exact pin) behind an internal `LlmClient`: Anthropic, OpenAI, OpenRouter, Groq, xAI, Mistral, DeepSeek or any OpenAI-compatible endpoint (local models included); Gemini via OpenRouter |
+| Repository | `HuginnIndustries/customer-finder` (private) |
 
-## Repository contents today
+## Repository contents
 
 | Path | What |
 |---|---|
-| `docs/spec/reimplementation-spec.md` | Opinionated build spec: 36 modules, 141 rules, 17 milestones, 237 named acceptance tests |
+| `src/`, `web/` | The application (domain, ports, adapters, services, app container, CLI, server) and the browser UI |
+| `test/` | The offline acceptance suite (Vitest): unit, contract, integration, CLI, server, web, e2e, release |
+| `docs/privacy.md`, `docs/architecture.md`, `SECURITY.md`, `CHANGELOG.md` | User and maintainer docs |
+| `docs/BUILD-LOG.md`, `docs/spikes/` | Milestone-by-milestone build record and spike reports (spec-SP1: the pi-ai gate) |
+| `scripts/install-check.mjs` | T-REL-02: pack, clean `npm` install, `--version`, `serve` + session (needs the registry) |
+| `docs/spec/reimplementation-spec.md` | Opinionated build spec (amendment A01 applied): 50 modules, 201 rules, 21 milestones, 339 named acceptance tests, roadmap; A01 independent-review fixes applied |
+| `docs/spec/delta-A01-data-sources-and-catalogue.md` | Amendment A01: what changed and why (key-free sources, type catalogue), old → new id mapping, decisions; §13 maps each review finding (F01–F29) to its fix |
+| `docs/research/` | The A01 research notes cited by the spec as `[osm §n]` and `[datasets §n]` |
 | `docs/spec/reverse-engineering-bundle.md` | Porting bundle: behaviour, protocols, 63-defect disposition table |
 | `docs/decisions/DECISIONS.md` | Decision log including the product rulings |
-| `src/adapters/sqlite/migrations/0001_init.sql` | Final schema, verified by a 48-case probe (`test/fixtures/probes/`) |
-| `test/fixtures/prompts/` | v1 prompt templates, v2 templates, golden renders and v1→v2 diffs |
+| `src/adapters/sqlite/migrations/0001_init.sql` | Final schema incl. source registry, type → source mappings, import runs, source records with FTS5 + R*Tree; verified by a 132-case probe (`test/fixtures/probes/probe.py`, runs in place against this file) |
+| `test/fixtures/prompts/` | v1 oracle texts (`v1/`), v1 prompt templates, shipped templates (incl. `suggest_types@1`), golden renders and v1→v2 diffs |
+| `test/fixtures/probes/spec-toolchain/` | pnpm 12.9.1 install probe behind the build-script policy (`allowBuilds`) of the spec |
+| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/` |
 
 ## License
 

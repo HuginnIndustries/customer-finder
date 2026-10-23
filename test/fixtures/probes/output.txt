@@ -1,11 +1,11 @@
 sqlite_version 3.53.1
 [PASS] migration applies; user_version = 1
-[PASS] seed: 9 org types incl. 'other'
-[PASS] seed: 22 query templates (v1 P-QT verbatim)
+[PASS] seed: 33 org types = the v1 nine (incl. 'other') + 24 A01 types (D038)
+[PASS] seed: 70 query templates; the 22 v1 P-QT templates verbatim among them
 [PASS] integrity_check ok
 [PASS] foreign_key_check empty
 [PASS] failing migration rolls back: user_version 0
-[PASS] timestamp format ISO-8601 ms Z (2026-10-06T00:40:24.966Z)
+[PASS] timestamp format ISO-8601 ms Z (2026-10-06T07:09:51.589Z)
 [PASS] org type id must be a slug ('School' rejected)
 [PASS] org type id with dash rejected
 [PASS] user-defined org type accepted (dental_practice)
@@ -47,4 +47,90 @@ sqlite_version 3.53.1
 [PASS] app_config: second row rejected
 [PASS] app_config: invalid JSON rejected
 [PASS] final integrity_check ok
+-- original checks: 48 --
+[PASS] A01 sources: 11 built-in sources seeded
+[PASS] A01 sources: online key-free sources (Overpass, NPI) are opt-in and start disabled
+[PASS] A01 sources: offline OSM extract and datasets need no opt-in; csv_import has no network
+[PASS] A01 sources: OSM sources carry ODbL-1.0
+[PASS] A01 sources: a dataset marked opt-in is rejected (opt_in <=> online kind)
+[PASS] A01 sources: deleting a built-in source is refused
+[PASS] A01 sources: unknown kind rejected
+[PASS] A01 org_types: approved AI suggestion stored with origin 'suggested'
+[PASS] A01 org_types: builtin=1 with origin 'user' rejected
+[PASS] A01 org_types: every enabled type except 'other' has >= 2 web templates
+[PASS] A01 mappings seeded per source {'ipeds_hd': 1, 'irs_bmf': 9, 'nces_ccd': 2, 'nces_pss': 1, 'npi_registry': 2, 'osm_extract': 38, 'osm_overpass': 38, 'usgs_structures': 7}
+[PASS] A01 mappings: a selector for web_search is refused (templates live in query_templates)
+[PASS] A01 mappings: a selector for csv_import is refused
+[PASS] A01 mappings: re-pointing a mapping to ai_knowledge is refused
+[PASS] A01 mappings: a JSON array selector is rejected (object required)
+[PASS] A01 mappings: an exact duplicate mapping is rejected
+[PASS] A01 mappings: all 98 seeded selectors validate against the selector grammar (OSM keys within the import key set)
+[PASS] review F15: every seeded name_regex ['Rotary|Lions|Kiwanis|Elks|VFW|American Legion'] is a literal alternation (restricted grammar)
+[PASS] review F15: pathological / metacharacter patterns are refused by the grammar ('(a+)+$', 'Rot.*', 'a{1,99}')
+[PASS] A01 reference classification: 19 research-derived code cases map to the expected types
+[PASS] A01 built-in types without a structured source are exactly ['event', 'hoa', 'other'] (web/CSV only; coverage note required)
+[PASS] A01 import_runs: succeeded download without vintage rejected (vintage shown per record)
+[PASS] A01 import_runs: running row with finished_at rejected
+[PASS] A01 import_runs: csv import without sha256/mapping rejected
+[PASS] A01 import_runs: csv import with a url rejected
+[PASS] A01 import_runs: online query without cache key/expiry rejected
+[PASS] A01 import_runs: malformed sha256 rejected
+[PASS] A01 import_runs: valid download, extract and csv runs accepted
+[PASS] A01 source_records: records from three sources inserted
+[PASS] A01 source_records: duplicate (source_id, source_key) rejected
+[PASS] A01 source_records: state must be a 2-letter code ('Kansas' rejected)
+[PASS] A01 source_records: lat without lon rejected
+[PASS] A01 source_records: geo_precision 'source' without coordinates rejected
+[PASS] A01 source_records: out-of-range latitude rejected
+[PASS] A01 source_records: address-in-website value (CCD case) rejected at the DB as well
+[PASS] A01 source_records: codes_json must be an object
+[PASS] A01 source_records: unknown status rejected
+[PASS] A01 FTS5: 'valley' finds the OSM record
+[PASS] A01 FTS5: diacritics folded ('penasco' finds 'Peñasco')
+[PASS] A01 FTS5: code labels searchable ('level' + 'high')
+[PASS] A01 FTS5: upsert (ON CONFLICT DO UPDATE) keeps the index in sync
+[PASS] A01 FTS5: integrity-check passes
+[PASS] A01 R*Tree: Emporia bbox (measured Nominatim bbox) contains the 3 geocoded records, not the uncoded ones
+[PASS] A01 R*Tree: moving a record updates the index
+[PASS] A01 stale rows stay queryable for links but are flagged
+[PASS] A01 source_record_types: duplicate (record,type) rejected
+[PASS] A01 source_record_types: unknown 'via' rejected
+[PASS] A01 prospects: provenance 'osm', 'dataset', 'user_list' accepted
+[PASS] A01 prospects: field_sources_json must be a JSON object
+[PASS] A01 prospect_records: a second primary record for one prospect rejected
+[PASS] A01 contacts: provenance 'dataset' accepted (IPEDS CHFNM / NPI official / 990-N officer)
+[PASS] A01 cascade: deleting an import run removes its records
+[PASS] A01 cascade: FK-cascade delete fires the FTS5 trigger (no orphan index rows; 'valley' gone)
+[PASS] A01 cascade: FK-cascade delete fires the R*Tree trigger
+[PASS] A01 cascade: classification rows of removed records are gone
+[PASS] A01 cascade: the prospect survives record removal; only the merged link is dropped
+[PASS] A01 purge: prospect purge removes its record links but keeps the source record
+[PASS] A01 type delete (unreferenced) cascades its templates and mappings
+[PASS] A01 search_runs: sources mode without search provider or prompt accepted (no LLM call)
+[PASS] A01 search_runs: sources mode with enrichment search provider accepted
+[PASS] A01 search_runs: sources mode with an empty source list rejected
+[PASS] A01 search_runs: ai_knowledge without prompt_version rejected
+[PASS] A01 search_runs: web without provider still rejected
+[PASS] A01 api_usage: rolling-24h Overpass meter (requests, bytes) = (3, 360000)
+[PASS] A01 api_usage: new kinds/services accepted (dataset_import/download, suggest_types/llm, source_query/registry)
+[PASS] A01 api_usage: negative bytes rejected
+[PASS] A01 api_usage: service 'crawl' still rejected
+[PASS] A01 csv_mappings: duplicate header fingerprint rejected
+[PASS] A01 csv_mappings: non-hex fingerprint rejected
+[PASS] review F03: a bare 'row:<n>' CSV key is rejected (keys carry their import run)
+[PASS] review F03: a CSV key in another run's namespace is rejected
+[PASS] review F03: two unrelated lists with the same row numbers coexist (4 records)
+[PASS] review F03: re-pointing a CSV record to another import by upsert is rejected by the key CHECK
+[PASS] review F03: undo of list B removes only B's records; list A's records survive
+[PASS] review F08: after an overlapping query, import_run_id membership under-reports run 1 (1 of 2 — the defect)
+[PASS] review F08: the run's link set still serves exactly run 1's records ['node/1', 'node/2']; run 2 serves ['node/2', 'node/3']
+[PASS] review F08: cache-hit guard (link count = rows_upserted) holds for both runs
+[PASS] review F08: a vanished record makes the guard fail, so the hit is treated as a miss (never fewer records)
+[PASS] review F08: run membership for a non-online run is rejected
+[PASS] review F08: a record of another source cannot join an online run
+[PASS] review F08: the truncated flag is stored on the cache run (repeated on hits)
+[PASS] review F21: removal keeps the linked record (stale, link intact), deletes the unlinked one, keeps the import run
+[PASS] review F03/F08/F21: integrity_check + foreign_key_check on the second database
+[PASS] A01 final integrity_check + foreign_key_check
+-- A01 checks: 84 --
 OVERALL: PASS

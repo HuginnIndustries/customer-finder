@@ -1,0 +1,6 @@
+# LF everywhere (Biome formats LF); fixtures are byte-exact oracles (SHA-256 / byte-equality tests) and must never be
+# converted, on any OS.
+* text=auto eol=lf
+test/fixtures/** -text
+*.pbf binary
+*.zip binary

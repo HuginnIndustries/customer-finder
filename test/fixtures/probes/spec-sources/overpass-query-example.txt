@@ -1,0 +1,8 @@
+[out:json][timeout:25];
+area(id:3600129669)->.a;
+(
+  nwr["amenity"="school"]["name"](area.a);
+  nwr["amenity"~"^(childcare|kindergarten)$"]["name"](area.a);
+  nwr["leisure"="fitness_centre"]["sport"="yoga"]["name"](area.a);
+);
+out center tags;

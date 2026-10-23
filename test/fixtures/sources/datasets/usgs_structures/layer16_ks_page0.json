@@ -1,0 +1,47 @@
+{
+ "displayFieldName": "NAME",
+ "geometryType": "esriGeometryPoint",
+ "spatialReference": {
+  "wkid": 4326,
+  "latestWkid": 4326
+ },
+ "features": [
+  {
+   "attributes": {
+    "name": "Emporia Fire Department Station 1",
+    "address": "119 East 6th Avenue",
+    "city": "Emporia",
+    "state": "KS",
+    "zipcode": "66801",
+    "fcode": 74026,
+    "ftype": 740,
+    "gnis_id": "0",
+    "loaddate": 1700000000000,
+    "permanent_identifier": "00000000-0000-4000-8000-000000000001"
+   },
+   "geometry": {
+    "x": -96.181,
+    "y": 38.4045
+   }
+  },
+  {
+   "attributes": {
+    "name": "Lyon County Fire District 2",
+    "address": "1 Rural Route",
+    "city": "Americus",
+    "state": "KS",
+    "zipcode": "66835",
+    "fcode": 74026,
+    "ftype": 740,
+    "gnis_id": "0",
+    "loaddate": 1700000000000,
+    "permanent_identifier": "00000000-0000-4000-8000-000000000002"
+   },
+   "geometry": {
+    "x": -96.26,
+    "y": 38.51
+   }
+  }
+ ],
+ "exceededTransferLimit": false
+}

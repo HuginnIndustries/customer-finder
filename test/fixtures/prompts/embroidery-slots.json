@@ -1,0 +1,23 @@
+{
+  "_comment": "Embroidery golden-fixture slot values (spec §Prompt templates slot table, right-hand column; test-only, D025). signature.v1_lines is the test-only slot of templates@1/outreach@1.tmpl (recheck N4).",
+  "slots": {
+    "business.kind_phrase": "an embroidery shop",
+    "business.offering_phrase": "custom embroidery services",
+    "business.offering_short": "custom embroidery",
+    "business.offering_need_phrase": "embroidery services",
+    "business.offering_examples": "team uniforms, spirit wear, corporate apparel, event merchandise, branded workwear, etc.",
+    "business.offering_list": "team uniforms, spirit wear, corporate apparel, event merchandise, and branded workwear",
+    "business.third_party_examples": "spiritshop.com, customink.com, bsnsports.com, etc.",
+    "business.customer_noun": "embroidery customers",
+    "business.buyer_scope": "custom apparel/uniform orders",
+    "business.buyer_roles": "- Athletic directors, coaches, booster club presidents (for schools/sports)\n- Event coordinators, marketing directors (for events/businesses)\n- Office managers, administrators (for churches/nonprofits/government)",
+    "business.self_noun": "The shop",
+    "outreach.tone": "friendly but professional",
+    "outreach.max_words": "200",
+    "org_types.quoted_list": "\"school\", \"sports_team\", \"sports_league\", \"business\", \"church\", \"nonprofit\", \"event\", \"government\", \"other\"",
+    "types.focus_list": "schools, sports teams, businesses, events, churches, nonprofits",
+    "location": "Springfield, IL",
+    "signature.block": "Business info for signature:\nBusiness: Stitch & Co\nEmail: hello@stitch.example\nPhone: 555-0100\n\n",
+    "signature.v1_lines": "Business: Stitch & Co\nEmail: hello@stitch.example\nPhone: 555-0100"
+  }
+}
