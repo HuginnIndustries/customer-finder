@@ -1,7 +1,8 @@
 // spec-M35 web/components/attribution — licence and coverage UI (A01): the persistent OSM credit on views that list
 // OSM-derived rows (spec-R252), per-record OSM badges, source statements with publisher, vintage and licence
 // (spec-R241, R256), the IRS church caveats (spec-R242), "Unverified (2009 import)" and the coverage notes (R255),
-// the AI-knowledge marking and source badges of prospects (spec-R172).
+// the AI-knowledge marking and source badges of prospects (spec-R172), and the "Added by an agent" badge of rows an
+// MCP client wrote (A05 spec-R277, `createdVia: "agent"`).
 import type { ProspectRow, SourceStatement, TypeCoverage } from "../../../src/server/api-types.js";
 import { ExternalLink } from "./ui.js";
 
@@ -51,10 +52,32 @@ const PROVENANCE_LABEL: Record<string, string> = {
   user_list: "Your list",
 };
 
-/** The source badge of a prospect (spec-R172): AI-knowledge rows are marked visibly. */
-export function ProvenanceBadge(props: { provenance: string }) {
+/** A05 spec-R277: rows an MCP client wrote (`created_via = 'agent'`) carry this badge. */
+export const AGENT_BADGE = "Added by an agent";
+export const AGENT_BADGE_TITLE = "Written by an AI agent through the MCP server — check it before you use it";
+
+export function AgentBadge() {
+  return (
+    <span class="badge badge-agent" title={AGENT_BADGE_TITLE}>
+      {AGENT_BADGE}
+    </span>
+  );
+}
+
+/**
+ * The source badge of a prospect (spec-R172): AI-knowledge rows are marked visibly. An agent-created row
+ * (`createdVia: "agent"`, A05) shows the agent badge — in place of "Added by you" for a manual one.
+ */
+export function ProvenanceBadge(props: { provenance: string; createdVia?: string | undefined }) {
   const p = props.provenance;
-  return <span class={p === "ai_knowledge" ? "badge badge-ai" : `badge badge-${p}`}>{PROVENANCE_LABEL[p] ?? p}</span>;
+  const agent = props.createdVia === "agent";
+  if (agent && p === "manual") return <AgentBadge />;
+  return (
+    <>
+      <span class={p === "ai_knowledge" ? "badge badge-ai" : `badge badge-${p}`}>{PROVENANCE_LABEL[p] ?? p}</span>
+      {agent && <AgentBadge />}
+    </>
+  );
 }
 
 /** Plain labels such as "Unverified (2009 import)" or "Matched by city — no map position". */

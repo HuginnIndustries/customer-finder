@@ -2,7 +2,9 @@
 // links, source badges / statements / OSM credit / caveats (spec-R172, R241, R242, R252), status transitions (SM1),
 // notes, contacts (verified vs AI-extracted vs dataset, spec-R172), Find contacts (an operation owned by the modal:
 // closing it cancels, late answers are ignored — spec-R174, R179), outreach drafts with copy / email / mark sent
-// (spec-R085, SM3), trash.
+// (spec-R085, SM3), trash. A05 (MS21d web part, prospect-actions.tsx): the field edit form, "Append a note", "Merge
+// into…" with a dry-run preview, and the "Added by an agent" badge on prospects, contacts and drafts an MCP client
+// wrote (spec-R275, R276, R277, R278).
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type {
@@ -14,6 +16,8 @@ import type {
 } from "../../../src/server/api-types.js";
 import { errorText } from "../api.js";
 import {
+  AGENT_BADGE,
+  AgentBadge,
   AI_BADGE,
   Caveats,
   Labels,
@@ -24,6 +28,7 @@ import {
 } from "../components/attribution.js";
 import {
   ActionButton,
+  DoneMessage,
   ErrorMessage,
   ExternalLink,
   Field,
@@ -33,6 +38,7 @@ import {
   ReportView,
 } from "../components/ui.js";
 import { STATUS_LABELS, useAction, useApi, useMounted, useOperation } from "../state.js";
+import { AppendNote, EditFields, MergePanel } from "./prospect-actions.js";
 
 const CONTACT_ORIGIN: Record<string, string> = {
   website: "From the website",
@@ -42,6 +48,12 @@ const CONTACT_ORIGIN: Record<string, string> = {
   dataset: "From a dataset",
 };
 
+/** The origin badge text of a contact; a manual contact an MCP client added says so (A05 spec-R277). */
+export function contactOrigin(c: Pick<ContactRow, "provenance" | "createdVia">): string {
+  if (c.createdVia === "agent" && c.provenance === "manual") return AGENT_BADGE;
+  return CONTACT_ORIGIN[c.provenance] ?? c.provenance;
+}
+
 const OUTREACH_STATUS: Record<string, string> = {
   drafted: "Draft",
   sent: "Sent",
@@ -49,8 +61,14 @@ const OUTREACH_STATUS: Record<string, string> = {
   bounced: "Bounced",
 };
 
-export function ProspectDetailModal(props: { id: number; onClose: () => void; onChanged: () => void }) {
-  const { id, onClose, onChanged } = props;
+export function ProspectDetailModal(props: {
+  id: number;
+  onClose: () => void;
+  onChanged: () => void;
+  /** Opens another prospect in the modal (after a merge: the kept one); absent → the modal closes instead. */
+  onOpen?: (id: number) => void;
+}) {
+  const { id, onClose, onChanged, onOpen } = props;
   const api = useApi();
   const mounted = useMounted();
   const seq = useRef(0);
@@ -83,7 +101,9 @@ export function ProspectDetailModal(props: { id: number; onClose: () => void; on
     <Modal title={title} onClose={onClose} wide>
       <ErrorMessage error={loadError} />
       {!detail && !loadError && <p class="muted">Loading…</p>}
-      {detail && <DetailBody detail={detail} refresh={refresh} onClose={onClose} onChanged={onChanged} />}
+      {detail && (
+        <DetailBody detail={detail} refresh={refresh} onClose={onClose} onChanged={onChanged} onOpen={onOpen} />
+      )}
     </Modal>
   );
 }
@@ -93,17 +113,21 @@ function DetailBody(props: {
   refresh: () => void;
   onClose: () => void;
   onChanged: () => void;
+  onOpen?: ((id: number) => void) | undefined;
 }) {
   const { detail, refresh } = props;
   const p = detail.prospect;
   const att = detail.attribution;
   const api = useApi();
   const trash = useAction();
+  const edit = useAction();
+  const [editing, setEditing] = useState(false);
+  const [merging, setMerging] = useState(false);
   const trashed = p.deletedAt !== null;
   return (
     <div class="detail">
       <div class="badges">
-        <ProvenanceBadge provenance={p.provenance} />
+        <ProvenanceBadge provenance={p.provenance} createdVia={p.createdVia} />
         {att.badges.map((b) => (
           <OsmBadge key={b.url} badge={b} />
         ))}
@@ -111,12 +135,42 @@ function DetailBody(props: {
         {trashed && <span class="badge badge-warn">In the trash</span>}
       </div>
       {p.provenance === "ai_knowledge" && <p class="note">{AI_BADGE}. Check every detail before you use it.</p>}
-      <Fields p={p} />
+      {editing ? (
+        <EditFields
+          p={p}
+          action={edit}
+          onSaved={() => {
+            setEditing(false);
+            refresh();
+          }}
+          onCancel={() => setEditing(false)}
+        />
+      ) : (
+        <>
+          <Fields p={p} />
+          {!trashed && (
+            <div class="row">
+              <button
+                type="button"
+                class="btn btn-secondary btn-small"
+                onClick={() => {
+                  edit.clear();
+                  setEditing(true);
+                }}
+              >
+                Edit details
+              </button>
+              <DoneMessage text={edit.done} />
+            </div>
+          )}
+        </>
+      )}
       <Statements statements={att.statements} />
       <Caveats caveats={att.caveats} />
       {att.osmCredit && <OsmCredit credit={att.osmCredit} />}
       {/* keyed by the stored notes: a saved change remounts with the new value (no reset effect racing the user) */}
       {!trashed && <StatusAndNotes key={p.notes ?? ""} p={p} onSaved={refresh} />}
+      {!trashed && <AppendNote prospectId={p.id} onSaved={refresh} />}
       <Contacts prospectId={p.id} contacts={detail.contacts} onChanged={refresh} disabled={trashed} />
       <Outreach prospectId={p.id} contacts={detail.contacts} outreach={detail.outreach} onChanged={refresh} />
       {detail.sources.length > 0 && (
@@ -131,8 +185,24 @@ function DetailBody(props: {
           </ul>
         </section>
       )}
+      {!trashed && merging && (
+        <MergePanel
+          p={p}
+          onCancel={() => setMerging(false)}
+          onMerged={(keepId) => {
+            props.onChanged();
+            if (props.onOpen) props.onOpen(keepId);
+            else props.onClose();
+          }}
+        />
+      )}
       {!trashed && (
         <div class="row">
+          {!merging && (
+            <button type="button" class="btn btn-secondary" onClick={() => setMerging(true)}>
+              Merge into…
+            </button>
+          )}
           <ActionButton
             action={trash}
             kind="danger"
@@ -260,7 +330,9 @@ function Contacts(props: { prospectId: number; contacts: ContactRow[]; onChanged
                 ✓ Verified
               </span>
             )}
-            <span class="badge badge-origin">{CONTACT_ORIGIN[c.provenance] ?? c.provenance}</span>
+            <span class={c.createdVia === "agent" ? "badge badge-agent" : "badge badge-origin"}>
+              {contactOrigin(c)}
+            </span>
             <div class="contact-lines">
               {c.email && <span>{c.email}</span>} {c.phone && <span>{c.phone}</span>}
               {c.sourceUrl && <ExternalLink url={c.sourceUrl} label="source page" />}
@@ -520,6 +592,7 @@ function DraftCard(props: { o: OutreachRow; onChanged: () => void }) {
       <header>
         <strong>{o.subject ?? "(no subject)"}</strong>{" "}
         <span class="badge">{OUTREACH_STATUS[o.status] ?? o.status}</span>
+        {o.createdVia === "agent" && <AgentBadge />}
         {o.recipientEmail && <span class="muted"> to {o.recipientEmail}</span>}
         {o.sentAt && <span class="muted"> · sent {formatDate(o.sentAt)}</span>}
       </header>

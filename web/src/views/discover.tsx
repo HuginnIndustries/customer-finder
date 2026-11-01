@@ -1,7 +1,8 @@
 // spec-M35 web/views/discover — the discovery flow: location (free text always works; Resolve is explicit and names
 // the endpoint first, spec-R041, R044, T-LOC-09), types, mode, the plan with coverage and the call estimate before
-// running (spec-R176), a confirmation listing calls per kind above the threshold (T-WEB-08), SSE progress with
-// Cancel, the results with badges and the OSM credit (spec-R252), and the run history.
+// running (spec-R176), the destinations of the run — each host, what it receives and its request cap (A05 spec-R279) —
+// a confirmation listing calls per kind above the threshold (T-WEB-08), SSE progress with Cancel, the results with
+// badges and the OSM credit (spec-R252), and the run history.
 import { useMemo, useState } from "preact/hooks";
 import type {
   CatalogueTypeView,
@@ -11,6 +12,7 @@ import type {
   DiscoveryValue,
   Estimate,
   Page,
+  PlanDestination,
   ProspectDetailResponse,
   ResolveValue,
   SearchRunRow,
@@ -42,6 +44,21 @@ export function EstimateList(props: { estimate: Estimate }) {
       <li>
         Total paid or rate-limited calls: <strong>{props.estimate.total}</strong>
       </li>
+    </ul>
+  );
+}
+
+/** Where a run's requests go (spec-R279): host, purpose, request cap and what the host receives. */
+export function DestinationList(props: { destinations: readonly PlanDestination[] }) {
+  if (props.destinations.length === 0) return <p class="note">No request leaves this computer for this plan.</p>;
+  return (
+    <ul class="destinations">
+      {props.destinations.map((d) => (
+        <li key={`${d.host}|${d.purpose}`}>
+          <strong>{d.host}</strong> — {d.purpose}; at most {d.maxRequests} request{d.maxRequests === 1 ? "" : "s"}
+          {d.sends.length > 0 && <span class="muted">. Receives: {d.sends.join("; ")}</span>}
+        </li>
+      ))}
     </ul>
   );
 }
@@ -282,6 +299,8 @@ export function DiscoverView(props: { openId: number | null; onOpen: (id: number
           )}
           <h3>Estimate</h3>
           <EstimateList estimate={plan.estimate} />
+          <h3>Where requests go</h3>
+          <DestinationList destinations={plan.destinations} />
           {plan.needsConfirmation && <p class="note">This run is above your confirmation threshold.</p>}
           <div class="row">
             <button type="button" class="btn btn-primary" disabled={run.running} onClick={runClicked}>
@@ -305,6 +324,8 @@ export function DiscoverView(props: { openId: number | null; onOpen: (id: number
         >
           <p>This run is above your confirmation threshold. It will make at most:</p>
           <EstimateList estimate={confirming.estimate} />
+          <p>Requests go to:</p>
+          <DestinationList destinations={confirming.destinations} />
         </Confirm>
       )}
 
@@ -360,7 +381,12 @@ export function DiscoverView(props: { openId: number | null; onOpen: (id: number
         )}
       </section>
       {props.openId !== null && (
-        <ProspectDetailModal id={props.openId} onClose={() => props.onOpen(null)} onChanged={() => undefined} />
+        <ProspectDetailModal
+          id={props.openId}
+          onClose={() => props.onOpen(null)}
+          onChanged={() => undefined}
+          onOpen={(id) => props.onOpen(id)}
+        />
       )}
     </section>
   );

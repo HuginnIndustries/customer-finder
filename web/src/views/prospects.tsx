@@ -34,7 +34,7 @@ export function ProspectTable(props: { rows: readonly ProspectRow[]; onOpen: (id
             <td>{p.location ?? ""}</td>
             <td>{STATUS_LABELS[p.status] ?? p.status}</td>
             <td>
-              <ProvenanceBadge provenance={p.provenance} />
+              <ProvenanceBadge provenance={p.provenance} createdVia={p.createdVia} />
             </td>
           </tr>
         ))}
@@ -121,7 +121,12 @@ export function ProspectsView(props: { openId: number | null; onOpen: (id: numbe
       {rows.length > 0 && <ProspectTable rows={rows} onOpen={(id) => props.onOpen(id)} caption="Prospects" />}
       {rows.some(prospectHasOsm) && <OsmCredit />}
       {props.openId !== null && (
-        <ProspectDetailModal id={props.openId} onClose={() => props.onOpen(null)} onChanged={reloadAll} />
+        <ProspectDetailModal
+          id={props.openId}
+          onClose={() => props.onOpen(null)}
+          onChanged={reloadAll}
+          onOpen={(id) => props.onOpen(id)}
+        />
       )}
     </section>
   );

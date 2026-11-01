@@ -604,3 +604,30 @@ table.list th {
   font-size: 0.9rem;
   margin-left: 0.25rem;
 }
+
+/* A05: agent-written rows, field errors, the merge panel and plan destinations */
+.badge-agent {
+  background: #e8f0fe;
+  border-color: #1a56db;
+  color: #1e3a8a;
+}
+
+.field-error {
+  color: var(--danger);
+  font-size: 0.85rem;
+}
+
+[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+
+.merge-preview {
+  border-top: 1px solid var(--line);
+  margin-top: 0.5rem;
+  padding-top: 0.5rem;
+}
+
+.destinations li {
+  margin: 0.2rem 0;
+  overflow-wrap: anywhere;
+}
