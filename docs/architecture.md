@@ -61,6 +61,11 @@ the server delivers. It runs entirely on the user's machine. The authoritative d
   - S3: `discovery`, `csv-import`.
 - **app** (`src/app/container.ts`) is the only module that constructs adapters. **cli** and **server** call services
   through the app; they never import each other. **web** imports only the type-only `src/server/api-types.ts`.
+- **mcp** (`src/mcp/*`, A05 spec-M51, from MS21b) is the third shell: an MCP stdio server (`customer-finder mcp`
+  spawns `dist/mcp/main.js`, as `serve` spawns the server). It may import app, services, domain and ports (types
+  only), and among packages only `@modelcontextprotocol/server` (and its subpaths) and zod. It never imports adapters,
+  cli, server or web, and nothing imports it. Logic two shells share lives below them (e.g. the error-kind → exit-code
+  table `exitCodeOfKind` in `domain/model`).
 
 ## Main flows
 

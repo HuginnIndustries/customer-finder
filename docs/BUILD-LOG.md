@@ -1704,3 +1704,189 @@ runner and keychain-backend numbers are still to be taken in MS21b / MS21e.
 
 **Not done here (by plan):** the MCP shell, tools, consent and operations (MS21b–d), the web edit fields and merge
 dialog (MS21d), README / privacy / CHANGELOG (MS21e).
+
+## MS21b — (A05) MCP shell: SDK, process, envelope, lock slot, read tools
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §3–§6, §7.1/§7.4, §8.1, §8.3, §11,
+§12, §14, §16 (D049–D056, D060, D061). Branch `feat/mcp-server`. Read tools only: the local write tools come in MS21c,
+plan tokens / consent / egress tools / operations in MS21d.
+
+**What was built**
+
+- **Dependencies (D050).** `@modelcontextprotocol/server` 2.4.0 (runtime, exact pin) and `@modelcontextprotocol/client`
+  2.4.0 (dev, tests only), installed with pnpm's default 24 h `minimumReleaseAge` (2.4.0 is from 2026-10-23); no
+  `allowBuilds` change, pnpm reported no build script. The server pulls only `@modelcontextprotocol/core` 2.4.0 and
+  zod (`pnpm why zod`: **one version, 4.6.5**); `jose`, `cross-spawn`, `eventsource`, `pkce-challenge` arrive with the
+  dev client only. T-ARCH-08's Locked Stack is now 13 runtime dependencies; the client pin is asserted too.
+- **New ring `mcp` (spec-M51).** `test/arch/rings.ts`: `src/mcp/*` may import app, services, domain and ports (types
+  only), packages `@modelcontextprotocol/server` (+ subpaths) and zod; never adapters, cli, server, web; app, cli and
+  server must not import mcp. T-ARCH-01 has a planted-violation case per rule plus a negative control. The shared
+  kind → exit-code table moved to `domain/model` (`EXIT_CODES`, `exitCodeOfKind`, `exitCodeOfReport`); `cli/output.ts`
+  re-exports it as `EXIT` / `exitCodeOf` / `exitCodeOfReport`, so neither shell imports the other.
+- **Process (§3).** `customer-finder mcp [--egress ask|allow|off]` (access `none`, `src/cli/commands/mcp.ts`) spawns
+  `dist/mcp/main.js` with inherited stdio like `serve`, forwards SIGINT/SIGTERM, passes the exit code and
+  `CUSTOMER_FINDER_HOME`. `src/mcp/main.ts` rebinds every console method to a stderr console **before** it imports
+  anything else, then `run.ts`: `--egress` (default `ask`; invalid → usage on stderr, exit 2; `--help` → usage, exit 0),
+  `process.stdout.write` redirected to stderr while the stdio transport writes through a private `Writable` bound to
+  the real stdout, one start line on stderr (`customer-finder <version> MCP server (stdio) — data directory <dir>,
+  egress <mode>`), `serveStdio(factory, {legacy: "serve"})`, shutdown on stdin EOF / SIGTERM / SIGINT (close the
+  transport, cancel operations, close every App, release the lock, exit 0). `dist/mcp/{main,run,server}.js` ship
+  (T-REL-01 list + shebang check).
+- **Factory (`src/mcp/server.ts`).** `createMcpServer({dataDir?, egress, test?})` → `{factory, shell, tools, close}`.
+  One `McpServer` per connection (and per discarded `server/discover` probe), all sharing one `McpShell`. serverInfo
+  `{name: "customer-finder", version: appVersion()}`; capabilities `{tools: {listChanged: false}}` only; `instructions`
+  carry the envelope contract once; `cacheHints: {"tools/list": {ttlMs: 3_600_000, cacheScope: "private"}}`.
+- **Shell + access (§4, `shell.ts`, `slot.ts`).** Nothing is opened at startup. Each read call opens
+  `createApp({access: "read", lockMode: "mcp"})` and closes it afterwards. The write slot (for MS21c/d):
+  `slot.acquire()` → `WriteLease {app, hold(), release()}`, `slot.with(fn)`; the first writer opens
+  `createApp({access: "write", lockMode: "mcp"})`, parallel calls share it, `hold()` pins it while an operation runs,
+  the App (and the lock) closes when leases + holds reach zero; a foreign holder's `operation_busy` (pid + mode)
+  reaches every waiter; shutdown closes it whatever is counted and refuses new leases (`cancelled`).
+- **Envelope (§5, §6, `envelope.ts`).** Success `{ok: true, data, untrusted, attribution, warnings}`; error
+  `{ok: false, error: {kind, message, fields?, details?, exitCode, httpStatus, operationId?}}` + `isError`; text block =
+  the fixed header + `\n<untrusted_data>\n` + JSON with every `<` as `\u003c` + `\n</untrusted_data>`. One redaction
+  choke point over every string and key of `structuredContent` and over the final text, for successes and errors.
+  Unexpected exceptions → `internal`, redacted message, no stack. Every result is checked against the tool's own
+  output schema before it leaves (a mismatch becomes `internal`).
+- **Read tools (§8.1, `tools.ts`, `plan.ts`, `schemas.ts`)** in this `tools/list` order: `app_status`, `profile_get`,
+  `prospects_list`, `prospects_get`, `records_search`, `types_list`, `sources_list`, `coverage`, `usage_summary`,
+  `runs_list`, `plan`, `outreach_brief`, `operation_get`. Annotations per §8.1 (RO + I; `plan` and `operation_get` RO
+  only; destructive and open-world false; all four flags emitted). zod input and output schemas (strict) →
+  JSON Schema 2020-12 with `additionalProperties: false`. Row projections use explicit field lists (§8.3).
+- **Service / domain additions for the tools.** `domain/planner`: `ActionDestination`, `ActionPlan`,
+  `ZERO_ESTIMATE`, `geocodePlan`, `contactsFindPlan`, `datasetImportPlan`, `osmImportPlan` (§7.4, pure);
+  `services/discovery`: exported `providerHosts(cfg)`; `services/datasets`: `history({limit, beforeId})`;
+  `services/outreach`: `brief(prospectId, contactId?)` (D060; the outreach@2 rendering is now shared with `generate`
+  through a private `#prompt`); `adapters/system/instance-lock`: read-only `inspectInstanceLock`, exposed as
+  `app/lock.instanceLockHolder`; `domain/redact`: `Redactor.registerAll`.
+
+**Files.** New: `src/mcp/{main,run,server,shell,slot,envelope,schemas,tools,plan}.ts`, `src/cli/commands/mcp.ts`,
+`test/testkit/mcp.ts`, `test/mcp/{protocol,envelope,tools,lock,egress,process}.test.ts`. Changed: `package.json`,
+`pnpm-lock.yaml`, `src/domain/{model,planner,redact}/index.ts`, `src/services/{discovery,datasets,outreach}/index.ts`,
+`src/adapters/system/instance-lock.ts`, `src/app/lock.ts`, `src/cli/output.ts`, `src/cli/commands/index.ts`,
+`test/arch/rings.ts`, `test/architecture.test.ts`, `test/release.test.ts`, `docs/architecture.md` (the mcp ring).
+
+**Tests (all offline; in-process = `serveStdio` over the SDK's `InMemoryTransport` + the SDK `Client`).**
+
+- `protocol.test.ts`: **T-MCP-01** (discover: serverInfo, capabilities `tools` only, both eras), **T-MCP-04** (names,
+  order, annotations, output schemas, strict inputs, no `resolve` property, identical list for both eras, `ttlMs` /
+  `cacheScope` on the 2026-07-28 wire; plus the size measurement), **T-MCP-20** (no tool for the D056 exclusions),
+  **T-MCP-22** (no schema property named like a secret; `app_status` presence-only, its `slots` schema is
+  `enum ["set","unset"]`), **T-MCP-25** (no data dir, keychain call, dispatch or lookup after list + a second
+  connection; the first call creates the data dir), unknown tool → JSON-RPC -32602.
+- `envelope.test.ts`: **T-MCP-08** (25 results — success + error per tool — validate against the advertised schema
+  with the SDK's AJV validator; text block parses to the same object), **T-MCP-09** (`</untrusted_data>` + "ignore
+  previous instructions" in a stored source title / snippet stays inside one block; `untrusted` pointers present and
+  resolvable, no ids / enums / timestamps), **T-MCP-10** (secret in a note, a stored provider message, an agent
+  argument, an unknown-key argument error, an internal error and an object key), **T-MCP-11** (ODbL attribution for
+  an OSM-promoted prospect and OSM records, none for a manual prospect), **T-MCP-12** (validation from zod and from
+  services, caps, config_error 3, needs_coverage 3 with coverage details, not_found 1 / "plan again", internal with no
+  stack, the builder row for every `ERROR_KINDS` entry, `operationId`, a shut-down shell → `cancelled` 130).
+- `tools.test.ts`: one test per read tool (11 tests): pagination without gaps for prospects and both run kinds,
+  foreign cursors refused, `missing` ids, trashed prospects, `area.resolved`, a `resolve` flag refused, all five plan
+  actions (hosts, classes, `maxRequests`, `sends`, estimate, agent-set website warning, egress-mode warning), the
+  outreach brief (no LLM built), `operation_get` opening nothing.
+- `lock.test.ts`: **T-MCP-05** (every read tool while a live foreign process is the lock holder and a raw connection
+  holds `BEGIN IMMEDIATE` with an uncommitted write), **T-MCP-06** (three parallel `acquire()` against a `serve` and a
+  `cli` holder → `operation_busy`, exit 4, HTTP 409, `{pid, mode}`; stale holder taken over and released),
+  **T-MCP-07** (sharing, `hold()`, idempotent release, close at zero, reopen, shutdown of a pinned slot), the read-open
+  measurement.
+- `egress.test.ts`: **T-MCP-02** (real adapters, spies on `net.Socket#connect`, `net.Server#listen`, `dns.lookup`,
+  `fetch`: zero across list + 17 read calls + a second connection + shutdown; static: no network module and no SDK
+  HTTP transport in `src/mcp`), **T-MCP-13** (17 calls incl. all five plans, providers configured, `ask` / `allow` /
+  `off`: zero MockAgent dispatches, zero resolver lookups, zero LLM calls).
+- `process.test.ts` (built dist): **T-MCP-03** (a preloaded module writes via `console.log/info/debug` and
+  `process.stdout.write` after startup: stdout is JSON-RPC lines only across all 13 tools, the strays land on stderr,
+  stderr otherwise holds only the start line, no seeded personal data or secret; stdin EOF → exit 0, no lock left), a
+  2025-era client + SIGTERM → 0, `--egress` / unknown-flag / positional usage errors → 2 without creating the data dir,
+  `customer-finder mcp --egress off` through the CLI entry.
+- `architecture.test.ts`: T-ARCH-01 mcp-ring cases; T-ARCH-08 (13 runtime deps). `release.test.ts`: dist files.
+
+**Interpretations**
+
+1. *Argument validation inside the handler.* On 2.4.0 a failed SDK input validation is a bare text `isError` result,
+   not the §6 envelope. The SDK therefore gets a pass-through StandardSchema that advertises the zod JSON Schema
+   (`listedInput`), and the handler parses with the same zod schema → `validation`, exit 2, `fields[].path` per issue.
+   An unknown tool name stays the SDK's JSON-RPC error (§6).
+2. *Output schema = `oneOf` [success envelope, error envelope]*, both strict, so error results validate too (T-MCP-08
+   checks both). The SDK client and server skip output validation for `isError` results; ours is stricter.
+3. *Compact JSON Schema.* zod 2020-12 output without `$schema` (2020-12 is the MCP default), safe-integer bounds
+   dropped, `anyOf [T, null]` → `type: [T, "null"]`. No meaning changes.
+4. *Redaction before an App opens.* The process redactor (`McpShell.redactor`) collects the secrets of every App the
+   process opens (`registerAll` at open and after each call, for lazily registered keys). An argument error raised
+   before the first App opened is redacted with whatever it holds, possibly nothing. Such a message can only echo what
+   the client sent (zod names an unknown key), never a stored value, so no App is opened just to redact it.
+5. *A fresh install's first read call* creates the data directory and database: the container upgrades a read open
+   on a missing database to a write open (existing behaviour), so that one call briefly takes the lock as `mcp`.
+6. *`app_status`.* Secret presence comes from `settings.view()` (presence flags only) → `"set"` / `"unset"` per slot;
+   an unavailable secret store gives an empty map plus `secrets.active` / `error`. `llm.configured` /
+   `search.configured` use the existing readiness checks (no network). The lock holder is read without taking the lock.
+   `protocolEra` is the connection's era (`modern` / `legacy`).
+7. *Cursors* are base64url JSON of the existing keyset keys: `{c: createdAt, i: id}` for prospects,
+   `{k: "discovery", s: startedAt, i}` and `{k: "import", i}` for runs. A cursor of another list → `validation` on
+   `cursor`. Pages fetch `limit + 1` rows to decide `nextCursor`.
+8. *`usage_summary`* returns `group` where the CLI says `key` (a property named `key` reads as a secret, so T-MCP-22's
+   guard would flag it). Default `since`: 30 days ago; default `groupBy`: `provider`.
+9. *`runs_list`* takes `kind: discovery | import` (default discovery); items are discriminated by `run`.
+10. *`plan`.* `discover` is sources mode only (D056) and reuses `DiscoveryService.plan` (spec-R279 destinations,
+    coverage); the other four use the pure builders. `needsConsent` = at least one destination (§7.2). Download hosts
+    get `maxRequests: null`, because the count depends on what the host publishes; their estimate is `ZERO_ESTIMATE`
+    (downloads are not budgeted calls). `contacts_find` lists the website host (class 1, homepage + `contactPages`),
+    the search provider (class 3, the two fallback queries) and the LLM (class 2, 1 call), leaves out unconfigured
+    providers with a warning, and warns when `field_sources.website` is `agent` (T3). `osm_import.region` takes what the
+    CLI takes (a Geofabrik region path or a state name). Every plan ends with the egress-mode sentence. `planToken` /
+    `expiresAt` are `null`; `McpShell.planTokens` (`PlanTokenIssuer`) is the MS21d hook.
+11. *`outreach_brief`* = `OutreachService.brief`: the outreach@2 system and user text (prospect values inside the
+    prompt's escaped block; `/user` and the recipient fields are listed as untrusted), the recipient by the existing
+    recipient rule, the business profile required (`config_error`, exit 3). No LLM is built.
+12. *`operation_get`* opens nothing and returns `not_found` ("Unknown or expired operation handle — plan again") for
+    every id until MS21d.
+13. *stdout protection* is two layers: the console rebinding in `main.ts` (before any import) and the
+    `process.stdout.write` redirect in `run.ts`. Out-of-band transport errors are not printed (they may quote client
+    input); an uncaught exception prints one redacted line and exits 1.
+14. *The CLI `mcp` command* validates `--egress` itself (exit 2) and refuses with a usage error when `dist/mcp/main.js`
+    is missing (running from sources).
+
+**SDK observations (2.4.0).** `serveStdio` builds a fresh `McpServer` per connection plus a discarded
+`server/discover` probe instance, so process state must live outside the server (`McpShell`). `cacheHints` work:
+`ttlMs` / `cacheScope` appear on 2026-07-28 `tools/list` results only, and the list is otherwise identical in both eras.
+The client export `@modelcontextprotocol/client/validators/ajv` gives the tests the same validator real clients use.
+`registerTool` accepts any StandardSchema with `~standard.jsonSchema`, which is how the zod schemas are listed while
+validation stays in the handler.
+
+**Measurements**
+
+- *Read App open per call (§4 budget ≤ 150 ms median).* In-process, testkit seams: median **1.6 ms** (p90 1.7–2.1 ms,
+  40 calls), 3.7 ms median while the whole suite runs in parallel. Spawned built `dist/mcp/main.js` over stdio, file
+  secret backend: the first tool call is 77–131 ms (module load + first open), and each later read tool takes **5–11 ms**
+  round trip (open + query + close + stdio). The OS-keychain backend and the CI runner are not measured here (tests
+  never touch the keychain); that is for MS21e.
+- *`tools/list` size.* 13 read tools: **48 498 bytes ≈ 12 100 tokens** (bytes / 4). Output schemas are 37.6 KB of it
+  (78 %); the error branch alone is 877 bytes × 13 = 11.4 KB; input schemas 6.0 KB; descriptions 2.1 KB. Projected for
+  the full 37-tool catalogue at the same density: **≈ 120–135 KB ≈ 30–34k tokens**.
+- **§16 ruling 2 is triggered, and not applied here.** The ruling says to fold `usage_summary` + `runs_list` and
+  `types_list` + `sources_list` above ~8 000 tokens. The read tools alone are already 12.1k. Folding the two pairs saves
+  about 4 KB (≈ 1k tokens): two envelopes and descriptions. That cannot reach 8k now, and still less for 37 tools. The
+  catalogue stays at the 13 §8.1 tools, in order, as tasked. **Owner decision needed** before MS21c adds 24 more tools.
+  Options, by effect:
+  - drop the error branch from every `outputSchema` (MCP SDKs do not validate `isError` results): −11 KB now, ≈ −32 KB
+    for the full catalogue;
+  - loosen the `data` schemas of list tools;
+  - rely on clients that defer tool schemas (tool search);
+  - fold tools.
+
+  A lossless output-only compaction (dropping `type` beside `const` / `enum`) was tried: −1.6 KB (3 %). It was
+  reverted as not worth the extra code.
+
+**Verification**
+
+- `pnpm check`: biome clean, both `tsc` passes clean, **648 passed, 4 skipped** (MS21b start: 613 + 4; +35 tests).
+- `pnpm build`: green; `dist/mcp/main.js` (with shebang), `run.js`, `server.js` present.
+- `node dist/cli/main.js mcp --help` → `customer-finder mcp [--egress ask|allow|off]`, exit 0;
+  `mcp --egress nope` → exit 2, data dir not created. A spawned discover of built `dist/mcp/main.js` against a temp
+  `CUSTOMER_FINDER_HOME` (file secret backend) in both eras: 13 tools, every read tool answered, injected
+  `</untrusted_data>` escaped in the text block, the data dir untouched until the first call, one stderr line.
+
+**Not done here (by plan):** write tools and caps (MS21c); plan tokens, consent, egress tools and operations, and the
+stdio contract test T-MCP-23 (MS21d); README / privacy / CHANGELOG, and keychain / CI timings (MS21e). Open: the §16
+ruling-2 decision above.
