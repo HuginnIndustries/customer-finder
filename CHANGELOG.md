@@ -35,11 +35,25 @@ versions follow [Semantic Versioning](https://semver.org/).
 - The "busy" message names the holder of the data directory, e.g. "customer-finder serve (pid N) holds the data
   directory — stop it or use the web app".
 - A manual add with an invalid e-mail address is refused (it used to be stored as typed).
+- A read command on a database that needs a migration now migrates it, with a backup first, instead of failing with
+  "opened read-only". This was already done for a missing database.
+- Merge keeps a duplicate contact's notes, appended to the kept contact, and keeps its verified flag when the verified
+  e-mail or phone is the one that remains. Each such fold is listed in the merge report.
 
 ### Fixed
 
 - An edited field no longer keeps its old source: a value you replaced is no longer counted as OpenStreetMap data, so
   exports stop claiming ODbL for it and "exclude OSM values" no longer blanks it.
+- MCP review fixes (A05 §17):
+  - The contact-search plan and consent show the exact website address, the same-site page rule and the redirect
+    rule, and warn about query strings and agent-chosen websites. A change to any of these after the plan is
+    refused.
+  - Nominatim and NPI pacing are shared across calls.
+  - `csv_import` refuses hidden, system and data-directory paths.
+  - An agent's CSV imports are marked `created_via = agent`.
+  - Export overwrites reset the file mode and remove a stale attribution file.
+  - A fatal error releases the lock.
+  - Error results are marked untrusted.
 
 ## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
 

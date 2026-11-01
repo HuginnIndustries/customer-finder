@@ -184,7 +184,8 @@ vocabulary:
 ```jsonc
 // isError: true; structuredContent:
 { "ok": false, "error": { "kind": "operation_busy", "message": "…redacted…", "fields": [{"path","message"}]?, "details": {…}?,
-                         "exitCode": 4, "httpStatus": 409, "operationId": "…"? } }
+                         "exitCode": 4, "httpStatus": 409, "operationId": "…"? },
+  "untrusted": ["/message", "/details"?, "/fields/*/message"?] }   // pointers into `error` (§17 R18)
 ```
 
 | Source | MCP surface | `kind` | exitCode |
@@ -202,7 +203,8 @@ vocabulary:
 | tampered or expired `requestState` | JSON-RPC `-32602` "Invalid or expired requestState" (SDK codec seam) | — | — |
 
 Operation results (`operation_get`, egress tools) carry the `OperationReport` unchanged. `status` uses the same
-mapping as `exitCodeOfReport` (spec-R004), and `failed` / `cancelled` set `isError: true`.
+mapping as `exitCodeOfReport` (spec-R004), and `failed` / `cancelled` set `isError: true`; the error's `exitCode` is
+`exitCodeOfReport` of the final report, not the kind's row above (§17 R11: `no_data_source` in a failed report → 1).
 
 ## 7. Egress consent (D052)
 
@@ -635,3 +637,75 @@ endpoints, a file secret backend in child processes. New IDs:
 6. **Agent-created prospects:** in, as `prospects_create`, with `created_via` on prospects in migration 0003.
 7. **Evidence URLs:** in (§9.6).
 8. **Web / AI-knowledge discovery modes:** not in v1.
+
+## 17. Review fixes (R1–R18, 2026-11-01)
+
+An independent review of the MS21a–e branch found eighteen issues; the orchestrator ruled on each (D063 for R3). The
+rule changes below override the sections they name. Implementation, tests and RED evidence:
+`docs/BUILD-LOG.md` §A05 review fixes.
+
+- **R1 / R17 — contacts_find shows what is sent (§7.1, §7.2).** The website destination's `sends` is the exact stored
+  URL (`GET <scheme://host/path?query>`, as the run normalises it) and the same-site page rule (up to
+  `budgets.contactPages` pages with the homepage's scheme, host and port after redirects: links mentioning contact,
+  staff, team, directory, about, leadership or people, else guessed paths such as `/contact`). The search destination
+  quotes both queries exactly. Warnings: the redirect rule (at most `fetch.maxRedirects` hops per page, each re-checked
+  by the fetch gate, possibly to other public hosts), a query string in the URL, and a website an MCP client chose
+  (`field_sources.website = agent`, or a `created_via = agent` prospect, which includes an MCP-run CSV import). A
+  stored website that is not a valid http(s) URL gives a plan with no website destination (the run stops first). The
+  drift fingerprint also covers the exact website URL, the name and location, the business profile,
+  `network.contact` (sent in the User-Agent) and `fetch.maxRedirects`; a same-host destination whose `sends` changed is
+  drift (`<host> would receive something else: …`). The discover plan's prospect-websites destination states that the
+  URLs are the homepages of the prospects that run inserts, taken from source records or search results, fetched with
+  plain GETs. Verified: discovery enriches only the prospects it inserted, so no field an agent can edit reaches it.
+- **R2 — process-wide adapter state.** The Nominatim 1 request/s slot and its query cache, and the NPI pacing, live in
+  an `AppShared` object (`createAppShared()` in the app container, `AppOptions.shared`). The MCP shell creates one per
+  process and passes it to every App; the CLI and the server keep one per App (one App per process). Overpass needs
+  nothing: its single flight is module-level and its caps are persisted in `api_usage`.
+- **R3 — csv_import paths (D063, tightens §11 T6 / D059 for MCP only).** A regular file named `.csv`, `.tsv` or `.txt`
+  (any case), 1 B to 50 MiB, whose real path has no dot-directory component and is not under `/proc`, `/sys`, `/dev`
+  or the data directory. Anything else is refused with `validation` (`fields[0].path = "path"`) before the file is
+  opened. The CLI is unchanged.
+- **R4 — an MCP-run CSV import is agent-written.** Prospects and contacts it creates are `created_via = agent`; fields
+  it fills on a merged prospect get `field_sources[f] = agent`. CLI and web imports keep `app`.
+- **R5 — merge keeps a folded contact's notes and verified flag (§9.4).** When a contact of the merged prospect
+  duplicates one of the keeper's, the keeper's contact gets the empty fields filled and the dropped contact's notes
+  appended (blank line between). It becomes verified only if the dropped contact was verified and the email or phone
+  it was verified on is the value the kept contact now holds. Each fold is reported in `warnings` (contact ids, the
+  fields filled, notes appended or not, verified carried or dropped; no values). If the appended notes would exceed
+  10 000 characters, the merge is refused (`validation`, `fields[0].path = "contacts"`) and nothing is written.
+- **R6 — cancelling before the start sends nothing (§7.5).** If the starting call is cancelled while it waits for the
+  write slot, the operation never starts, nothing is sent and the plan token stays valid. An abort that lands before
+  the listener is attached still cancels the operation.
+- **R7 — first opens and older schemas (§4).** The shell creates or migrates the database once, through the write
+  slot, before its first read App, so parallel first calls never take the lock over from their own process. (Before,
+  a same-pid lock counted as a leftover, so a second open silently took it over and the first close deleted it while
+  the write slot still ran.) In every shell, a read open of a database with pending migrations is upgraded to a write
+  open, which takes the lock and makes the backup first, as a missing database already was.
+- **R8 — `untrusted` completeness (§5).** Added: outreach `promptVersion`, catalogue `coverageNote` and notes, source
+  scopes and vintages, runs' scope and vintage, usage groups, plan purposes and warnings, `outreach_brief.system`,
+  operation step names, the secret store's error text, merge warnings, and the per-item batch errors. T-MCP-09 is now
+  a property test. It walks every string leaf of a sample result of every tool and requires each leaf to be covered by
+  a pointer or to sit under an app-owned key (ids, enums, timestamps, app vocabularies).
+- **R9 — attribution.** `outreach_brief` carries the attribution of its prospect's record-backed values, and a
+  `csv_import` dry run that matches existing prospects carries theirs.
+- **R10 — running-operation bound (§11 T10).** At most 50 operations run at once in one MCP process. Beyond that, an
+  egress tool or a `csv_import` commit fails with `operation_busy` (exit 4) before anything is sent, and the token
+  stays valid. Per-kind rules are the app's `OperationManager` locks, as in the CLI and the server: one discovery, one
+  import, one contact search per prospect. Geocodes take no lock in any shell and queue on the shared 1 request/s slot.
+- **R11 — exit codes.** One mapping, `exitCodeOfReport` in `domain/model`, used by the CLI and by MCP operation
+  errors.
+- **R12 — consent text.** In elicitation and refusal consent messages, every line built from stored or planned data
+  has C0/C1 controls, bidi controls, zero-width characters and U+2028 / U+2029 replaced by a visible `\u{…}` escape.
+  Line breaks appear only where the shell joins lines.
+- **R13 — export overwrite (§11 T6).** An overwrite resets the file mode to 0600 and removes a stale `.ATTRIBUTION.txt`
+  when the new export needs none. Every target is checked before anything is written, and a link in the sidecar's
+  place is refused.
+- **R14 — fatal errors (§3).** An uncaught exception or an unhandled rejection prints one fixed stderr line naming
+  only the error's class, then closes the shell: operations are cancelled, Apps closed and the lock released. The
+  process then exits 1, after at most 3 s even if the close hangs.
+- **R15 — no change.** Re-pointing a sent draft's `contact_id` to the kept person is intended; the recipient
+  snapshots stay.
+- **R16 — merge dry run reports busy.** A dry run (read App) fails `operation_busy` exactly when the real merge
+  would, because it asks the write slot's App about running operations on either prospect.
+- **R18 — error envelopes are marked.** Every error envelope carries `untrusted` pointers into `error` (`/message`,
+  plus `/details` and `/fields/*/message` when present). Batch results list the per-item error fields.

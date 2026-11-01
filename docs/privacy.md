@@ -126,6 +126,15 @@ about where the app itself sends data, but it adds one new recipient you should 
   lists every host, what that host receives and the request cap; its token is single-use, expires after 10 minutes,
   and the plan is recomputed before anything is sent (a changed plan is refused). Every egress call also needs
   consent, as set by `--egress`.
+- **What a contact search fetches.** The plan and the consent prompt show the exact website address stored for the
+  prospect: scheme, host, path and query. They also show the rule for the same-site pages fetched after it (up to
+  `budgets.contactPages`, default 6), the two exact search queries, and that redirects (up to `fetch.maxRedirects` per
+  page, each re-checked) may lead to other public hosts. You get a warning when the address has a query string, and when an agent chose it (set by an MCP
+  client, or brought in by a CSV import the agent ran). Check that address before you accept. Discovery fetches only
+  the homepages of prospects that run found, with plain GET requests that carry nothing of yours.
+- **Files an agent can read.** `csv_import` via MCP reads only `.csv`, `.tsv` or `.txt` files of at most 50 MiB that
+  are not inside a hidden (dot) directory such as `~/.ssh`, under `/proc`, `/sys` or `/dev`, or inside the app's data
+  directory. Prospects and contacts it creates are marked as created by the agent.
 - **`--egress` (you set it in the client's configuration).** `ask` (the default): each egress call with a destination
   asks you through your client's consent prompt (an MCP form elicitation showing the plan); declining sends nothing,
   and a client that cannot ask is refused. `allow`: you consent in advance to every egress call the agent plans; the
@@ -140,8 +149,8 @@ about where the app itself sends data, but it adds one new recipient you should 
   Every result and error passes through the same redaction as the logs. Keys, settings, the business profile, source
   opt-ins and other trust settings cannot be changed through MCP.
 - **Logs.** The server writes to the usual redacted log in your data directory. Its stderr, which clients such as
-  Hermes copy into their own log files, gets one start line (version, data directory, egress mode) and fatal errors
-  only. Neither carries personal data unless you turn on `privacy.verboseLog`, which adds personal data to the log
+  Hermes copy into their own log files, gets one start line (version, data directory, egress mode) and, for a fatal
+  error, one fixed line naming only the error's class. Neither carries personal data unless you turn on `privacy.verboseLog`, which adds personal data to the log
   file in your data directory only.
 
 ## What is never sent
