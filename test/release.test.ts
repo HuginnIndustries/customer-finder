@@ -57,6 +57,7 @@ describe("MS16 release hardening", () => {
     );
     expect(readFileSync(path.join(pkg.dist, "cli/main.js"), "utf8").startsWith("#!/usr/bin/env node\n")).toBe(true);
     expect(readFileSync(path.join(pkg.dist, "server/main.js"), "utf8").startsWith("#!/usr/bin/env node\n")).toBe(true);
+    expect(readFileSync(path.join(pkg.dist, "mcp/main.js"), "utf8").startsWith("#!/usr/bin/env node\n")).toBe(true);
   });
 
   it("T-REL-01 package contents (npm pack --dry-run): dist incl. web + migrations, LICENSE, NOTICE, README; no tests, fixtures, sources, .codecarto, maps", () => {
@@ -79,6 +80,9 @@ describe("MS16 release hardening", () => {
       "docs/privacy.md",
       "dist/cli/main.js",
       "dist/server/main.js",
+      "dist/mcp/main.js",
+      "dist/mcp/run.js",
+      "dist/mcp/server.js",
       "dist/app/container.js",
       "dist/adapters/llm-pi/index.js",
       "dist/adapters/osm-extract/pbf-worker.js",

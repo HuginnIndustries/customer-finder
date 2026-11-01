@@ -2,6 +2,7 @@
 import type { Command } from "../run.js";
 import { catalogueCommands } from "./catalogue.js";
 import { discoveryCommands } from "./discovery.js";
+import { mcpCommands } from "./mcp.js";
 import { pipelineCommands } from "./pipeline.js";
 import { serverCommands } from "./server.js";
 import { settingsCommands } from "./settings.js";
@@ -14,4 +15,5 @@ export const COMMANDS: readonly Command[] = [
   ...discoveryCommands,
   ...pipelineCommands,
   ...serverCommands,
+  ...mcpCommands,
 ];
