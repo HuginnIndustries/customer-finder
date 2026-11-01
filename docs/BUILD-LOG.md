@@ -1890,3 +1890,187 @@ validation stays in the handler.
 **Not done here (by plan):** write tools and caps (MS21c); plan tokens, consent, egress tools and operations, and the
 stdio contract test T-MCP-23 (MS21d); README / privacy / CHANGELOG, and keychain / CI timings (MS21e). Open: the §16
 ruling-2 decision above.
+
+## MS21c — (A05) MCP local write tools, caps, paths
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §4, §5, §6, §7.5, §8.2, §9, §11
+T4 / T6 / T10, §14 (T-MCP-19, -21, -26), §15 MS21c, §16 (D051–D059, D061, D062). Branch `feat/mcp-server`. No new
+dependency. Plan tokens, consent, the egress tools and the rest of the operation machinery stay MS21d.
+
+**What was built**
+
+- **The 19 local write tools (§8.2, `src/mcp/write-tools.ts`)**, listed after the 13 read tools in this order:
+  `prospects_set_status`, `prospects_create`, `prospects_update`, `notes_append`, `notes_replace`, `contacts_add`,
+  `contacts_update`, `contacts_remove`, `contacts_set_primary`, `outreach_save`, `outreach_update`, `outreach_mark`,
+  `prospects_merge`, `prospects_trash`, `prospects_restore`, `records_promote`, `csv_import`, `export`,
+  `operation_cancel`. Annotations exactly per §8.2: `readOnlyHint` and `openWorldHint` false everywhere;
+  `destructiveHint` on `notes_replace`, `contacts_remove`, `prospects_merge`, `prospects_trash`; `idempotentHint` on
+  `prospects_set_status`, `prospects_update`, `notes_replace`, `contacts_update`, `contacts_set_primary`,
+  `outreach_update`, `operation_cancel`. Every tool: strict zod input → compact 2020-12 JSON Schema, an
+  `outputSchema` (success + error branch), the §5 envelope, the shared redaction and output-schema check.
+- **Access (§4, D051).** `McpShell.write(fn)` = a lease on the shared write slot per call (lock per call, shared by
+  parallel calls, `operation_busy` exit 4 with pid + mode from another holder). Read Apps for `export`, the
+  `prospects_merge` dry run and the `csv_import` dry run; no App for `operation_cancel`.
+- **Batches (§5).** One runner (`batch()`): per item its own service call (each service call is its own transaction),
+  results `{index, ok: true, value} | {index, ok: false, error: {kind, message, fields?, details?, exitCode,
+  httpStatus}}` in input order + `succeeded` / `failed`; `isError` only for a whole-call failure (invalid arguments,
+  over the cap, a rolling limit, a busy lock, an exception outside the items). `batchSchema(value)` in `schemas.ts`.
+- **Agent marking (§9.1, §9.3, §9.6).** Every write passes editor `agent` (patch `field_sources`, `appendNote`, the
+  notes replace, merge) and `createdVia: "agent"` (contacts add, outreach save, prospects create); `evidenceUrl` per
+  item on `prospects_update` / `prospects_create` through MS21a's patch / create options. `outreach_save` saves
+  `origin: "manual"`, status `drafted`, with the service's contact snapshot; `promptVersion` optional.
+- **Per-call caps (§8.2).** `ToolSpec.cap {path, max}`, checked in `register()` before argument parsing: more entries
+  than the cap → `validation`, exit 2, `fields[0].path` = the array (`items`, `ids`, `contactIds`, `recordIds`),
+  `details {max, got}`, nothing opened. The zod arrays carry the same `.max()` so the listed schema says `maxItems`.
+- **Rolling limits (§11 T4 / T10, D058; `src/mcp/limits.ts`).** Per McpShell process, on the shell clock (the test
+  hooks' clock when set — FakeClock — else `Date.now()`): 600 tool calls per rolling minute over every tool, counted
+  at entry in `register()`; 200 destructive items per rolling hour over trash / merge (not dry runs) /
+  contacts_remove / notes_replace. Past either: `validation`, exit 2, message `call-rate limit reached` /
+  `destructive-change limit reached`, `details {limit, windowMs, retryAfterMs}` (+ `requested` for the destructive
+  cap).
+- **Paths (§11 T6, D059; `src/mcp/files.ts`).** `export` writes only `<dataDir>/exports/<filename>`: the basename
+  regex `^[A-Za-z0-9._-]{1,100}\.(csv|json)$` (`.csv` for `*_csv`, `.json` for `*_json`), the folder created `0700`
+  (chmod after mkdir, POSIX), files `0600`, `O_EXCL` without `overwrite` (an existing file → `conflict`), `O_NOFOLLOW`
+  where the platform has it, a symlink in the target's or the folder's place always refused, and `<file>.ATTRIBUTION.txt`
+  beside a CSV when the export notice asks for it — the CLI's `writeExport` rule over the same `ExportService` body
+  and notice. Returns `{file, bytes, attributionFile, warning}`; the share-alike warning is also in the envelope
+  `warnings`. `csv_import` checks the path like the CLI (`path.resolve`, exists, a regular file, ≤ 50 MiB =
+  `CSV_MAX_BYTES`) before any App opens; the service parses it as CSV only.
+- **csv_import as an operation (§7.5).** Dry run (default `true`, read App): the service preview (first 20 rows,
+  encoding, delimiter, headers, suggested / saved mapping, previous import), the effective mapping, the dedupe
+  matches and warnings (unmapped `name`, unknown `type`, "Dry run — nothing was imported"). Commit (write slot):
+  `CsvImportService.commit` → the existing `csv_import` operation; the call `lease.hold()`s the slot for the run and
+  waits up to `waitMs` (default 25 000, max 100 000; `0` returns at once). Finished → `{dryRun: false, operation:
+  OperationState}` with the report and the value; still running → `status: "running"` + `operationId` (poll with
+  `operation_get`). A failed / cancelled operation is `isError` of the report's error kind with `operationId` and
+  `details.operation` (§6). Cancelling the starting call cancels the operation.
+- **The operation table (`src/mcp/operations.ts`, the MS21d hook).** `McpShell.operations`: `track()` (with the
+  slot-hold release on settle), `wait(id, waitMs, signal)`, `get`, `cancel`, `cancelAll` (shutdown), progress tail
+  (last 10 events, captured at settle so they outlive the App), finished entries kept 1 h / at most 50, running ones
+  never dropped. `operation_get` now reads it (unknown → `not_found` "… plan again", as before); `operation_cancel`
+  cancels through it and returns the state (a finished operation's final state: idempotent). MS21d registers the
+  egress operations in the same table and adds plan tokens, consent, `followUpPlanToken` and `notifications/progress`.
+- **Service hooks (allowed by the ring rules: services stay free of node:fs).** `ContactsService.add(…, {sourceUrl})`
+  (§8.2 `contacts_add`: a valid http(s) URL ≤ 2 000 characters, website normalisation, else 422 on `sourceUrl`;
+  exported `contactSourceUrl`) and `PipelineService.create(…, {editor})` (below, interpretation 3).
+- **`plan` / T3 unchanged in code**, but now also covers agent-created prospects: their given fields carry
+  `field_sources = "agent"`, so `plan contacts_find` flags a planted website (tested).
+- `SERVER_INSTRUCTIONS` gained one sentence on the batch shape; `docs/architecture.md` names the shell's file edge.
+
+**Files.** New: `src/mcp/{write-tools,limits,operations,files}.ts`, `test/mcp/{write-tools,limits,files}.test.ts`.
+Changed: `src/mcp/{server,shell,tools,schemas,envelope}.ts`, `src/services/{contacts,pipeline}/index.ts`,
+`test/testkit/mcp.ts` (`writeCsvList`, `everyWriteCall`, `runWriteSequence`), `test/mcp/{protocol,egress,lock,
+process}.test.ts`, `docs/architecture.md`.
+
+**Tests (offline; testkit; in-process harness unless noted).**
+
+- `write-tools.test.ts` (11): a happy path and the main refusal of every tool, every result validated against the
+  advertised `outputSchema` with the text block equal to `structuredContent` (T-MCP-08 extended); partial failures
+  not `isError`, item schema errors whole-call; **T-MCP-26** (`prospects_create`: `created_via` agent,
+  `field_sources` agent, evidence `page` / `agent`, a dedupe hit → per-item `duplicate` + `details.existingId`, the
+  T3 plan warning); `prospects_update` (name overwrite with the source name still on the record link and
+  `records_search`, field_sources agent / removed on clear, evidence, ODbL attribution, `status` / `notes` refused);
+  notes (separator, 10 000 refusal, destructive count); contacts (agent rows, `sourceUrl`, duplicate, detached
+  drafts, redacted secret in a note); outreach (snapshot, SM3 refusals); merge (dry run on a read App, uncounted;
+  loser trashed; refunds); trash / restore; `records_promote` (duplicate + existingId); `csv_import` (dry run
+  default, commit as an operation, slot released after, re-import → `needs_confirmation`), `waitMs: 0` → running
+  handle → `operation_get` → succeeded, `operation_cancel` idempotent / `not_found`, an immediate cancel of a running
+  import (cancelled or — if it already won the race — succeeded; never left running).
+- `limits.test.ts` (5): **T-MCP-19** — every batch tool one over its cap → whole-call validation with the array path,
+  no data dir / no slot opened, and at the cap the call runs; the rolling destructive cap on FakeClock (25 trashed +
+  170 earlier → 10 more refused with the exact `retryAfterMs`, nothing written, 5 fit, every destructive tool
+  refused at 200, dry-run merge and non-destructive writes still run, the window slides after an hour, failed items
+  cost nothing); the call-rate cap (an argument error and a read count, the 601st call of any tool refused with the
+  exact `retryAfterMs`, refusals not recorded, the window slides); `McpLimits` and `OperationTable` units.
+- `files.test.ts` (3): **T-MCP-21** — export paths, `0700` / `0600`, no overwrite / overwrite, attribution file and
+  warning for OSM values, none with `excludeOsm` / for contacts / for JSON, BOM, `prospect_json`; 12 bad filenames
+  and 5 bad combinations refused, nothing written outside; symlinked file and symlinked folder refused (POSIX);
+  `csv_import` missing file / directory / a sparse 50 MiB + 1 file (both dry run and commit) refused, dry run by
+  default with exactly 20 preview rows and no later row in the result, the commit result carrying no file content.
+- `lock.test.ts` (+2): **T-MCP-06 at tool level** (every writing call of all 17 slot-using tools while a live `serve`
+  holder owns the lock → `operation_busy`, exit 4, 409, `{pid, mode}`, the busy message; export, the dry runs and
+  `operation_cancel` still work; nothing written; the lock never taken); **T-MCP-07 at tool level** (six parallel
+  write calls → one write-App open, refs 0 and the lock released afterwards, a CLI write can take the lock between
+  calls).
+- `egress.test.ts`: **T-MCP-13 extended** — the 24-call write sequence covering all 19 write tools under the
+  disallow-all MockAgent + resolver spy with providers configured, in `ask` / `allow` / `off`: zero dispatches, zero
+  lookups, no LLM built; **T-MCP-02** now also runs the write sequence on the real adapters (no socket, lookup or
+  fetch).
+- `protocol.test.ts`: **T-MCP-04** order / annotations for all 32 tools and the size measurement below; **T-MCP-20**
+  still passes — the generic word filter now allows the two §8.2 names that contain such a word (`prospects_restore`,
+  `contacts_remove`) and checks `backup_restore`, `datasets_remove`, `osm_remove`, `import_undo`, `outreach_delete`
+  are absent; **T-MCP-22** runs over the new schemas unchanged (green).
+- `process.test.ts` (built dist): **T-MCP-03** now drives all 32 tools (the write sequence included) and still sees
+  JSON-RPC only on stdout and the one start line on stderr.
+
+**Interpretations**
+
+1. *Item schema errors fail the whole call.* "Invalid envelope" is read as "the arguments do not match the advertised
+   input schema": one item with a wrong enum or an unknown key makes the call a `validation` error
+   (`fields[].path` = `items.3.status`), nothing written. Service refusals (bad email, unknown type, 404 / 409,
+   duplicates) are per item. An unexpected exception inside one item is that item's `internal` error.
+2. *Per-item values* are compact on purpose (every result is read by the client's model): `{id, status}` for status,
+   `{prospect: ProspectSummary}` for create, `{prospect, changed: field[]}` for update (only fields that really
+   changed; an evidence-only item `fields: {}` + `evidenceUrl` is allowed), `{id, notesLength}` for both notes tools
+   (never the note text), full `ContactRow` / `OutreachRow` for contacts / drafts (the agent sees the stored snapshot
+   and `createdVia`), `{contactId, detachedDrafts}` for removal, `{id, status, sentAt}` for marks, the `MergeReport`
+   for merges, `{id}` for trash / restore, `{recordId, prospectId}` for promotion.
+3. *`prospects_create` marks its values as agent-set.* `PipelineService.create` gained an `editor` option: when given,
+   every given non-null sourced field gets `field_sources[f] = editor` (the MCP shell passes `agent`; the CLI and web
+   pass nothing, so manual creates keep `{}` as before). Without it an agent could plant a website through
+   `prospects_create` that `plan contacts_find` would not flag (§7.4, §11 T3), and a merge would carry it unmarked.
+4. *Dry runs use read Apps.* The `prospects_merge` dry run and the `csv_import` dry run open a read App, like the CLI's
+   `merge --dry-run` / `import csv --dry-run`, so they work while `serve` runs and never take the lock. §8.2 lists
+   `w` / `w/op` for those tools; the writing forms do use the slot.
+5. *Destructive accounting.* A destructive call reserves all its items before the slot is touched (parallel calls
+   cannot overshoot together) and gives back the failed ones after the batch; a refusal (busy lock included) gives
+   back everything. Refused calls are not recorded in either window, so `retryAfterMs` is exact. Calls that fail
+   argument validation count toward the call rate (they reached the server); a call refused by the rate limit does not.
+6. *`csv_import` arguments.* `mapping` (a saved mapping's name) and `map` (`{field: column}`) combine as in the CLI
+   (`--mapping` then `--map` overrides), so §8.2's `mapping? | map?` is read as "either or both"; `type` and
+   `typeColumn` are exclusive (the CLI's usage error → `validation`). A re-import of the same file is
+   `needs_confirmation` (exit 2) with `details.previousRunId` until `confirmReimport: true` (the CLI's question). The
+   operation value caps `created` / `merged` at 200 ids (`idsTruncated`); the report counts are complete. A relative
+   `path` resolves against the server's working directory, as the CLI's does against its own.
+7. *Operations before MS21d.* The task allowed a minimal waiting helper; a handle that `operation_get` cannot read
+   would be useless to the agent, so the shell got the minimal §7.5 table now and `operation_get` reads it.
+   `operation_cancel` returns the `OperationState` (a finished one unchanged, so repeated cancels are idempotent);
+   `operation_get` on a failed / cancelled operation is `isError` (§6), with the state in `details.operation`.
+8. *Export details.* Files are `0600` (the CLI writes with the umask; the folder is `0700` either way). Contacts CSVs
+   never carry the ODbL notice and JSON exports never get an `.ATTRIBUTION.txt` (both CLI parity: the JSON envelope
+   carries its attribution). `bom` is refused for JSON, `excludeOsm` for `contacts_csv`, `prospectId` outside
+   `prospect_json`. Both targets (file + attribution) are checked before either is written. The envelope
+   `attribution` lists the export's sources (JSON: the envelope's; CSV: the exported prospects' record links and
+   `field_sources`).
+9. *T-MCP-20's word filter* would forbid `prospects_restore` and `contacts_remove`, which §8.2 itself lists; the test
+   allowlists exactly those two and adds the specific D056 names.
+10. *Small schema choices:* `contacts_update` / `outreach_update` / `outreach_save` need at least one field (or subject
+    or body); a contact's name cannot be cleared; optional strings accept `null` (agents send it); string caps mirror
+    the HTTP routes (subject 1 000, body 50 000, notes 10 000, contact fields 300 / 100, promptVersion 40).
+
+**Measurements**
+
+- *`tools/list`, 32 tools (D062).* Wire (the JSON-RPC result message): **125 046 bytes ≈ 31.3k tokens**, of which
+  output schemas are 98 825 bytes (79 %). **Model-facing part (name + description + inputSchema): 19 898 bytes ≈ 5.0k
+  tokens** — 8 233 for the 13 read tools, 11 665 for the 19 write tools. Under the ~8k-token (≈ 32 KB) budget D062
+  applies to the model-facing part, so no folding. (MS21b's projection of 120–135 KB wire for 37 tools holds.)
+- *Write calls, built `dist/mcp/main.js` over stdio, temp `CUSTOMER_FINDER_HOME`, file secret backend:* the first
+  call 72 ms (module load + first open), every later write call **5–11 ms** round trip including the write-App open,
+  the lock take and release; a 2-row `csv_import` commit 18 ms; the whole 15-call session 462 ms.
+
+**Verification**
+
+- `pnpm check`: biome clean, both `tsc` passes clean, **670 passed, 4 skipped** (MS21c start: 648 + 4; +22 tests).
+- `pnpm build`: green; `dist/mcp/{write-tools,limits,operations,files}.js` present.
+- Manual run of built `dist/mcp/main.js` against a temp `CUSTOMER_FINDER_HOME` (seeded in-process with an in-memory
+  keyring, then the file secret backend; the OS keychain and `~/.local/share/customer-finder` untouched) over a raw
+  2025-era JSON-RPC exchange: 32 tools listed; prospects_create (1 created + 1 duplicate item), prospects_update,
+  notes_append, contacts_add, outreach_save, set_status, trash, restore, a merge dry run, csv_import dry run and
+  commit, export (written; the same name again → `conflict`; `../escape.csv` → `validation`); `prospects_get` showed
+  `field_sources {main_email: agent, notes: agent}`, the contact and the draft with `created_via` agent; exports
+  folder mode `700`; stdout JSON-RPC only; stderr the start line only; exit 0 on stdin EOF; no lock left behind.
+
+**Not done here (MS21d / MS21e):** plan tokens, consent (MRTR + legacy shim), the five egress tools and their
+operations in the table, `followUpPlanToken`, `notifications/progress`, the full T-MCP-18 (cancelling the starting
+call is implemented but not driven end to end through a client-side cancel), T-MCP-23 / -24 contract tests (MS21d);
+README / privacy / CHANGELOG, install-check stdio step, keychain / CI timings (MS21e).

@@ -65,7 +65,8 @@ the server delivers. It runs entirely on the user's machine. The authoritative d
   spawns `dist/mcp/main.js`, as `serve` spawns the server). It may import app, services, domain and ports (types
   only), and among packages only `@modelcontextprotocol/server` (and its subpaths) and zod. It never imports adapters,
   cli, server or web, and nothing imports it. Logic two shells share lives below them (e.g. the error-kind → exit-code
-  table `exitCodeOfKind` in `domain/model`).
+  table `exitCodeOfKind` in `domain/model`). Like the CLI it owns its file-system edge (MS21c, `src/mcp/files.ts`):
+  exports go only to `<data dir>/exports/`, and CSV paths are checked with the CLI's rules before a service reads them.
 
 ## Main flows
 
