@@ -132,9 +132,13 @@ describe("MS21b MCP protocol surface", () => {
       expect(t.inputSchema.type).toBe("object");
       expect(t.title).toBeTruthy();
       expect(t.description).toBeTruthy();
-      // strict inputs (additionalProperties false at the root, also for the plan's union members)
-      const members = (t.inputSchema.oneOf as Record<string, unknown>[] | undefined) ?? [t.inputSchema];
-      for (const m of members) expect(m.additionalProperties, `${name} input`).toBe(false);
+      // strict, FLAT inputs: one object with properties at the root and no top-level composition keyword (client
+      // smoke: Hermes's schema normaliser turned the plan's root `oneOf` into "no parameters"; OpenAI-style function
+      // calling refuses a root union too)
+      expect(t.inputSchema.additionalProperties, `${name} input`).toBe(false);
+      expect(t.inputSchema.properties, `${name} input properties`).toBeDefined();
+      for (const k of ["oneOf", "anyOf", "allOf", "not", "if"])
+        expect(t.inputSchema, `${name} root ${k}`).not.toHaveProperty(k);
       // the envelope's two branches (§5 success, §6 error)
       const branches = (t.outputSchema as { oneOf: Record<string, unknown>[] }).oneOf;
       expect(branches.map((b) => (b.properties as { ok: { const: boolean } }).ok.const)).toEqual([true, false]);
@@ -161,6 +165,43 @@ describe("MS21b MCP protocol surface", () => {
       expect(t.inputSchema.required, name).toEqual(["planToken"]);
       expect(t.description, name).toMatch(/single use, valid 10 minutes/);
     }
+  });
+
+  it("T-MCP-04 (plan) the flat plan arguments are checked per action: another action's key or a missing field is a validation tool error", async () => {
+    const h = harness();
+    const c = await h.connect();
+    const props = Object.keys(
+      ((await c.listTools()).tools.find((t) => t.name === "plan") as Tool).inputSchema.properties as object,
+    );
+    expect(props).toEqual([
+      "action",
+      "text",
+      "location",
+      "resolved",
+      "types",
+      "radiusKm",
+      "prospectId",
+      "source",
+      "states",
+      "region",
+    ]);
+    for (const args of [
+      { action: "geocode" },
+      { action: "geocode", text: "Emporia, KS", prospectId: 1 },
+      { action: "contacts_find" },
+    ]) {
+      const r = (await c.callTool({ name: "plan", arguments: args })) as {
+        isError?: boolean;
+        structuredContent?: { error?: { kind: string; exitCode: number } };
+      };
+      expect(r.isError, JSON.stringify(args)).toBe(true);
+      expect(r.structuredContent?.error?.kind).toBe("validation");
+      expect(r.structuredContent?.error?.exitCode).toBe(2);
+    }
+    const ok = (await c.callTool({ name: "plan", arguments: { action: "geocode", text: "Emporia, KS" } })) as {
+      isError?: boolean;
+    };
+    expect(ok.isError ?? false).toBe(false);
   });
 
   it("T-MCP-16 (list half) --egress off: the five egress tools are absent; ask and allow list all 37", async () => {

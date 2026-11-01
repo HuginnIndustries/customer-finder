@@ -15,7 +15,7 @@ import type { ProspectRow } from "../ports/store.js";
 import type { ProgressEvent } from "../services/operations/index.js";
 import { aggregateUsage } from "../services/usage/index.js";
 import { operationOutcome } from "./operations.js";
-import { computePlan, PlanInputSchema } from "./plan.js";
+import { computePlan, PlanInputSchema, toPlanRequest } from "./plan.js";
 import {
   type Attribution,
   CursorSchema,
@@ -703,7 +703,8 @@ const plan = tool({
     // review R8: plan warnings can quote a stored address or value
     "/warnings/*",
   ],
-  async run(a, { shell }) {
+  async run(args, { shell }) {
+    const a = toPlanRequest(args);
     return shell.read((app) => {
       const c = computePlan(app, a, shell.egress);
       const data = c.plan;

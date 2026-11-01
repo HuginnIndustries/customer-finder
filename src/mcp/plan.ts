@@ -37,8 +37,8 @@ import { IdSchema, type PlanSchema, ResolvedLocationSchema, typeCoverage } from 
 
 const typeIds = z.array(z.string().min(1).max(40)).max(50);
 
-/** The five request shapes of §8.1 (strict: an unknown key is a validation error). */
-export const PlanInputSchema = z.discriminatedUnion("action", [
+/** The five request shapes of §8.1 (strict: an unknown key, or a key of another action, is a validation error). */
+export const PlanRequestSchema = z.discriminatedUnion("action", [
   z.strictObject({ action: z.literal("geocode"), text: z.string().min(1).max(300) }),
   z.strictObject({
     action: z.literal("discover"),
@@ -55,7 +55,39 @@ export const PlanInputSchema = z.discriminatedUnion("action", [
   }),
   z.strictObject({ action: z.literal("osm_import"), region: z.string().min(1).max(200) }),
 ]);
-export type PlanInput = z.infer<typeof PlanInputSchema>;
+export type PlanInput = z.infer<typeof PlanRequestSchema>;
+
+/**
+ * The advertised `inputSchema` of `plan`: ONE flat object (action enum + every action's fields, optional). A
+ * top-level `oneOf` is collapsed to "no parameters" by Hermes's schema normaliser and is refused by OpenAI-style
+ * function calling (smoke test, BUILD-LOG §Client smoke), so the per-action rules are checked by `toPlanRequest`.
+ */
+export const PlanInputSchema = z.strictObject({
+  action: z
+    .enum(["geocode", "discover", "contacts_find", "datasets_import", "osm_import"])
+    .describe("The egress tool to plan"),
+  text: z.string().min(1).max(300).optional().describe("geocode: the location text to look up"),
+  location: z.string().min(1).max(300).optional().describe("discover: the location text"),
+  resolved: ResolvedLocationSchema.optional().describe("discover: a location returned by geocode"),
+  types: typeIds.optional().describe("discover: organisation type ids (types_list)"),
+  radiusKm: z.number().min(0.5).max(100).optional().describe("discover: search radius around the location"),
+  prospectId: IdSchema.optional().describe("contacts_find: the prospect id"),
+  source: z.string().min(1).max(40).optional().describe("datasets_import: the dataset source id (sources_list)"),
+  states: z.array(z.string().min(1).max(40)).min(1).max(60).optional().describe("datasets_import: USPS state codes"),
+  region: z.string().min(1).max(200).optional().describe("osm_import: the region path or state name"),
+});
+
+/** Checks the flat `plan` arguments against their action's shape (a validation tool error otherwise). */
+export function toPlanRequest(a: z.output<typeof PlanInputSchema>): PlanInput {
+  const present = Object.fromEntries(Object.entries(a).filter(([, v]) => v !== undefined));
+  const r = PlanRequestSchema.safeParse(present);
+  if (!r.success) {
+    throw new ServiceError("validation", `Invalid arguments for plan action ${a.action}`, {
+      fields: r.error.issues.map((i) => ({ path: i.path.map(String).join("."), message: i.message })),
+    });
+  }
+  return r.data;
+}
 export type Plan = z.infer<typeof PlanSchema>;
 
 /** The normalised request an egress tool runs (stored behind the plan token, §7.1 rule 2). */
