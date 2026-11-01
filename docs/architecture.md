@@ -1,35 +1,37 @@
 # Architecture
 
-customer-finder is one Node.js package: a TypeScript kernel, a CLI and a local web server, plus a static browser UI
-the server delivers. It runs entirely on the user's machine. The authoritative design is
-[`docs/spec/reimplementation-spec.md`](spec/reimplementation-spec.md) (amendments A01–A04); this page is the map.
+customer-finder is one Node.js package: a TypeScript kernel with three shells — a CLI, a local web server (plus the
+static browser UI it delivers) and an MCP stdio server for AI agents. It runs entirely on the user's machine. The
+authoritative design is [`docs/spec/reimplementation-spec.md`](spec/reimplementation-spec.md) (amendments A01–A04)
+and, for the MCP shell, [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md); this page is the
+map.
 
 ```
-            browser (127.0.0.1 only)                       terminal
-         ┌──────────────────────────┐              ┌──────────────────────┐
-         │ web/  (Preact, Vite)     │              │ cli/  (customer-finder│
-         │ imports api-types only   │              │       <command>)      │
-         └────────────┬─────────────┘              └──────────┬───────────┘
-                      │ JSON API + SSE (session cookie,       │ in-process
-                      │ CSRF token, Host/Origin checks)       │
-         ┌────────────▼─────────────┐                         │
-         │ server/  (hono)          │   `serve` spawns it     │
-         └────────────┬─────────────┘◄────────────────────────┤
-                      │                                       │
-         ┌────────────▼───────────────────────────────────────▼───┐
-         │ app/container  — composition root: data dir, lock,     │
-         │ store, secrets, every adapter, every service           │
-         └────────────┬───────────────────────────────┬───────────┘
-                      │                               │
-         ┌────────────▼─────────────┐   ┌─────────────▼───────────────────────┐
-         │ services/ (S0 … S3)      │   │ adapters/ (one per port, no adapter │
-         │ use cases, operations,   │──►│ imports another): sqlite, llm-pi,   │
-         │ locks, budgets           │   │ fetch-gate, search, secrets, …      │
-         └────────────┬─────────────┘   └─────────────┬───────────────────────┘
-                      │ ports/ (interfaces)            │
-         ┌────────────▼────────────────────────────────▼───┐
-         │ domain/  — pure: no I/O, no node:* imports       │
-         └──────────────────────────────────────────────────┘
+     browser (127.0.0.1 only)          terminal                      AI agent (Claude Code, Hermes, …)
+  ┌──────────────────────────┐   ┌──────────────────────────┐   ┌────────────────────────────┐
+  │ web/  (Preact, Vite)     │   │ cli/  customer-finder    │   │ MCP client; starts         │
+  │ imports api-types only   │   │       <command>          │   │ `customer-finder mcp`      │
+  └────────────┬─────────────┘   └──┬─────────┬─────────┬───┘   └──────────────┬─────────────┘
+               │ JSON API + SSE     │ `serve` │ in-     │ `mcp`                │ JSON-RPC over stdio
+               │ (session cookie,   │ spawns  │ process │ spawns it            │ (no listener)
+               │ CSRF, Host/Origin) │ it      │         │ (inherited stdio)    │
+  ┌────────────▼─────────────┐      │         │         │       ┌──────────────▼─────────────┐
+  │ server/  (hono)          │◄─────┘         │         └──────►│ mcp/  (stdio server)       │
+  └────────────┬─────────────┘                │                 └──────────────┬─────────────┘
+  ┌────────────▼──────────────────────────────▼────────────────────────────────▼─────────────┐
+  │ app/container — composition root: data dir, instance lock, store, secrets, every adapter │
+  │ and every service (one App per process; in mcp/ one per call or the shared write slot)   │
+  └────────────┬──────────────────────────────────────────────┬──────────────────────────────┘
+               │                                              │
+  ┌────────────▼─────────────┐                  ┌─────────────▼───────────────────────┐
+  │ services/ (S0 … S3)      │                  │ adapters/ (one per port, no adapter │
+  │ use cases, operations,   │─────────────────►│ imports another): sqlite, llm-pi,   │
+  │ locks, budgets           │                  │ fetch-gate, search, secrets, …      │
+  └────────────┬─────────────┘                  └─────────────┬───────────────────────┘
+               │ ports/ (interfaces)                          │
+  ┌────────────▼──────────────────────────────────────────────▼───┐
+  │ domain/  — pure: no I/O, no node:* imports                    │
+  └───────────────────────────────────────────────────────────────┘
 ```
 
 ## Rings (enforced by `test/architecture.test.ts`, T-ARCH-01)
@@ -59,17 +61,53 @@ the server delivers. It runs entirely on the user's machine. The authoritative d
   - S1: `settings`, `catalogue`, `datasets`.
   - S2: `sources`, `contacts`, `outreach`, `type-suggest`.
   - S3: `discovery`, `csv-import`.
-- **app** (`src/app/container.ts`) is the only module that constructs adapters. **cli** and **server** call services
-  through the app; they never import each other. **web** imports only the type-only `src/server/api-types.ts`.
-- **mcp** (`src/mcp/*`, A05 spec-M51, from MS21b) is the third shell: an MCP stdio server (`customer-finder mcp`
-  spawns `dist/mcp/main.js`, as `serve` spawns the server). It may import app, services, domain and ports (types
-  only), and among packages only `@modelcontextprotocol/server` (and its subpaths) and zod. It never imports adapters,
-  cli, server or web, and nothing imports it. Logic two shells share lives below them (e.g. the error-kind → exit-code
-  table `exitCodeOfKind` in `domain/model`). Like the CLI it owns its file-system edge (MS21c, `src/mcp/files.ts`):
-  exports go only to `<data dir>/exports/`, and CSV paths are checked with the CLI's rules before a service reads them.
-  Its five egress tools (MS21d) run the existing operations only with a server-side plan token from `plan`
-  (`src/mcp/tokens.ts`) and, in the default `--egress ask` mode, the user's consent through a form elicitation
-  (`src/mcp/egress-tools.ts`); the shell keeps the plan tokens, the consent HMAC key and the operation table itself.
+- **app** (`src/app/container.ts`) is the only module that constructs adapters. The three shells — **cli**,
+  **server** and **mcp** — call services through the app and never import each other. **web** imports only the
+  type-only `src/server/api-types.ts`.
+- **mcp** (`src/mcp/*`, A05 spec-M51) may import app, services, domain and ports (types only), and among packages
+  only `@modelcontextprotocol/server` (and its subpaths) and zod. It never imports adapters, cli, server or web, and
+  nothing imports it (T-ARCH-01 has a planted violation per rule). Logic two shells share lives below them, e.g. the
+  error-kind → exit-code table `exitCodeOfKind` in `domain/model`. Its files:
+  - `main.ts` (rebinds the console to stderr before anything loads) and `run.ts` (flags, stdout guard, start line,
+    `serveStdio`, shutdown); `server.ts` (one `McpServer` per connection, all sharing one `McpShell`);
+  - `shell.ts` + `slot.ts` (per-call read Apps and the shared write slot, below), `envelope.ts` (the untrusted-data
+    envelope, redaction, the error mapping), `schemas.ts` (zod input / output schemas listed as JSON Schema
+    2020-12), `limits.ts` (per-call caps, rolling destructive and call-rate limits);
+  - `tools.ts` (13 read tools), `write-tools.ts` (19 local write tools), `egress-tools.ts` (5 egress tools and the
+    consent), `plan.ts` + `tokens.ts` (plans, single-use plan tokens, the drift check), `operations.ts` (the
+    operation table behind `operation_get` / `operation_cancel`);
+  - `files.ts`: like the CLI it owns its file-system edge — exports go only to `<data dir>/exports/`, and CSV paths
+    are checked with the CLI's rules before a service reads them.
+
+## Processes and the instance lock
+
+One data directory has one writer at a time: a write takes the instance lock (`instance.lock`, which records the
+holder's pid and mode); a second writer gets `operation_busy` (exit code 4) with a message naming the holder. Reads
+open SQLite read-only (WAL) and never take the lock.
+
+| Process | Started by | Data access | Lock |
+|---|---|---|---|
+| CLI read command (`list`, `show`, `plan` without `--resolve`, `merge --dry-run`, …) | the user | read-only App | none |
+| CLI write command | the user | write App | held for the command (mode `cli`) |
+| `serve` → `dist/server/main.js` | `customer-finder serve` (spawned child) | one write App | held for the server's lifetime (mode `serve`) |
+| `mcp` → `dist/mcp/main.js` | the agent's client, through `customer-finder mcp` (spawned child, inherited stdio) | per call, below | per write call (mode `mcp`) |
+
+Inside the MCP process (D051):
+
+| Tool class | App | Lock |
+|---|---|---|
+| read tools, `export`, merge and CSV dry runs | a read-only App opened for the call and closed after | none: works while `serve` runs |
+| local write tools | the shared write slot: the first writer opens the write App, parallel calls in the process share it | held for the call, released when the last lease ends |
+| egress tools, `csv_import` commit | the write slot, pinned while the operation runs | held for the call and the whole operation |
+
+- The MCP process never holds the lock for its lifetime (agent hosts keep servers alive for hours), so the web app and
+  the CLI can write between agent calls; while `serve` runs, MCP writes are refused and reads keep working.
+- `customer-finder mcp` forwards SIGINT / SIGTERM and passes the child's exit code through. The server opens nothing
+  (no database, keychain or network) until the first tool call; stdout carries only JSON-RPC and stderr one start line.
+  On stdin EOF, SIGTERM or SIGINT it cancels running operations, closes every App, releases the lock and exits 0.
+- Process-wide MCP state lives in `McpShell`, outside the per-connection servers: plan tokens (in memory, 10 min,
+  single use), the consent `requestState` HMAC key, the operation table (finished entries 1 h / at most 50), the
+  rolling limits and the redactor.
 
 ## Main flows
 
@@ -86,6 +124,10 @@ the server delivers. It runs entirely on the user's machine. The authoritative d
   extraction, caps and time budget), call the LLM with `contact@2`, and keep a verified mark only when the value
   appears on the fetched pages.
 - **Outreach** drafts with `outreach@2`. You copy, open a `mailto:` link or mark sent; the app never sends e-mail.
+- **Agent egress (MCP):** `plan` computes the destinations with the same planner as the CLI and web plans
+  (spec-R279) and keeps the request server-side behind a token. The egress tool re-plans and refuses on drift, asks
+  for consent in `ask` mode, then runs the existing operation on the write slot and waits up to `waitMs` before it
+  hands back an operation handle for `operation_get`.
 - **Imports** run as cancellable operations with progress events. They include the dataset imports per state, the
   OSM extract import per state, CSV lists through the mapping wizard and re-classification after mapping changes.
   At most one import or re-classification runs at a time.
@@ -116,6 +158,12 @@ lazily on the first call.
   input and output caps.
 - **Secrets** live in the OS keychain, namespaced per data directory, or in an explicitly chosen `0600` file. They are
   registered with the redactor at start-up and redacted from logs, reports, errors and exports.
+- **MCP shell:** stdio only, no listener. Every result is the untrusted-data envelope (`structuredContent` plus the
+  same JSON inside `<untrusted_data>` with `<` escaped, after one redaction pass). Read and local-write tools have no
+  network path at all; the five egress tools need a plan token from `plan` and, in the default `--egress ask` mode,
+  the user's consent through a form elicitation (`requestState` sealed with a per-process HMAC key). Secrets, settings,
+  opt-ins, purges, backup / restore and import undo are not exposed. Per-call caps and rolling limits bound what a
+  looping agent can change.
 - **Supply chain:** exact pins and a committed lockfile. pnpm 12's default 24 h release-age window is respected
   with no override. Every dependency lifecycle script is reviewed and denied (`allowBuilds`). No native build runs
   at install time: better-sqlite3 and @napi-rs/keyring ship prebuilt binaries.
@@ -127,6 +175,7 @@ lazily on the first call.
 - `customer-finder.db`: SQLite in WAL mode, with `application_id` and versioned migrations.
 - `backups/`, `logs/` (JSONL, rotated 5 × 5 MB), `cache/<source>/` (downloads) and `imports/` (CSV uploads,
   removed after 24 h).
+- `exports/` (`0700`): files the MCP `export` tool writes, never outside this folder.
 - `state/`, `instance.lock` and `server.json` (`0600`, written while `serve` runs).
 - `secrets.json`, only with the file backend.
 

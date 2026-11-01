@@ -1,8 +1,9 @@
 // MS16 exit gate (release hardening): T-REL-01 (package contents via `npm pack --dry-run` on the staged package),
 // T-PRM-11 on dist/ (no embroidery text ships; the denylist exemption of BUILD-LOG §MS4 applies to its built file),
 // T-REL-03 (docs/privacy.md documents every egress class and destination: spec-R120 classes, every networked row of
-// the `sources` seed, the fixed hosts, the default configured endpoints and every offered AI provider host), and the
-// packaging metadata (bin, engines, files). T-REL-02 (clean install of the packed tarball) needs the registry and
+// the `sources` seed, the fixed hosts, the default configured endpoints and every offered AI provider host; A05 ext.:
+// the "MCP clients (AI agents)" section — stdio, no listener, the five egress tools, the client's model provider,
+// `--egress` — and the README's agent setup), and the packaging metadata (bin, engines, files). T-REL-02 (clean install of the packed tarball) needs the registry and
 // runs as `scripts/install-check.mjs` (CI job `install-check`, BUILD-LOG §MS16) — tests never touch the internet.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -12,6 +13,9 @@ import { DATASET_HOSTS } from "../src/adapters/datasets/index.js";
 import { FETCH_REFUSING_PROVIDERS } from "../src/adapters/llm-pi/index.js";
 import { SEARCH_ORIGINS } from "../src/adapters/search/index.js";
 import { LLM_PROVIDERS } from "../src/domain/model/index.js";
+import { EGRESS_TOOLS } from "../src/mcp/egress-tools.js";
+import { READ_TOOLS } from "../src/mcp/tools.js";
+import { WRITE_TOOLS } from "../src/mcp/write-tools.js";
 import { DEFAULT_CONFIG, PUBLIC_OVERPASS_HOST } from "../src/services/settings/index.js";
 import { type StagedPackage, stagePackage } from "./testkit/build-package.js";
 import { tempDb } from "./testkit/temp-db.js";
@@ -185,5 +189,41 @@ describe("MS16 release hardening", () => {
     } finally {
       db.dispose();
     }
+  });
+
+  it("T-REL-03 (A05 ext.) privacy.md's MCP section: stdio, no listener, the five egress tools, the model provider, --egress; README setup", () => {
+    const doc = readFileSync(path.join(ROOT, "docs/privacy.md"), "utf8");
+    const section = (text: string, heading: RegExp): string => {
+      const m = heading.exec(text);
+      expect(m, String(heading)).not.toBeNull();
+      const rest = text.slice((m?.index ?? 0) + (m?.[0].length ?? 0));
+      const next = rest.search(/^## /m);
+      return next < 0 ? rest : rest.slice(0, next);
+    };
+    const mcp = section(doc, /^## MCP clients \(AI agents\)$/m);
+    const low = mcp.toLowerCase();
+    for (const s of ["stdio", "no network listener", "model provider", "--egress", "`ask`", "`allow`", "`off`", "plan"])
+      expect(low, s).toContain(s.toLowerCase());
+    // every egress tool is named (a new one fails until it is documented), and only those
+    expect(EGRESS_TOOLS.map((t) => t.name)).toEqual([
+      "geocode",
+      "discover",
+      "contacts_find",
+      "datasets_import",
+      "osm_import",
+    ]);
+    for (const t of EGRESS_TOOLS) expect(mcp, t.name).toContain(`\`${t.name}\``);
+    expect(low).toContain("secrets never cross mcp");
+    expect(low).toContain("privacy.verboselog");
+    // README: the agent section with both client setups, the Hermes protocol note, the lock limitation, every tool
+    const readme = section(readFileSync(path.join(ROOT, "README.md"), "utf8"), /^## Use it from an AI agent \(MCP\)$/m);
+    expect(readme).toContain("claude mcp add customer-finder --env CUSTOMER_FINDER_HOME=");
+    expect(readme).toContain("-- customer-finder mcp --egress allow");
+    expect(readme).toMatch(/mcp_servers:\n\s+customer_finder:\n\s+command: customer-finder\n\s+args: \[mcp\]/);
+    expect(readme).toContain("DBUS_SESSION_BUS_ADDRESS");
+    expect(readme).toContain("protocol: auto");
+    expect(readme).toContain("customer-finder serve");
+    for (const t of [...READ_TOOLS, ...WRITE_TOOLS, ...EGRESS_TOOLS]) expect(readme, t.name).toContain(`\`${t.name}\``);
+    expect(readme).toContain("docs/privacy.md#mcp-clients-ai-agents");
   });
 });

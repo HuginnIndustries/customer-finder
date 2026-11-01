@@ -3,6 +3,44 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
+## [Unreleased] — branch `feat/mcp-server` (amendment A05)
+
+### Added
+
+- **MCP server** `customer-finder mcp [--egress ask|allow|off]` for AI agents such as Claude Code and Hermes:
+  stdio only, 2026-07-28 and 2025-era clients from one process, 37 tools (13 read, 19 local write, 5 egress).
+  - Every result is the untrusted-data envelope, redacted, with licence attribution.
+  - The five egress tools (`geocode`, `discover`, `contacts_find`, `datasets_import`, `osm_import`) need a
+    single-use plan token from `plan` and, by default, your consent through the client (form elicitation).
+  - Per-call caps and rolling limits on destructive changes; the instance lock is taken per write call only.
+  - Secrets, settings, opt-ins, purges, backup / restore and import undo are not exposed.
+- **Field edits** of a prospect's e-mail, phone and address (with name, location, website, description and the
+  rest): CLI `edit`, `PATCH /api/v1/prospects/:id`, and an edit form in the web UI with field errors.
+- **Note append:** CLI `note <id> --append`, `POST /api/v1/prospects/:id/notes/append`, "Append a note" in the web
+  UI; atomic, never truncated.
+- **Outreach add:** CLI `outreach add <prospect-id>` saves a draft you or an agent wrote.
+- **Merge** of duplicate prospects: CLI `merge <keep-id> <merge-id> [--dry-run]`, `POST /api/v1/prospects/:id/merge`,
+  and "Merge into…" in the web UI with a dry-run preview. Contacts, drafts, search results and record links move;
+  empty fields are filled; differing values are reported, never overwritten; the merged prospect goes to the trash.
+- **`created_via`** on prospects, contacts and drafts (migration `0003`, schema 3): rows an agent wrote are marked
+  "Added by an agent" in the web UI and carry `created_via` in the exports.
+- **Evidence URLs:** an agent's edit or new prospect can cite the page it came from; it is kept as a search-result
+  source of the prospect.
+- **Plan destinations:** the discovery plan (CLI `plan`, the web plan and its confirmation) lists every host a run
+  contacts, what it receives and the request cap.
+- **Dependency:** `@modelcontextprotocol/server` 2.4.0 (exact pin; no install scripts). Runtime dependencies: 13.
+
+### Changed
+
+- The "busy" message names the holder of the data directory, e.g. "customer-finder serve (pid N) holds the data
+  directory — stop it or use the web app".
+- A manual add with an invalid e-mail address is refused (it used to be stored as typed).
+
+### Fixed
+
+- An edited field no longer keeps its old source: a value you replaced is no longer counted as OpenStreetMap data, so
+  exports stop claiming ODbL for it and "exclude OSM values" no longer blanks it.
+
 ## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
 
 First feature-complete build of v1 (spec milestones MS0–MS20 plus review amendments A02–A04). Not published to npm.
