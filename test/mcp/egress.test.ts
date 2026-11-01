@@ -1,8 +1,9 @@
-// A05 MS21b/MS21c — no network from the MCP shell's read and local-write side (spec-M51; §3, §8.1, §8.2, §11 T2/T6):
+// A05 MS21b–d — no network from the MCP shell's read and local-write side (spec-M51; §3, §8.1, §8.2, §11 T2/T6):
 // T-MCP-02 (the MCP server opens no socket other than stdio — the T-ARCH-06 spy on net / dns / fetch / listen, plus a
 // static check of src/mcp) and T-MCP-13 (every read tool, with arguments that name hosts, places and websites, and every
 // local write tool, under a disallow-all MockAgent dispatcher and a resolver spy: zero dispatches, zero lookups, no LLM
-// built).
+// built; MS21d: the five egress tools called without a valid token, without an elicitation-capable client in `ask`
+// mode, or declined, make zero attempts too).
 import dns from "node:dns";
 import { readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
@@ -158,6 +159,65 @@ describe("MS21b MCP: no network on the read side", () => {
       expect(h.resolver.lookups, egress).toEqual([]);
       expect(h.llm.calls, egress).toBe(0);
       expect(h.llmBuilds, egress).toBe(0);
+    }
+  });
+
+  it("T-MCP-13 (MS21d) the egress tools without a valid token, without elicitation or declined: zero egress attempts", async () => {
+    const EGRESS = ["geocode", "discover", "contacts_find", "datasets_import", "osm_import"] as const;
+    for (const egress of ["ask", "allow"] as const) {
+      for (const client of ["none", "declining"] as const) {
+        const h = new McpHarness();
+        live.push(h);
+        const ids = await h.seed(async (app) => {
+          const s = await seedPipeline(app);
+          app.settings.update((c) => {
+            c.search.provider = "serper";
+            c.llm.provider = "anthropic";
+            c.llm.model = "claude-test";
+          });
+          await app.settings.setSecret("llm:anthropic", "«redacted:sk-…»");
+          return s;
+        });
+        await h.connect(client === "declining" ? { egress, elicit: () => ({ action: "decline" }) } : { egress });
+        // a plan of every action, each with at least one destination (so ask mode needs consent)
+        const plans: Record<(typeof EGRESS)[number], Record<string, unknown>> = {
+          geocode: { action: "geocode", text: "Emporia, KS" },
+          discover: { action: "discover", location: "Emporia, KS", types: ["school"] },
+          contacts_find: { action: "contacts_find", prospectId: ids.manual },
+          datasets_import: { action: "datasets_import", source: "irs_bmf", states: ["KS"] },
+          osm_import: { action: "osm_import", region: "KS" },
+        };
+        const tokens: Record<string, string> = {};
+        for (const name of EGRESS) {
+          const p = (await h.ok("plan", plans[name])).data as { planToken: string; needsConsent: boolean };
+          expect(p.needsConsent, name).toBe(true);
+          tokens[name] = p.planToken;
+        }
+        for (const name of EGRESS) {
+          // no token, an unknown token, another tool's token: refused before anything else
+          expect((await h.call(name, {})).error, name).toMatchObject({ kind: "validation" });
+          expect((await h.call(name, { planToken: "pln_AAAAAAAAAAAAAAAAAAAAAA" })).error, name).toMatchObject({
+            kind: "not_found",
+          });
+          const foreign = EGRESS.find((n) => n !== name) as string;
+          expect((await h.call(name, { planToken: tokens[foreign] as string })).error, name).toMatchObject({
+            kind: "not_found",
+          });
+          if (egress === "ask") {
+            // ask: refused without an elicitation-capable client, cancelled when the human declines
+            const r = await h.call(name, { planToken: tokens[name] as string });
+            expect(r.error, `${name} ${client}`).toMatchObject(
+              client === "none"
+                ? { kind: "needs_confirmation", exitCode: 2 }
+                : { kind: "cancelled", exitCode: 130, message: "Declined — nothing was sent" },
+            );
+          }
+        }
+        expect(h.agent.attempts, `${egress} ${client}`).toEqual([]);
+        expect(h.resolver.lookups, `${egress} ${client}`).toEqual([]);
+        expect(h.llm.calls, `${egress} ${client}`).toBe(0);
+        expect(h.llmBuilds, `${egress} ${client}`).toBe(0);
+      }
     }
   });
 });

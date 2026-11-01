@@ -60,6 +60,7 @@ import {
   tool,
   UNKNOWN_OPERATION_MESSAGE,
   under,
+  WaitMsSchema,
 } from "./tools.js";
 
 // ---------------------------------------------------------------- annotations (§8.2)
@@ -669,7 +670,7 @@ const CsvImportInput = z
     saveMapping: z.string().min(1).max(60).optional(),
     dryRun: z.boolean().default(true),
     confirmReimport: z.boolean().optional(),
-    waitMs: z.number().int().min(0).max(100_000).default(25_000),
+    waitMs: WaitMsSchema,
   })
   .refine((v) => v.type === undefined || v.typeColumn === undefined, {
     message: "Use either type or typeColumn",
@@ -766,6 +767,7 @@ const csvImport = tool({
           done: start.done,
           cancel: () => app.ops.cancel(start.operationId),
           events: () => app.ops.events(start.operationId),
+          subscribe: (cb) => app.ops.subscribe(start.operationId, cb),
           shapeValue: shapeCsvValue,
         },
         unpin,
@@ -775,7 +777,8 @@ const csvImport = tool({
     const onAbort = () => ctx.shell.operations.cancel(started.operationId);
     ctx.signal.addEventListener("abort", onAbort, { once: true });
     try {
-      const state = (await ctx.shell.operations.wait(started.operationId, a.waitMs, ctx.signal)) ?? started;
+      const state =
+        (await ctx.shell.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.request.progress)) ?? started;
       return { data: { dryRun: false as const, operation: operationOutcome(state) } };
     } finally {
       ctx.signal.removeEventListener("abort", onAbort);
@@ -877,13 +880,13 @@ const operationCancel = tool({
   name: "operation_cancel",
   title: "Cancel an operation",
   description:
-    "Cancels a running operation by its operationId (e.g. a csv_import still running); a finished one returns its final state. Unknown or expired → not_found.",
+    "Cancels a running operation by its operationId (an egress tool or a csv_import still running); a finished one returns its final state. Unknown or expired → not_found.",
   annotations: W_I,
   input: z.strictObject({ operationId: z.string().min(1).max(100) }),
   data: OperationStateSchema,
   untrusted: OPERATION_UNTRUSTED,
   async run(a, { shell }) {
-    // no App: the shell's operation table (§7.5); MS21d's egress operations land in the same table
+    // no App: the shell's operation table (§7.5), shared by csv_import and the egress tools
     const table = shell.operations;
     if (table.get(a.operationId) === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
     table.cancel(a.operationId);

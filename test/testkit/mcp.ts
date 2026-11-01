@@ -4,7 +4,7 @@
 // with net connect disabled that records every attempted dispatch, a resolver spy, a scripted LLM. The data directory
 // is a not-yet-created path under a temp dir (T-MCP-25 checks that nothing creates it before the first tool call).
 // Never the developer's keychain or data directory; no network.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -48,6 +48,47 @@ export interface ToolCall {
 
 export type Era = "modern" | "legacy";
 
+/** An elicitation answer (the client side of `elicitation/create`, MS21d). */
+export interface ElicitAnswer {
+  action: "accept" | "decline" | "cancel";
+  content?: Record<string, unknown>;
+}
+/** A client elicitation handler: gets the `elicitation/create` params (message, requestedSchema, mode). */
+export type ElicitHandler = (params: Record<string, unknown>) => ElicitAnswer | Promise<ElicitAnswer>;
+
+export interface ClientOptions {
+  /** Declares `capabilities.elicitation = {}` and answers every `elicitation/create` with this handler (MS21d). */
+  elicit?: ElicitHandler;
+}
+
+/** The Nominatim answer for "Emporia, KS" (one city candidate) the MCP egress tests serve. */
+export const NOMINATIM_FIXTURE = readFileSync(
+  path.resolve(import.meta.dirname, "../fixtures/sources/nominatim/emporia-ks.json"),
+  "utf8",
+);
+export const NOMINATIM_ORIGIN = "https://nominatim.openstreetmap.org";
+
+/**
+ * Serves Nominatim `/search` on `origin` through the harness MockAgent (the attempt is still recorded by the spy):
+ * every text gets the Emporia fixture. Returns the `q` values the stub saw.
+ */
+export function stubNominatim(agent: MockAgent, origin = NOMINATIM_ORIGIN): string[] {
+  const seen: string[] = [];
+  agent
+    .get(origin)
+    .intercept({ path: (p) => p.startsWith("/search?"), method: "GET" })
+    .reply((o) => {
+      seen.push(new URLSearchParams(o.path.split("?")[1]).get("q") ?? "");
+      return {
+        statusCode: 200,
+        data: NOMINATIM_FIXTURE,
+        responseOptions: { headers: { "content-type": "application/json" } },
+      };
+    })
+    .persist();
+  return seen;
+}
+
 export class McpHarness {
   readonly base = mkdtempSync(path.join(tmpdir(), "cf-mcp-"));
   /** Not created by the harness: the first tool call creates it. */
@@ -62,6 +103,10 @@ export class McpHarness {
   client: Client | null = null;
   /** Every JSON-RPC message the server sent (the "stdout" of this in-memory connection). */
   readonly wire: JSONRPCMessage[] = [];
+  /** Every JSON-RPC message the clients sent (MS21d: consent retries, cancellations). */
+  readonly sent: JSONRPCMessage[] = [];
+  /** Every `elicitation/create` params a client answered (MS21d). */
+  readonly elicitations: Record<string, unknown>[] = [];
   #closers: (() => Promise<void>)[] = [];
 
   constructor(extra: Partial<AppTestHooks> = {}) {
@@ -80,25 +125,41 @@ export class McpHarness {
   }
 
   /** Builds the shell and connects one client (modern = `server/discover` negotiation, legacy = `initialize`). */
-  async connect(o: { egress?: EgressMode; era?: Era; dataDir?: string } = {}): Promise<Client> {
+  async connect(o: { egress?: EgressMode; era?: Era; dataDir?: string; elicit?: ElicitHandler } = {}): Promise<Client> {
     this.handle ??= createMcpServer({ dataDir: o.dataDir ?? this.dir, egress: o.egress ?? "ask", test: this.hooks });
-    return this.connectAnother(o.era ?? "modern");
+    return this.connectAnother(o.era ?? "modern", o.elicit ? { elicit: o.elicit } : {});
   }
 
   /** A further client on the same shell (another connection of the same process). */
-  async connectAnother(era: Era = "modern"): Promise<Client> {
+  async connectAnother(era: Era = "modern", opts: ClientOptions = {}): Promise<Client> {
     if (!this.handle) throw new Error("connect() first");
     const [clientSide, serverSide] = InMemoryTransport.createLinkedPair();
     const send = serverSide.send.bind(serverSide);
-    serverSide.send = (m, opts) => {
+    serverSide.send = (m, sendOpts) => {
       this.wire.push(m);
-      return send(m, opts);
+      return send(m, sendOpts);
+    };
+    const csend = clientSide.send.bind(clientSide);
+    clientSide.send = (m, sendOpts) => {
+      this.sent.push(m);
+      return csend(m, sendOpts);
     };
     const stdio = serveStdio(this.handle.factory, { legacy: "serve", transport: serverSide });
     const client = new Client(
       { name: "cf-test", version: "0.0.0" },
-      { versionNegotiation: { mode: era === "modern" ? "auto" : "legacy" } },
+      {
+        versionNegotiation: { mode: era === "modern" ? "auto" : "legacy" },
+        ...(opts.elicit ? { capabilities: { elicitation: {} } } : {}),
+      },
     );
+    const elicit = opts.elicit;
+    if (elicit) {
+      client.setRequestHandler("elicitation/create", async (req) => {
+        const params = (req.params ?? {}) as Record<string, unknown>;
+        this.elicitations.push(params);
+        return (await elicit(params)) as never;
+      });
+    }
     await client.connect(clientSide);
     this.client ??= client;
     this.#closers.push(async () => {
@@ -108,19 +169,15 @@ export class McpHarness {
     return client;
   }
 
-  async call(name: string, args: Record<string, unknown> = {}, client = this.client): Promise<ToolCall> {
+  async call(
+    name: string,
+    args: Record<string, unknown> = {},
+    client = this.client,
+    options?: Parameters<Client["callTool"]>[1],
+  ): Promise<ToolCall> {
     if (!client) throw new Error("connect() first");
-    const raw = (await client.callTool({ name, arguments: args })) as CallToolResult;
-    const sc = (raw.structuredContent ?? {}) as Record<string, unknown>;
-    const first = raw.content[0];
-    return {
-      raw,
-      sc,
-      text: first && first.type === "text" ? first.text : "",
-      isError: raw.isError === true,
-      data: (sc.data ?? {}) as Record<string, unknown>,
-      error: (sc.error ?? {}) as Record<string, unknown>,
-    };
+    const raw = (await client.callTool({ name, arguments: args }, options)) as CallToolResult;
+    return toolCall(raw);
   }
 
   /** Calls and fails the test when the result is an error. */
@@ -128,6 +185,15 @@ export class McpHarness {
     const r = await this.call(name, args);
     if (r.isError) throw new Error(`${name} failed: ${JSON.stringify(r.sc)}`);
     return r;
+  }
+
+  /** `plan` → its planToken (MS21d). */
+  async planToken(args: Record<string, unknown>, client = this.client): Promise<string> {
+    const r = await this.call("plan", args, client);
+    if (r.isError) throw new Error(`plan failed: ${JSON.stringify(r.sc)}`);
+    const t = r.data.planToken;
+    if (typeof t !== "string") throw new Error(`plan returned no token: ${JSON.stringify(r.data)}`);
+    return t;
   }
 
   /** Opens a write App on the harness data directory (same seams), runs `fn`, closes it. */
@@ -146,6 +212,20 @@ export class McpHarness {
     await this.agent.close();
     rmSync(this.base, { recursive: true, force: true });
   }
+}
+
+/** A raw `tools/call` result as the harness's ToolCall view. */
+export function toolCall(raw: CallToolResult): ToolCall {
+  const sc = (raw.structuredContent ?? {}) as Record<string, unknown>;
+  const first = raw.content[0];
+  return {
+    raw,
+    sc,
+    text: first && first.type === "text" ? first.text : "",
+    isError: raw.isError === true,
+    data: (sc.data ?? {}) as Record<string, unknown>,
+    error: (sc.error ?? {}) as Record<string, unknown>,
+  };
 }
 
 /** The JSON object inside a text block's `<untrusted_data>` (T-MCP-08 / T-MCP-09). */

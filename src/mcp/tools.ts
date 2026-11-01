@@ -5,12 +5,14 @@
 // location is passed as `resolved` (the agent runs `plan` + `geocode` first). Lists take `limit` (default 50, max 200)
 // and an opaque `cursor` and return `nextCursor`. The §8.2 local write tools (MS21c) live in write-tools.ts and share
 // the tool shape and helpers exported here.
+import type { InputRequiredResult } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import type { App } from "../app/container.js";
 import { instanceLockHolder } from "../app/lock.js";
 import { EGRESS_MODES, PROSPECT_STATUSES, ServiceError, SOURCE_IDS, type SourceId } from "../domain/model/index.js";
 import { profileReady } from "../domain/prompts/index.js";
 import type { ProspectRow } from "../ports/store.js";
+import type { ProgressEvent } from "../services/operations/index.js";
 import { aggregateUsage } from "../services/usage/index.js";
 import { operationOutcome } from "./operations.js";
 import { computePlan, PlanInputSchema } from "./plan.js";
@@ -59,6 +61,29 @@ export interface ToolContext {
   /** The protocol era of the connection (2026-07-28 `modern` or 2025-era `legacy`, V6). */
   era: "modern" | "legacy";
   signal: AbortSignal;
+  /** MS21d: the MRTR consent and progress plumbing of this request (server.ts fills it in). */
+  request: RequestContext;
+}
+
+/** A05 §7.3, §3: what a tool needs of the MCP request beyond its arguments (MS21d). */
+export interface RequestContext {
+  /** The answers a retried request carries (MRTR on 2026-07-28, the legacy shim's re-entry on 2025-era). Untrusted. */
+  inputResponses: Record<string, unknown> | undefined;
+  /** The decoded consent `requestState` — the SDK seam ran the shell's HMAC codec before the handler — or undefined. */
+  requestState: unknown;
+  /** The client declared form elicitation (per request on 2026-07-28, at `initialize` on 2025-era connections). */
+  canElicit: boolean;
+  /** Sends `notifications/progress`; set only when the request carried a `progressToken` (§3). */
+  progress?: (e: ProgressEvent) => void;
+}
+
+/** A tool's request for client input (MRTR `InputRequiredResult`; the legacy shim turns it into `elicitation/create`). */
+export interface AskInput {
+  readonly inputRequired: InputRequiredResult;
+}
+
+export function isAskInput(v: unknown): v is AskInput {
+  return v !== null && typeof v === "object" && "inputRequired" in v;
 }
 
 export interface ToolOutput<D> {
@@ -83,7 +108,7 @@ export interface ToolSpec<I extends z.ZodType = z.ZodType, D extends z.ZodType =
    * whole-call `validation` error with `fields[0].path` = `path`, checked before anything else of the call.
    */
   cap?: { path: string; max: number };
-  run(args: z.output<I>, ctx: ToolContext): Promise<ToolOutput<z.output<D>>>;
+  run(args: z.output<I>, ctx: ToolContext): Promise<ToolOutput<z.output<D>> | AskInput>;
 }
 
 export function tool<I extends z.ZodType, D extends z.ZodType>(t: ToolSpec<I, D>): ToolSpec<I, D> {
@@ -650,13 +675,29 @@ const plan = tool({
   name: "plan",
   title: "Plan an egress action",
   description:
-    "Shows what geocode, discover (sources mode), contacts_find, datasets_import or osm_import would send: every destination host, its purpose, request cap and what it receives, plus the estimate. Sends nothing. planToken is null until the egress tools are available.",
+    "Shows what geocode, discover (sources mode), contacts_find, datasets_import or osm_import would send: every destination host, its purpose, request cap and what it receives, plus the estimate. Sends nothing. Returns a single-use planToken (valid 10 minutes, bound to that action) for the matching egress tool; null when egress is off.",
   annotations: RO,
   input: PlanInputSchema,
   data: PlanSchema,
   untrusted: ["/destinations/*/host", "/destinations/*/sends/*", "/coverage/*/label"],
   async run(a, { shell }) {
-    return shell.read((app) => ({ data: computePlan(app, a, shell.egress, shell.planTokens) }));
+    return shell.read((app) => {
+      const c = computePlan(app, a, shell.egress);
+      const data = c.plan;
+      // §7.2: the token binds the planned request server-side; with --egress off no tool could take it (§7.3)
+      if (shell.egress !== "off") {
+        const t = shell.planTokens.issue({
+          action: data.action,
+          input: a,
+          request: c.request,
+          plan: structuredClone(data),
+          fingerprint: c.fingerprint,
+        });
+        data.planToken = t.planToken;
+        data.expiresAt = t.expiresAt;
+      }
+      return { data };
+    });
   },
 });
 
@@ -704,23 +745,28 @@ export const OPERATION_UNTRUSTED = [
   "/value",
 ] as const;
 
+/** §7.5: how long an operation-running call waits by default, and at most (Hermes's tool timeout is 120 s). */
+export const DEFAULT_WAIT_MS = 25_000;
+export const MAX_WAIT_MS = 100_000;
+export const WaitMsSchema = z.number().int().min(0).max(MAX_WAIT_MS).default(DEFAULT_WAIT_MS);
+
 const operationGet = tool({
   name: "operation_get",
   title: "Operation state",
   description:
-    "The state of a long-running operation (a csv_import that outlived its waitMs; later the egress tools); long-polls up to waitMs ≤ 100 000. An unknown or expired handle is not_found.",
+    "The state of a long-running operation (an egress tool or a csv_import that outlived its waitMs); long-polls up to waitMs (default 25 000, max 100 000). Cancelling this call only stops the wait. An unknown or expired handle is not_found.",
   annotations: RO,
   input: z.strictObject({
     operationId: z.string().min(1).max(100),
-    waitMs: z.number().int().min(0).max(100_000).optional(),
+    waitMs: WaitMsSchema,
   }),
   data: OperationStateSchema,
   untrusted: OPERATION_UNTRUSTED,
-  async run(a, { shell, signal }) {
+  async run(a, { shell, signal, request }) {
     // the shell's operation table (§7.5): opens nothing; cancelling this call only stops the wait
-    const state = await shell.operations.wait(a.operationId, a.waitMs ?? 0, signal);
+    const state = await shell.operations.wait(a.operationId, a.waitMs, signal, request.progress);
     if (state === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
-    return { data: operationOutcome(state) };
+    return { data: operationOutcome(state), attribution: shell.operations.attribution(a.operationId) };
   },
 });
 

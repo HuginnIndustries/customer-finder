@@ -1,8 +1,9 @@
-// A05 MS21b/MS21c — the MCP server as a real process (spec-M51; §3, §11 T8): T-MCP-03 (built `dist/mcp/main.js`:
-// stdout carries JSON-RPC only across every read and local write tool — even when other code writes to console.log /
-// console.info / process.stdout — and stderr has the one start line and no personal data), a spawned discover in both
-// protocol eras (T-MCP-01 smoke; the full stdio contract T-MCP-23 is MS21d), shutdown on stdin EOF / SIGTERM (exit 0,
-// lock released), `--egress` usage errors (exit 2) and `customer-finder mcp` spawning the server with inherited stdio.
+// A05 MS21b/MS21c/MS21d — the MCP server as a real process (spec-M51; §3, §11 T8): T-MCP-03 (built `dist/mcp/main.js`:
+// stdout carries JSON-RPC only across every read, local write and (token-less) egress tool — even when other code
+// writes to console.log / console.info / process.stdout — and stderr has the one start line and no personal data), a
+// spawned discover in both protocol eras (T-MCP-01 smoke; the stdio contract T-MCP-23 / -24 is contract.test.ts),
+// shutdown on stdin EOF / SIGTERM (exit 0, lock released), `--egress` usage errors (exit 2) and `customer-finder mcp`
+// spawning the server with inherited stdio.
 // The data directory is a temp dir whose stored config selects the file secret backend first, so the child never
 // probes the developer's OS keychain.
 import { type ChildProcess, spawn } from "node:child_process";
@@ -123,7 +124,7 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
     expect(client.getServerVersion()?.name).toBe("customer-finder");
     await new Promise((r) => setTimeout(r, 500)); // the stray writes have run
     const tools = (await client.listTools()).tools.map((x) => x.name);
-    expect(tools).toHaveLength(32);
+    expect(tools).toHaveLength(37);
     const args: Record<string, Record<string, unknown>> = {
       prospects_get: { ids: [1, 2] },
       records_search: { q: "church" },
@@ -142,11 +143,17 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
       return { sc: (r.structuredContent ?? {}) as Record<string, unknown>, isError: r.isError === true };
     });
     for (const { name, r } of writes) expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 200)}`).toBe(false);
-    expect(new Set(writes.map((w) => w.name))).toEqual(new Set(tools.slice(13)));
+    expect(new Set(writes.map((w) => w.name))).toEqual(new Set(tools.slice(13, 32)));
+    // MS21d: the five egress tools without a valid plan token — refused (not_found), nothing sent, stdout clean
+    for (const name of tools.slice(32)) {
+      const r = await client.callTool({ name, arguments: { planToken: "pln_AAAAAAAAAAAAAAAAAAAAAA" } });
+      expect(r.isError, name).toBe(true);
+      expect((r.structuredContent as { error: { kind: string } }).error.kind, name).toBe("not_found");
+    }
     await client.close();
     expect(await exitOf(child)).toBe(0);
     // every stdout line is one JSON-RPC 2.0 message; nothing else, no partial line
-    expect(t.lines.length).toBeGreaterThan(14 + 19);
+    expect(t.lines.length).toBeGreaterThan(14 + 19 + 5);
     for (const line of t.lines) expect((JSON.parse(line) as { jsonrpc: string }).jsonrpc).toBe("2.0");
     expect(t.rest).toBe("");
     // the stray writes went to stderr

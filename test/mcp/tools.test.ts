@@ -1,8 +1,9 @@
 // A05 MS21b — the 13 read tools of §8.1 one by one (spec-M51): inputs, outputs, pagination (`limit` ≤ 200, opaque
 // base64url cursors), `missing` ids, `resolved` instead of a resolve flag, the plan of all five actions without any
-// network call (destinations / estimate / needsConsent / warnings; planToken null until MS21d), the outreach brief,
-// `operation_get` (not_found until MS21d) and the app status. In-process harness, offline.
+// network call (destinations / estimate / needsConsent / warnings; a plan token since MS21d), the outreach brief,
+// `operation_get` (not_found for an unknown handle) and the app status. In-process harness, offline.
 import { afterEach, describe, expect, it } from "vitest";
+import { PLAN_TOKEN_PATTERN, PLAN_TOKEN_TTL_MS } from "../../src/mcp/tokens.js";
 import { McpHarness, type SeededPipeline, seedPipeline } from "../testkit/mcp.js";
 import { seedRecords } from "../testkit/seed-records.js";
 
@@ -251,12 +252,19 @@ describe("MS21b MCP read tools (§8.1)", () => {
     });
   });
 
-  it("plan: all five actions, no network, planToken null, destinations / estimate / consent / warnings", async () => {
+  it("plan: all five actions, no network, a plan token (MS21d), destinations / estimate / consent / warnings", async () => {
     const { h, ids } = await seeded();
     const plan = async (args: Item) =>
       (await h.ok("plan", args)).data as Item & { destinations: Item[]; warnings: string[] };
     const g = await plan({ action: "geocode", text: "Emporia, KS" });
-    expect(g).toMatchObject({ action: "geocode", planToken: null, expiresAt: null, needsConsent: true });
+    expect(g).toMatchObject({
+      action: "geocode",
+      planToken: expect.stringMatching(PLAN_TOKEN_PATTERN),
+      needsConsent: true,
+    });
+    // 10 minutes on the shell clock (§7.2)
+    expect(Date.parse(g.expiresAt as string) - Date.now()).toBeGreaterThan(PLAN_TOKEN_TTL_MS - 60_000);
+    expect(Date.parse(g.expiresAt as string) - Date.now()).toBeLessThanOrEqual(PLAN_TOKEN_TTL_MS);
     expect(g.destinations).toEqual([
       {
         host: "nominatim.openstreetmap.org",
@@ -360,7 +368,7 @@ describe("MS21b MCP read tools (§8.1)", () => {
     expect(h.llmBuilds).toBe(0);
   });
 
-  it("operation_get opens nothing and answers not_found until operations exist (MS21d)", async () => {
+  it("operation_get opens nothing and answers not_found for an unknown handle", async () => {
     const h = new McpHarness();
     live.push(h);
     await h.connect();

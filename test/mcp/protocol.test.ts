@@ -1,8 +1,10 @@
-// A05 MS21b — the MCP protocol surface (spec-M51; §3, §8, §16): T-MCP-01 (discover: serverInfo, capabilities `tools`
-// only), T-MCP-04 (`tools/list` deterministic, §8.1 names / order / annotations, an output schema on every tool, the
-// 2026-07-28 cache hints), T-MCP-20 (no tool for the D056 exclusions), T-MCP-22 (no schema property can carry a secret
-// value; `app_status` reports presence only) and T-MCP-25 (nothing is opened at startup: no data directory, database,
-// keychain or network until the first tool call). In-process: `serveStdio` over an in-memory transport pair.
+// A05 MS21b/MS21d — the MCP protocol surface (spec-M51; §3, §8, §16): T-MCP-01 (discover: serverInfo, capabilities
+// `tools` only), T-MCP-04 (`tools/list` deterministic, §8.1–§8.3 names / order / annotations for all 37 tools, an
+// output schema on every tool, the 2026-07-28 cache hints, the egress tools' `{planToken, waitMs?}` inputs),
+// T-MCP-16 (list half: `--egress off` lists no egress tool), T-MCP-20 (no tool for the D056 exclusions), T-MCP-22 (no
+// schema property can carry a secret value; `app_status` reports presence only) and T-MCP-25 (nothing is opened at
+// startup: no data directory, database, keychain or network until the first tool call). In-process: `serveStdio`
+// over an in-memory transport pair.
 import { existsSync } from "node:fs";
 import type { Tool } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
@@ -19,7 +21,7 @@ function harness(): McpHarness {
   return h;
 }
 
-/** §8.1 then §8.2, in order: name → [readOnlyHint, destructiveHint, idempotentHint, openWorldHint]. */
+/** §8.1, §8.2 then §8.3, in order: name → [readOnlyHint, destructiveHint, idempotentHint, openWorldHint]. */
 const CATALOGUE: readonly [string, boolean, boolean, boolean, boolean][] = [
   ["app_status", true, false, true, false],
   ["profile_get", true, false, true, false],
@@ -54,7 +56,14 @@ const CATALOGUE: readonly [string, boolean, boolean, boolean, boolean][] = [
   ["csv_import", false, false, false, false],
   ["export", false, false, false, false],
   ["operation_cancel", false, false, true, false],
+  // §8.3 egress (MS21d): open-world, never read-only or destructive; geocode is idempotent
+  ["geocode", false, false, true, true],
+  ["discover", false, false, false, true],
+  ["contacts_find", false, false, false, true],
+  ["datasets_import", false, false, false, true],
+  ["osm_import", false, false, false, true],
 ];
+const EGRESS = ["geocode", "discover", "contacts_find", "datasets_import", "osm_import"];
 
 /** Every JSON-Schema node with a `properties` map, flattened to `path → property name`. */
 function propertyNames(schema: unknown, at = ""): string[] {
@@ -102,7 +111,7 @@ describe("MS21b MCP protocol surface", () => {
     expect(legacy.getInstructions()).toMatch(/untrusted/);
   });
 
-  it("T-MCP-04 tools/list: §8.1 + §8.2 names, order and annotations; output schemas; deterministic; cache hints", async () => {
+  it("T-MCP-04 tools/list: §8.1 + §8.2 + §8.3 names, order and annotations (37 tools); output schemas; deterministic; cache hints", async () => {
     const h = harness();
     const modern = await h.connect();
     const first = await modern.listTools(undefined, { cacheMode: "refresh" } as never);
@@ -110,6 +119,7 @@ describe("MS21b MCP protocol surface", () => {
     const second = await legacyClient.listTools();
     const names = first.tools.map((t) => t.name);
     expect(names).toEqual(CATALOGUE.map((r) => r[0]));
+    expect(names).toHaveLength(37);
     for (const [name, ro, d, i, ow] of CATALOGUE) {
       const t = first.tools.find((x) => x.name === name) as Tool;
       expect(t.annotations, name).toEqual({
@@ -143,6 +153,25 @@ describe("MS21b MCP protocol surface", () => {
     };
     expect(modernList.result.ttlMs).toBe(TOOLS_LIST_TTL_MS);
     expect(modernList.result.cacheScope).toBe("private");
+    // §8.3: the egress tools take only {planToken, waitMs?} (the planned request lives server-side, §7.1 rule 2) and
+    // state the token's lifetime (§7.2)
+    for (const name of EGRESS) {
+      const t = first.tools.find((x) => x.name === name) as Tool;
+      expect(Object.keys(t.inputSchema.properties as object), name).toEqual(["planToken", "waitMs"]);
+      expect(t.inputSchema.required, name).toEqual(["planToken"]);
+      expect(t.description, name).toMatch(/single use, valid 10 minutes/);
+    }
+  });
+
+  it("T-MCP-16 (list half) --egress off: the five egress tools are absent; ask and allow list all 37", async () => {
+    for (const egress of ["off", "ask", "allow"] as const) {
+      const h = harness();
+      const names = (await (await h.connect({ egress })).listTools()).tools.map((t) => t.name);
+      if (egress === "off") {
+        expect(names).toEqual(CATALOGUE.map((r) => r[0]).filter((n) => !EGRESS.includes(n)));
+        expect(names).toHaveLength(32);
+      } else expect(names).toEqual(CATALOGUE.map((r) => r[0]));
+    }
   });
 
   it("T-MCP-04 measurement: the tools/list wire size and its model-facing part (D062: name + description + inputSchema)", async () => {
@@ -161,17 +190,18 @@ describe("MS21b MCP protocol surface", () => {
         0,
       );
     const model = facing(tools);
-    const writes = facing(tools.slice(13));
+    const writes = facing(tools.slice(13, 32));
+    const egress = facing(tools.slice(32));
     const outputs = tools.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t.outputSchema ?? {})), 0);
-    // recorded in BUILD-LOG §MS21b / §MS21c; regression guards, not budgets — D062: the ~8k-token budget (≈ 32 KB)
+    // recorded in BUILD-LOG §MS21b / §MS21c / §MS21d; regression guards, not budgets — D062: the ~8k-token budget (≈ 32 KB)
     // applies to the model-facing part
     process.stdout.write(
       `[T-MCP-04] tools/list (${tools.length} tools): wire ${wire} bytes ≈ ${Math.round(wire / 4)} tokens; ` +
-        `model-facing ${model} bytes ≈ ${Math.round(model / 4)} tokens (write tools ${writes}); output schemas ${outputs}\n`,
+        `model-facing ${model} bytes ≈ ${Math.round(model / 4)} tokens (write tools ${writes}, egress tools ${egress}); output schemas ${outputs}\n`,
     );
-    expect(tools).toHaveLength(32);
+    expect(tools).toHaveLength(37);
     expect(wire).toBeGreaterThan(10_000);
-    expect(wire).toBeLessThan(200_000);
+    expect(wire).toBeLessThan(250_000);
     expect(model).toBeLessThan(32_768);
   });
 
@@ -221,6 +251,15 @@ describe("MS21b MCP protocol surface", () => {
     // no backup restore, dataset / OSM removal, import undo or outreach delete in any spelling
     for (const n of ["backup_restore", "datasets_remove", "osm_remove", "import_undo", "outreach_delete"])
       expect(names).not.toContain(n);
+    // MS21d: the egress tools cannot reach a D056 exclusion through an argument (no mode, opt-in, endpoint or
+    // provider): their only inputs are the plan token and the wait, and `plan discover` has no `mode`
+    const tools = (await c.listTools()).tools;
+    for (const n of EGRESS) {
+      const t = tools.find((x) => x.name === n) as Tool;
+      expect(Object.keys(t.inputSchema.properties as object), n).toEqual(["planToken", "waitMs"]);
+    }
+    const planSchema = (tools.find((x) => x.name === "plan") as Tool).inputSchema;
+    expect(propertyNames(planSchema).some((p) => /\/(mode|endpoint|provider|optIn|enabled)$/.test(p))).toBe(false);
   });
 
   it("T-MCP-22 no input or output schema property can carry a secret value; app_status reports presence only", async () => {

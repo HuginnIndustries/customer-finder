@@ -1,17 +1,20 @@
-// A05 spec-M51 mcp/operations — the shell's operation table (§7.5, D055), as far as MS21c needs it for `csv_import`
-// (the only local write tool that runs as an operation):
-// - an operation started by a tool call is tracked here with its write-slot hold; the hold is released when the
-//   operation settles (§4: the slot stays open "for the operation's whole run");
+// A05 spec-M51 mcp/operations — the shell's operation table (§7.5, D055; spec-R271): every operation a tool call starts —
+// `csv_import` (MS21c) and the five egress tools (MS21d) — is tracked here:
+// - an operation is tracked with its write-slot hold; the hold is released when the operation settles (§4: the slot
+//   stays open "for the operation's whole run");
 // - `wait(id, waitMs)` returns the `OperationState` once the operation settles or when `waitMs` passes
 //   (`status: "running"`); the table outlives the write slot's App, so finished states stay readable (1 h, ≤ 50
 //   finished entries, spec-R145 parity; running entries are never dropped);
 // - `cancel(id)` aborts a running operation (`operation_cancel`; cancelling the call that started it does the same);
-// - `cancelAll()` at shutdown (§3).
-// MS21d hook: the egress tools register their operations here the same way, and `operation_get` / `operation_cancel`
-// already read this table. Plan tokens, consent and `followUpPlanToken` are MS21d's.
+// - `cancelAll()` at shutdown (§3);
+// - MS21d: while a caller waits with a progress listener (a request that carried a `progressToken`), the operation's
+//   progress events reach it (`notifications/progress`); at settle an operation may mint a `followUpPlanToken` (the
+//   §7.3 second consent round of an oversized dataset / OSM download) and compute its result attribution (§5) while
+//   its App is still open.
 import type { OperationReport } from "../domain/model/index.js";
 import type { OperationResult, ProgressEvent } from "../services/operations/index.js";
 import { OperationError } from "./envelope.js";
+import type { Attribution } from "./schemas.js";
 
 export const KEEP_FINISHED_MS = 3_600_000;
 export const MAX_FINISHED = 50;
@@ -28,6 +31,8 @@ export interface OperationState {
   progress: { event: string; data: Record<string, unknown> | null }[];
   report?: OperationReport;
   value?: unknown;
+  /** §7.3: the single-use token of the confirmed re-run when the operation ended `needs_confirmation`. */
+  followUpPlanToken?: string;
 }
 
 export interface TrackedOperation {
@@ -38,8 +43,14 @@ export interface TrackedOperation {
   cancel(): boolean;
   /** The operation's progress events so far (read while its App is open). */
   events(): readonly ProgressEvent[];
+  /** Subscribes to further progress events (the App's OperationManager); returns the unsubscribe. */
+  subscribe?(cb: (e: ProgressEvent) => void): () => void;
   /** Shapes the value for the client (e.g. caps id lists); identity by default. */
   shapeValue?: (value: unknown) => unknown;
+  /** At settle, before the slot hold is released: the follow-up plan token of a `needs_confirmation` result. */
+  followUp?: (result: OperationResult<unknown>) => string | undefined;
+  /** At settle, before the slot hold is released: the §5 attribution of the (raw) value. */
+  attribution?: (value: unknown) => Attribution[];
 }
 
 interface Entry {
@@ -47,6 +58,7 @@ interface Entry {
   state: OperationState;
   settled: Promise<void>;
   finishedAt: number | null;
+  attribution: Attribution[];
 }
 
 function progressOf(events: readonly ProgressEvent[]): OperationState["progress"] {
@@ -75,24 +87,31 @@ export class OperationTable {
   /** Tracks a started operation; `onSettled` runs once it settles (the write-slot hold's release). */
   track(op: TrackedOperation, onSettled: () => void): OperationState {
     const state: OperationState = { operationId: op.operationId, kind: op.kind, status: "running", progress: [] };
-    const entry: Entry = { op, state, finishedAt: null, settled: Promise.resolve() };
-    entry.settled = op.done.then(
-      (r) => {
+    const entry: Entry = { op, state, finishedAt: null, settled: Promise.resolve(), attribution: [] };
+    entry.settled = op.done
+      .then((r) => {
         state.progress = progressOf(op.events());
-        state.status = r.report.status;
         state.report = r.report;
         if (r.value !== undefined) state.value = op.shapeValue ? op.shapeValue(r.value) : r.value;
+        try {
+          const follow = op.followUp?.(r);
+          if (follow) state.followUpPlanToken = follow;
+          if (r.value !== undefined && op.attribution) entry.attribution = op.attribution(r.value);
+        } catch {
+          // attribution / follow-up are best effort: the report stands either way
+        }
+        // the status flips last, so a waiter never sees a final status without its report / value / follow-up
+        state.status = r.report.status;
+      })
+      .catch(() => {
+        // `done` never rejects (OperationManager contract); the hold is released whatever happens
+        state.status = "failed";
+      })
+      .finally(() => {
         entry.finishedAt = this.#now();
         onSettled();
         this.#prune();
-      },
-      () => {
-        // `done` never rejects (OperationManager contract); release the hold whatever happens
-        state.status = "failed";
-        entry.finishedAt = this.#now();
-        onSettled();
-      },
-    );
+      });
     this.#entries.set(op.operationId, entry);
     this.#prune();
     return this.#snapshot(entry);
@@ -110,12 +129,33 @@ export class OperationTable {
     return e ? this.#snapshot(e) : null;
   }
 
-  /** Waits up to `waitMs` (wall time) for the operation to settle; `signal` only stops the wait. */
-  async wait(id: string, waitMs: number, signal?: AbortSignal): Promise<OperationState | null> {
+  /** The §5 attribution of a finished operation's value (empty while running or when it has none). */
+  attribution(id: string): Attribution[] {
+    return structuredClone(this.#entries.get(id)?.attribution ?? []);
+  }
+
+  /**
+   * Waits up to `waitMs` (wall time) for the operation to settle; `signal` only stops the wait. `onProgress` receives
+   * the progress events that arrive during the wait (a request with a `progressToken`).
+   */
+  async wait(
+    id: string,
+    waitMs: number,
+    signal?: AbortSignal,
+    onProgress?: (e: ProgressEvent) => void,
+  ): Promise<OperationState | null> {
     this.#prune();
     const e = this.#entries.get(id);
     if (!e) return null;
     if (e.state.status === "running" && waitMs > 0 && !signal?.aborted) {
+      let unsubscribe: (() => void) | undefined;
+      if (onProgress && e.op.subscribe) {
+        try {
+          unsubscribe = e.op.subscribe(onProgress);
+        } catch {
+          unsubscribe = undefined;
+        }
+      }
       await new Promise<void>((resolve) => {
         const t = setTimeout(done, waitMs);
         t.unref?.();
@@ -128,6 +168,7 @@ export class OperationTable {
         }
         void e.settled.then(done);
       });
+      unsubscribe?.();
     }
     return this.#snapshot(e);
   }
@@ -147,6 +188,18 @@ export class OperationTable {
   /** Running operations (tests, shutdown). */
   get running(): number {
     return [...this.#entries.values()].filter((e) => e.state.status === "running").length;
+  }
+
+  /** Every entry the table holds (tests: the bounds). */
+  get size(): number {
+    this.#prune();
+    return this.#entries.size;
+  }
+
+  /** Snapshots of every entry, oldest first (tests: an operation whose starting call was cancelled). */
+  states(): OperationState[] {
+    this.#prune();
+    return [...this.#entries.values()].map((e) => this.#snapshot(e));
   }
 
   #prune(): void {
