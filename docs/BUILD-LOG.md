@@ -1565,3 +1565,142 @@ lifecycle scripts at all. The one-line install of the README (clone → frozen p
    known no-op scripts ran (`@google/genai preinstall`, `protobufjs postinstall`), no compiler ran, and `--version`
    and `serve` + launch + `/api/v1/session` passed.
 
+
+## MS21a — (A05) Service gaps: field edit, note append, created_via, merge, plan destinations, evidence URLs
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §9.1–§9.6, §10 and the §4 busy
+message (D057, D061). Branch `feat/mcp-server`, three commits, each with `pnpm check` green. No new dependency; the
+MCP shell (MS21b–d) and the web UI additions (MS21d) are not part of this milestone.
+
+**What was built**
+
+- **§9.1 field edit (spec-R275).** `PipelineService.patch(id, input, {editor, evidenceUrl})` accepts `mainEmail`
+  (`normaliseEmail`; invalid → 422 on `mainEmail`), `mainPhone` (trimmed, ≤ 100) and `address` (≤ 500). Every field
+  the patch changes gets `field_sources[key] = editor` (`manual` default, `agent`); a field cleared to null loses its
+  entry; the dedupe key is never recomputed. Read and write now run in one store transaction. This fixes V10: an
+  edited OSM value stops counting as ODbL in the export notice and `excludeOsmValues` no longer blanks it.
+- **§9.2 note append (spec-R276).** `PipelineService.appendNote(id, text, editor)`: one transaction, `\n\n` separator
+  (none when the note is empty), text 1…5 000, a result over 10 000 refused with 422 and never truncated, trashed → 409.
+- **§9.3 `created_via` (spec-R277).** Migration `0003_created_via.sql` (schema 3) adds
+  `created_via TEXT NOT NULL DEFAULT 'app' CHECK (created_via IN ('app','agent'))` to `contacts`, `outreach` and
+  `prospects` by `ADD COLUMN`; the pre-migration backup is the existing `openSqlite` one. Row types, repos (insert +
+  select), `ContactsService.add(…, {createdVia})`, `OutreachService.save(…, {createdVia})` and
+  `PipelineService.create(…, {createdVia})`. `contacts.csv` gains `created_via` as its last column; the JSON export
+  carries it in `prospects[]`, `contacts[]` and `outreach[]`.
+- **§9.4 merge (spec-R278, spec-M52 `services/merge`, layer S0).** `MergeService.merge(keepId, mergeId, {dryRun,
+  editor})`, wired as `app.merge` (and in the testkit services). One transaction: contacts move with the stored
+  `contactDedupeKey` dedupe (a duplicate fills the keeper contact's nulls by the `upsertContacts` rule, its drafts are
+  re-pointed, then it is deleted), the primary rule, outreach of every status, sources insert-or-ignore on
+  `(prospect_id, url)`, record links as `merged`, null keeper fields filled with the loser's `field_sources` entries,
+  differing values reported as `conflicts`, the notes (`Merged from #id (name):\n…`, 10 000 refusal), the loser's note
+  `Merged into #k`, the loser trashed. New store methods: `prospects.moveSources / moveRecords`, `contacts.move`,
+  `outreach.moveAll / repointContact`.
+- **§9.5 plan destinations (spec-R279).** Pure `planDestinations` in `domain/planner`; `DiscoveryPlan.destinations`
+  (`{host, egressClass, purpose, maxRequests, sends}`) from the config in force: sources mode → the opted-in Overpass
+  host (class 2), `npiregistry.cms.hhs.gov` (3), the search provider when enrichment searches are planned (3) and
+  `prospect websites (hosts known at run time)` when fetches are planned (1); web mode → search provider, LLM provider
+  (2), prospect websites; AI-knowledge → LLM provider. The CLI `plan` prints them; `POST /api/v1/discovery/plan`
+  returns them (`PlanDestination` in `api-types`). Host constants moved to `domain/model` (`SEARCH_PROVIDER_ORIGINS`,
+  `NPI_REGISTRY_HOST`, `LLM_PROVIDER_HOSTS`); `adapters/search` and `adapters/npi-registry` re-export them, so the
+  services never import an adapter.
+- **§9.6 evidence URLs (spec-R282).** `PipelineService.addEvidence(prospectId, url, fields)`: a `prospect_sources` row
+  `kind 'page'`, `provider 'agent'`, `title` = the field names, insert-or-ignore per URL, a valid http(s) URL of at most
+  2 000 characters (website normalisation). `patch` and `create` take the same `evidenceUrl` option, written in their
+  transaction (for MS21c's `prospects_update` / `prospects_create`).
+- **§10 CLI.** `edit <id> [--name|--type|--location|--description|--website|--email|--phone|--address ..]`,
+  `note <id> --append "<text>"` (the replace form stays), `outreach add <prospect-id> [--subject ..] (--body .. |
+  --body-file <file>) [--contact <cid>]` (origin `manual`, `created_via app`), `merge <keep-id> <merge-id> [--dry-run]
+  [--yes]` (confirmed, spec-R189; `--json` prints the report). Help text comes from the command table.
+- **§10 HTTP API.** `PATCH /api/v1/prospects/:id` takes the new fields (editor `manual`);
+  `POST /api/v1/prospects/:id/notes/append {text}`; `POST /api/v1/prospects/:id/merge {mergeId, dryRun}` (`:id` is the
+  keeper). `MergeReport`, `PlanDestination` and `CreatedVia` are exported from `api-types`.
+- **§4 busy message.** `lockBusyMessage` names the holder's mode — "customer-finder serve (pid N) holds the data
+  directory — stop it or use the web app", with `cli`, `mcp` and unknown-mode variants — and `operation_busy` details
+  carry `{pid, mode}`.
+
+**Files.** New: `src/services/merge/index.ts`, `src/adapters/sqlite/migrations/0003_created_via.sql`,
+`test/integration/a05-service-gaps.test.ts`, `test/integration/a05-merge-plan.test.ts`, `test/cli/a05-cli.test.ts`.
+Changed: `src/domain/{model,planner,text}/index.ts`, `src/ports/store.ts`, `src/adapters/sqlite/repos.ts`,
+`src/adapters/{search,npi-registry}/index.ts`, `src/adapters/system/instance-lock.ts` (comment),
+`src/services/{pipeline,contacts,outreach,export,discovery}/index.ts`, `src/app/{container,lock}.ts`,
+`src/cli/commands/{pipeline,discovery}.ts`, `src/server/{api-types.ts,routes/pipeline.ts}`, `test/arch/rings.ts`
+(`merge: 0`), `test/testkit/services.ts`, `docs/architecture.md` (S0 list), tests that pinned the old busy text
+(T-CLI-05, T-SRV-09), the dist file list (T-REL-01) and the web fixtures (`createdVia`, `destinations`).
+
+**Tests added.** `a05-service-gaps.test.ts`: T-PIPE-09, T-LIC-08, T-PIPE-10, T-PIPE-11, T-DB-08, T-OUT-10 (service
+half), T-EXP-08, the busy message. `a05-merge-plan.test.ts`: T-MRG-01 (preconditions), T-MRG-02 (contact dedupe +
+draft re-pointing + primary rule, three cases), T-MRG-03 (outreach / sources / records), T-MRG-04 (fill + conflicts),
+T-MRG-05 (notes, 10 000 refusal, loser trashed as a shell), T-MRG-06 (dryRun writes nothing and reports the same;
+rollback on a mid-transaction fault; busy → `operation_busy`), T-DISC-24 ×3 (sources mode per opt-in; web / AI /
+openai_compatible; host constants vs. the adapters and pi-ai 1.0.4's provider `baseUrl`s). `a05-cli.test.ts`: T-CLI-09
+(edit, note, outreach add incl. T-OUT-10's CLI half, merge) and T-DISC-24 (CLI). `server.test.ts`: the A05 routes
+(PATCH fields, `notes/append`, merge dry run + merge, CSRF 403) and T-DISC-24 (API). Three merge mutants (no promote,
+no draft re-pointing, no source move) were checked to be killed by T-MRG-02 / -03 / -06.
+
+**Interpretations**
+
+1. *`field_sources` keys* use the snake_case convention of discovery and the export (`main_email`, `main_phone`,
+   `calendar_feed_url`, …; `FIELD_SOURCE_KEYS` in `domain/model`). `notes` is a field the patch changes, so it gets an
+   entry too (also from `appendNote` and merge); `status` is workflow state with no source and gets none. An unchanged
+   value keeps its entry; a blank string clears like `null`.
+2. *`create` normalises `mainEmail` too* (same rule as the patch), so a manual add with an invalid email is now a 422
+   where it was stored verbatim before. Done for consistency between add and edit (and for `prospects_create`).
+3. *`appendNote`* refuses whitespace-only text; a whitespace-only existing note counts as empty (no separator).
+   Lengths are UTF-16 units, as the existing zod `max(10_000)` on `notes`.
+4. *Evidence titles* are the field names as the caller passes them (the MCP schema's camelCase names), joined with
+   ", " and capped at 500 characters; a schemeless URL is upgraded to `https://` by the website normalisation. The
+   `evidenceUrl` option on `patch` / `create` goes beyond the task's `addEvidence` so MS21c can store it in the same
+   transaction; for `create` the title is the given fields.
+5. *`prospects.csv` is unchanged*: §9.3 names `contacts.csv` and the JSON arrays; prospects get `created_via` in the JSON
+   export only.
+6. *Merge layering.* Spec-M52 is S0 ("store + domain only"), and an S0 service may not import `operations` (also S0;
+   T-ARCH-01 allows strictly lower layers only). So the busy check is an injected `busy(prospectId)` predicate; the
+   container wires it to `ops.isLocked(prospectLock(id))`. Merge stays at S0 as specified.
+7. *Merge details.* Moved record links are always `merged`, also when the keeper has no primary (the literal §9.4
+   rule; it also keeps a merged CSV record from becoming a primary that a later CSV undo would treat as "created by
+   this import"). A keeper without a primary contact takes the loser's primary, also when that person was folded into
+   a keeper contact. A loser without notes still leaves `Merged from #id (name)` (no colon). `name` and `type` are
+   compared like the other fields, so a different name is a reported conflict. The keeper's and the loser's
+   `field_sources.notes` become the editor. Loser sources whose URL the keeper already has are dropped (the keeper's
+   row wins), so the trashed loser really is an empty shell. The dry run only reads (no transaction), so `merge
+   --dry-run` runs with read access; the 10 000 refusal also applies to a dry run. The report adds `dryRun` and
+   `warnings` (the restore notice §9.4 says the dry run shows) to the §9.4 signature; busy errors carry
+   `details.prospectId`.
+8. *"cancel" in the T-MRG row* is read as: a merge that fails before commit leaves both prospects untouched (T-MRG-06
+   injects a fault in the trash step) and a declined CLI confirmation writes nothing (T-CLI-09).
+9. *Destinations.* Prospect websites are listed in web mode as well, because the web-mode estimate also plans homepage
+   fetches (the task text named them for sources mode only). Hosts are `URL.host`, so a configured endpoint keeps a
+   non-default port (`192.168.1.20:8080`). Overpass `maxRequests` = 1 status preflight + min(`onlineSourceQueries`, 3
+   attempts); NPI = min(`onlineSourceQueries`, tiles × 6); both share one budget at run time, so each is a per-host
+   upper bound. A provider that is not configured is left out: such a run is refused before any call (spec-R030,
+   R112), and the CLI then prints `destinations: none`.
+10. *Busy wording* for the non-`serve` holders is ours: "another customer-finder command (pid N) … wait for it to
+    finish or stop it", "the customer-finder MCP server (pid N) holds the data directory for an agent's write …".
+11. *CLI.* `outreach add` needs exactly one of `--body` / `--body-file` (the usage's grouping); the body is capped at the
+    HTTP route's 50 000 characters; a UTF-8 BOM is stripped; an unreadable file is a usage error (exit 2). `edit`
+    needs at least one flag, and an empty value clears the field. `merge` validates with a dry run before it asks, so a
+    404 / 409 / busy never prompts.
+12. *HTTP.* The editor is fixed by the shell (`manual`); a body `editor` field is refused by the strict schema (422).
+
+**Observation (not changed).** `SourcesService.plan` passes `searchConfigured: cfg.search.provider !== null`, but the
+provider is `"none"`, never `null`, so sources-mode estimates always count `enrichmentLookups` searches. The
+destinations skip the search host when the provider is `none`; fixing the estimate would change existing estimates
+and confirmation thresholds, so it is left for the owner.
+
+**§4 open cost (measured as A05 asks for MS21a).** Local Fedora 44 machine, Node 22.22.3, built `dist/`, temp
+`CUSTOMER_FINDER_HOME` with the file secret backend (the keychain was not touched): module import of the container
+≈ 180 ms once per process; the first `createApp({access: "read"})` ≈ 9 ms; warm per-call open median **1.2 ms** (p90
+1.5 ms, 35 runs) and open + list(50) + close 1.5 ms. Far inside the 150 ms budget, so no cached App is needed. The CI
+runner and keychain-backend numbers are still to be taken in MS21b / MS21e.
+
+**Verification**
+
+- `pnpm check`: biome clean, both `tsc` passes clean, **613 passed, 4 skipped** (MS21a start: 589 + 4).
+- `pnpm build`: green; `dist/adapters/sqlite/migrations/0003_created_via.sql` and `dist/services/merge/` present.
+- Manual run of the built CLI against a temp `CUSTOMER_FINDER_HOME` (file secret backend, seeded through the
+  container): `edit 1 --email … --phone …`, `note 1 --append …`, `outreach add 2 … --body-file … --contact 1`,
+  `merge 1 2` (refused without `--yes`, exit 2), `merge 1 2 --dry-run`, `merge 1 2 --yes`, `show 1`, `plan … --mode
+  ai-knowledge`, `export contacts --csv` (trailing `created_via`); `user_version` 3.
+
+**Not done here (by plan):** the MCP shell, tools, consent and operations (MS21b–d), the web edit fields and merge
+dialog (MS21d), README / privacy / CHANGELOG (MS21e).

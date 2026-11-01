@@ -10,8 +10,8 @@ import type { SourceStatement as SourceStatement_ } from "../services/sources/in
 
 export type { SecretsStatus } from "../app/container.js";
 export type { Suggestion } from "../domain/decode/index.js";
-export type { OperationReport, ProspectProvenance, ProspectStatus } from "../domain/model/index.js";
-export type { Estimate, TypeCoverage } from "../domain/planner/index.js";
+export type { CreatedVia, OperationReport, ProspectProvenance, ProspectStatus } from "../domain/model/index.js";
+export type { Estimate, PlanDestination, TypeCoverage } from "../domain/planner/index.js";
 export type {
   ContactRow,
   ImportRunRow,
@@ -26,6 +26,7 @@ export type { CsvImportValue, CsvPreview, DbMatch, UndoResult } from "../service
 export type { DiscoveryPlan, DiscoveryValue } from "../services/discovery/index.js";
 export type { AttributionEntry } from "../services/export/index.js";
 export type { ResolveValue } from "../services/geocode/index.js";
+export type { MergeReport } from "../services/merge/index.js";
 export type { OperationInfo, ProgressEvent } from "../services/operations/index.js";
 export type { GeneratedDraft } from "../services/outreach/index.js";
 export type { ProspectDetail } from "../services/pipeline/index.js";
