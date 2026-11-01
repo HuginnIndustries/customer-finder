@@ -49,6 +49,12 @@ export interface PatchOptions {
 export interface CreateOptions {
   /** spec-R277: `app` (default) or `agent`. */
   createdVia?: CreatedVia;
+  /**
+   * A05 §8.2 (MS21c): who supplied the values. When set, every given sourced field gets `field_sources[field] =
+   * editor` (spec-R275's rule at insert); the MCP shell passes `agent`, so an agent-planted website is flagged by
+   * `plan` (§7.4, §11 T3) like an agent-edited one. Unset (CLI, web): `field_sources` stays empty, as before.
+   */
+  editor?: FieldEditor;
   /** spec-R282: stored as a `page` source titled with the given fields, in the same transaction. */
   evidenceUrl?: string | null;
 }
@@ -417,25 +423,38 @@ export class PipelineService {
     }
     const dedupeKey = resolved.key;
     const at = this.deps.clock.nowIso();
+    const values = {
+      name: p.name.trim(),
+      type: p.type,
+      location,
+      description: blank(p.description),
+      eventName: blank(p.eventName),
+      eventDate,
+      eventDateText: blank(p.eventDateText),
+      website,
+      calendarFeedUrl: normaliseUrlField(p.calendarFeedUrl, "calendarFeedUrl", FEED_INVALID_MESSAGE),
+      mainEmail,
+      mainPhone: blank(p.mainPhone),
+      address: blank(p.address),
+      notes: p.notes ?? null,
+    };
+    // the given fields (a defaulted `type` is not given) carry the editor, when the shell names one (MS21c)
+    const given = Object.keys(input as Record<string, unknown>);
+    const fieldSources =
+      opts.editor === undefined
+        ? {}
+        : (editedFieldSources(
+            {},
+            Object.entries(values).filter(([k, v]) => v !== null && given.includes(k)),
+            editorOf(opts.editor),
+          ) ?? {});
     const id = this.deps.store.transaction((tx) => {
       const newId = tx.prospects.insertIfNew(
         {
-          name: p.name.trim(),
-          type: p.type,
-          location,
-          description: blank(p.description),
-          eventName: blank(p.eventName),
-          eventDate,
-          eventDateText: blank(p.eventDateText),
-          website,
-          calendarFeedUrl: normaliseUrlField(p.calendarFeedUrl, "calendarFeedUrl", FEED_INVALID_MESSAGE),
-          mainEmail,
-          mainPhone: blank(p.mainPhone),
-          address: blank(p.address),
+          ...values,
           provenance: "manual",
-          fieldSources: {},
+          fieldSources,
           searchRunId: null,
-          notes: p.notes ?? null,
           dedupeKey,
           createdVia,
         },

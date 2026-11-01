@@ -1,0 +1,919 @@
+// A05 spec-M51 mcp/write-tools — the 19 local write tools of §8.2 (MS21c), listed after the read tools in this order:
+// prospects_set_status, prospects_create, prospects_update, notes_append, notes_replace, contacts_add,
+// contacts_update, contacts_remove, contacts_set_primary, outreach_save, outreach_update, outreach_mark,
+// prospects_merge, prospects_trash, prospects_restore, records_promote, csv_import, export, operation_cancel.
+// - **No network** (T-MCP-13): every tool is a local service call; `openWorldHint` false, `readOnlyHint` false;
+//   `destructiveHint` on notes_replace, contacts_remove, prospects_merge, prospects_trash; `idempotentHint` per §8.2.
+// - **Access** (§4, D051): the shared write slot (lock per call, shared by parallel calls of this process; another
+//   holder → `operation_busy`, exit 4) — except `export` (a read App; it writes a file only), a merge `dryRun` (read
+//   App, like the CLI's `merge --dry-run`), the `csv_import` dry run (read App, like `import csv --dry-run`) and
+//   `operation_cancel` (no App: the shell's operation table).
+// - **Batches** (§5, D053): `{items: [...]}` (or an id list) up to the §8.2 cap; one service call — its own
+//   transaction — per item; per-item results `{index, ok, value | error}` + `succeeded` / `failed`. Only a failure of
+//   the whole call is `isError`: invalid arguments (any item failing the schema), over the cap, a rolling limit, a busy
+//   lock, an internal error outside the items.
+// - **Agent marking** (§9.1, §9.3): every write passes editor `agent` (field_sources) and createdVia `agent` (rows);
+//   evidence URLs per item on prospects_update / prospects_create (§9.6).
+// - **Rolling destructive cap** (§11 T4, D058): trash, merge (not dry runs), contacts_remove and notes_replace reserve
+//   their items in `shell.limits` before the slot is touched; failed items are given back.
+// - Results that echo stored rows list their free-text fields in `untrusted` and carry the export's `attribution`.
+import { z } from "zod";
+import type { App } from "../app/container.js";
+import { CSV_TARGETS } from "../domain/csv-import/index.js";
+import { PROSPECT_STATUSES, ServiceError } from "../domain/model/index.js";
+import type { ProspectRow } from "../ports/store.js";
+import { type HeaderMapping, validateMapping } from "../services/csv-import/index.js";
+import type { ExportNotice } from "../services/export/index.js";
+import { errorBody } from "./envelope.js";
+import { csvImportFile, EXPORT_FILENAME, writeExportFile } from "./files.js";
+import { operationOutcome } from "./operations.js";
+import {
+  type Attribution,
+  type BatchData,
+  type BatchItemResult,
+  batchSchema,
+  ContactRowSchema,
+  CsvMatchSchema,
+  CsvPreviewSchema,
+  contactRow,
+  csvPreview,
+  ExportResultSchema,
+  headerMapping,
+  IdSchema,
+  MergeReportSchema,
+  mergeReport,
+  OperationStateSchema,
+  OutreachRowSchema,
+  outreachRow,
+  ProspectSummarySchema,
+  prospectSummary,
+} from "./schemas.js";
+import {
+  CONTACT_TEXT,
+  OPERATION_UNTRUSTED,
+  OUTREACH_TEXT,
+  prospectsAttribution,
+  type ToolAnnotationFlags,
+  type ToolContext,
+  type ToolOutput,
+  type ToolSpec,
+  tool,
+  UNKNOWN_OPERATION_MESSAGE,
+  under,
+} from "./tools.js";
+
+// ---------------------------------------------------------------- annotations (§8.2)
+
+const W: ToolAnnotationFlags = {
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+};
+const W_I: ToolAnnotationFlags = { ...W, idempotentHint: true };
+const W_D: ToolAnnotationFlags = { ...W, destructiveHint: true };
+const W_DI: ToolAnnotationFlags = { ...W, destructiveHint: true, idempotentHint: true };
+
+// ---------------------------------------------------------------- the batch runner (§5)
+
+interface BatchOptions<T, V> {
+  /** `write` (default): the write slot; `read`: a read-only App (dry runs). */
+  access?: "write" | "read";
+  /** Counts every item against the rolling destructive cap (§11 T4). */
+  destructive?: boolean;
+  /** One item: its own service call (and transaction). A throw is that item's error. */
+  each(app: App, item: T): V;
+  attribution?(app: App, values: readonly V[]): Attribution[];
+}
+
+async function batch<T, V>(
+  ctx: ToolContext,
+  items: readonly T[],
+  o: BatchOptions<T, V>,
+): Promise<ToolOutput<BatchData<V>>> {
+  // the destructive budget is reserved before the slot is touched (a refusal takes no lock), failures given back
+  const reservation = o.destructive ? ctx.shell.limits.reserveDestructive(items.length) : null;
+  let kept = 0;
+  try {
+    const exec = (app: App): ToolOutput<BatchData<V>> => {
+      const results: BatchItemResult<V>[] = [];
+      const values: V[] = [];
+      items.forEach((item, index) => {
+        try {
+          const value = o.each(app, item);
+          values.push(value);
+          results.push({ index, ok: true, value });
+        } catch (e) {
+          results.push({ index, ok: false, error: errorBody(e) });
+        }
+      });
+      kept = values.length;
+      return {
+        data: { results, succeeded: values.length, failed: items.length - values.length },
+        attribution: o.attribution && values.length > 0 ? o.attribution(app, values) : [],
+      };
+    };
+    return o.access === "read" ? await ctx.shell.read(exec) : await ctx.shell.write(exec);
+  } finally {
+    reservation?.settle(kept);
+  }
+}
+
+/** The export's attribution rule (spec-R253) over the prospects behind a result (trashed ones included). */
+function attributionOf(app: App, ids: Iterable<number>): Attribution[] {
+  const rows = [...new Set(ids)]
+    .map((id) => app.store.repos.prospects.get(id, { includeTrashed: true }))
+    .filter((p): p is ProspectRow => p !== null);
+  return prospectsAttribution(app, rows);
+}
+
+/** A list argument of ids (positive integers) of 1…max entries. */
+const ids = (max: number) => z.array(IdSchema).min(1).max(max);
+const items = <T extends z.ZodType>(item: T, max: number) => z.strictObject({ items: z.array(item).min(1).max(max) });
+const ostr = (max: number) => z.string().max(max).nullable().optional();
+const int = z.number().int();
+
+/** Item objects that need at least one of `keys` (an empty edit is an argument error, not a silent no-op). */
+function someOf<T extends z.ZodObject>(schema: T, keys: readonly string[], what: string) {
+  return schema.refine((v) => keys.some((k) => (v as Record<string, unknown>)[k] !== undefined), {
+    message: `Give at least one ${what}`,
+  });
+}
+
+const SUMMARY_TEXT = ["name", "location", "website", "mainEmail", "mainPhone"] as const;
+
+// ---------------------------------------------------------------- prospects_set_status
+
+const prospectsSetStatus = tool({
+  name: "prospects_set_status",
+  title: "Set prospect status",
+  description: "Moves up to 100 prospects to a pipeline status. Per-item results; a trashed prospect is refused.",
+  annotations: W_I,
+  cap: { path: "items", max: 100 },
+  input: items(z.strictObject({ id: IdSchema, status: z.enum(PROSPECT_STATUSES) }), 100),
+  data: batchSchema(z.strictObject({ id: int, status: z.enum(PROSPECT_STATUSES) })),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) => {
+        const p = app.pipeline.patch(it.id, { status: it.status }, { editor: "agent" });
+        return { id: p.id, status: p.status };
+      },
+    }),
+});
+
+// ---------------------------------------------------------------- prospects_create
+
+const CreateItem = z.strictObject({
+  name: z.string().trim().min(1).max(300),
+  type: z.string().min(1).max(40).optional(),
+  location: ostr(300),
+  description: ostr(5_000),
+  website: ostr(2_000),
+  mainEmail: ostr(300),
+  mainPhone: ostr(100),
+  address: ostr(500),
+  notes: ostr(10_000),
+  evidenceUrl: ostr(2_000),
+});
+
+const prospectsCreate = tool({
+  name: "prospects_create",
+  title: "Create prospects",
+  description:
+    "Adds up to 50 prospects you found (provenance manual, created by an agent). type is a types_list id (default other). evidenceUrl = the page backing the values. A website or name + location already in the pipeline is a per-item duplicate with details.existingId.",
+  annotations: W,
+  cap: { path: "items", max: 50 },
+  input: items(CreateItem, 50),
+  data: batchSchema(z.strictObject({ prospect: ProspectSummarySchema })),
+  untrusted: under("/results/*/value/prospect", SUMMARY_TEXT),
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) => {
+        const { evidenceUrl, ...fields } = it;
+        const p = app.pipeline.create(fields, {
+          createdVia: "agent",
+          editor: "agent",
+          ...(evidenceUrl ? { evidenceUrl } : {}),
+        });
+        return { prospect: prospectSummary(p) };
+      },
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospect.id),
+        ),
+    }),
+});
+
+// ---------------------------------------------------------------- prospects_update
+
+const UPDATE_FIELDS = [
+  "name",
+  "type",
+  "location",
+  "description",
+  "website",
+  "calendarFeedUrl",
+  "mainEmail",
+  "mainPhone",
+  "address",
+  "eventName",
+  "eventDate",
+  "eventDateText",
+] as const;
+
+const UpdateFields = z.strictObject({
+  name: z.string().trim().min(1).max(300).optional(),
+  type: z.string().min(1).max(40).optional(),
+  location: ostr(300),
+  description: ostr(5_000),
+  website: ostr(2_000),
+  calendarFeedUrl: ostr(2_000),
+  mainEmail: ostr(300),
+  mainPhone: ostr(100),
+  address: ostr(500),
+  eventName: ostr(300),
+  eventDate: ostr(10),
+  eventDateText: ostr(300),
+});
+
+const UpdateItem = z
+  .strictObject({ id: IdSchema, fields: UpdateFields, evidenceUrl: ostr(2_000) })
+  .refine((v) => Object.keys(v.fields).length > 0 || (v.evidenceUrl ?? null) !== null, {
+    message: "Give at least one field (or an evidenceUrl)",
+    path: ["fields"],
+  });
+
+const prospectsUpdate = tool({
+  name: "prospects_update",
+  title: "Edit prospect fields",
+  description:
+    "Edits fields of up to 100 prospects; null clears a field. Each changed field is marked as set by an agent. name overwrites the display name (the source name stays on the record links). evidenceUrl stores the page backing the edit. Status and notes have their own tools.",
+  annotations: W_I,
+  cap: { path: "items", max: 100 },
+  input: items(UpdateItem, 100),
+  data: batchSchema(z.strictObject({ prospect: ProspectSummarySchema, changed: z.array(z.enum(UPDATE_FIELDS)) })),
+  untrusted: under("/results/*/value/prospect", SUMMARY_TEXT),
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) => {
+        const before = app.store.repos.prospects.get(it.id, { includeTrashed: true });
+        const p = app.pipeline.patch(it.id, it.fields, {
+          editor: "agent",
+          ...(it.evidenceUrl ? { evidenceUrl: it.evidenceUrl } : {}),
+        });
+        const changed = UPDATE_FIELDS.filter(
+          (k) => it.fields[k] !== undefined && before !== null && before[k] !== (p as ProspectRow)[k],
+        );
+        return { prospect: prospectSummary(p), changed };
+      },
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospect.id),
+        ),
+    }),
+});
+
+// ---------------------------------------------------------------- notes_append / notes_replace
+
+const NoteResult = z.strictObject({ id: int, notesLength: int });
+const noteResult = (p: ProspectRow) => ({ id: p.id, notesLength: p.notes?.length ?? 0 });
+
+const notesAppend = tool({
+  name: "notes_append",
+  title: "Append to notes",
+  description:
+    "Appends text (≤ 5 000 characters) to the notes of up to 100 prospects, after a blank line. Atomic; refused when the note would pass 10 000 characters (never truncated).",
+  annotations: W,
+  cap: { path: "items", max: 100 },
+  input: items(z.strictObject({ id: IdSchema, text: z.string().min(1).max(5_000) }), 100),
+  data: batchSchema(NoteResult),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.items, { each: (app, it) => noteResult(app.pipeline.appendNote(it.id, it.text, "agent")) }),
+});
+
+const notesReplace = tool({
+  name: "notes_replace",
+  title: "Replace notes",
+  description:
+    "Replaces the whole note of up to 50 prospects (null clears it). Destructive: the old text is gone — prefer notes_append.",
+  annotations: W_DI,
+  cap: { path: "items", max: 50 },
+  input: items(z.strictObject({ id: IdSchema, notes: z.string().max(10_000).nullable() }), 50),
+  data: batchSchema(NoteResult),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      destructive: true,
+      each: (app, it) => noteResult(app.pipeline.patch(it.id, { notes: it.notes }, { editor: "agent" })),
+    }),
+});
+
+// ---------------------------------------------------------------- contacts
+
+const CONTACT_UNTRUSTED = under("/results/*/value", CONTACT_TEXT);
+
+const contactsAdd = tool({
+  name: "contacts_add",
+  title: "Add contacts",
+  description:
+    "Adds up to 100 contacts you found to prospects (provenance manual, created by an agent, unverified). sourceUrl = the http(s) page it came from. A contact with the same email or name is a per-item duplicate.",
+  annotations: W,
+  cap: { path: "items", max: 100 },
+  input: items(
+    z.strictObject({
+      prospectId: IdSchema,
+      name: z.string().trim().min(1).max(300),
+      title: ostr(300),
+      email: ostr(300),
+      phone: ostr(100),
+      notes: ostr(10_000),
+      sourceUrl: ostr(2_000),
+    }),
+    100,
+  ),
+  data: batchSchema(ContactRowSchema),
+  untrusted: CONTACT_UNTRUSTED,
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) =>
+        contactRow(
+          app.contacts.add(
+            it.prospectId,
+            {
+              name: it.name,
+              title: it.title ?? null,
+              email: it.email ?? null,
+              phone: it.phone ?? null,
+              notes: it.notes ?? null,
+            },
+            { createdVia: "agent", ...(it.sourceUrl ? { sourceUrl: it.sourceUrl } : {}) },
+          ),
+        ),
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospectId),
+        ),
+    }),
+});
+
+const CONTACT_FIELDS = ["name", "title", "email", "phone", "notes"] as const;
+
+const contactsUpdate = tool({
+  name: "contacts_update",
+  title: "Edit contacts",
+  description: "Edits up to 100 contacts; null clears a field (the name stays required).",
+  annotations: W_I,
+  cap: { path: "items", max: 100 },
+  input: items(
+    someOf(
+      z.strictObject({
+        contactId: IdSchema,
+        name: z.string().trim().min(1).max(300).optional(),
+        title: ostr(300),
+        email: ostr(300),
+        phone: ostr(100),
+        notes: ostr(10_000),
+      }),
+      CONTACT_FIELDS,
+      "field to edit",
+    ),
+    100,
+  ),
+  data: batchSchema(ContactRowSchema),
+  untrusted: CONTACT_UNTRUSTED,
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) => {
+        const { contactId, ...patch } = it;
+        return contactRow(app.contacts.update(contactId, patch));
+      },
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospectId),
+        ),
+    }),
+});
+
+const contactsRemove = tool({
+  name: "contacts_remove",
+  title: "Remove contacts",
+  description:
+    "Deletes up to 50 contacts (destructive, not undoable here). Their drafts stay, detached, with the recipient snapshot.",
+  annotations: W_D,
+  cap: { path: "contactIds", max: 50 },
+  input: z.strictObject({ contactIds: ids(50) }),
+  data: batchSchema(z.strictObject({ contactId: int, detachedDrafts: int })),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.contactIds, {
+      destructive: true,
+      each: (app, id) => {
+        const cur = app.store.repos.contacts.get(id);
+        const drafts = cur ? app.store.repos.outreach.listFor(cur.prospectId).filter((o) => o.contactId === id) : [];
+        app.contacts.delete(id);
+        return { contactId: id, detachedDrafts: drafts.length };
+      },
+    }),
+});
+
+const contactsSetPrimary = tool({
+  name: "contacts_set_primary",
+  title: "Set primary contact",
+  description: "Makes one contact the prospect's primary contact (exactly one primary afterwards).",
+  annotations: W_I,
+  input: z.strictObject({ contactId: IdSchema }),
+  data: z.strictObject({ contact: ContactRowSchema }),
+  untrusted: under("/contact", CONTACT_TEXT),
+  run: (a, { shell }) =>
+    shell.write((app) => {
+      const c = app.contacts.setPrimary(a.contactId);
+      return { data: { contact: contactRow(c) }, attribution: attributionOf(app, [c.prospectId]) };
+    }),
+});
+
+// ---------------------------------------------------------------- outreach
+
+const OUTREACH_UNTRUSTED = under("/results/*/value", OUTREACH_TEXT);
+
+const outreachSave = tool({
+  name: "outreach_save",
+  title: "Save drafts",
+  description:
+    "Saves up to 50 outreach drafts you wrote (origin manual, created by an agent, status drafted); contactId snapshots the recipient. Nothing is sent. Use outreach_brief first to write in the user's voice.",
+  annotations: W,
+  cap: { path: "items", max: 50 },
+  input: items(
+    someOf(
+      z.strictObject({
+        prospectId: IdSchema,
+        subject: ostr(1_000),
+        body: ostr(50_000),
+        contactId: IdSchema.nullable().optional(),
+        notes: ostr(10_000),
+        promptVersion: ostr(40),
+      }),
+      ["subject", "body"],
+      "of subject or body",
+    ),
+    50,
+  ),
+  data: batchSchema(OutreachRowSchema),
+  untrusted: OUTREACH_UNTRUSTED,
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) =>
+        outreachRow(
+          app.outreach.save(
+            it.prospectId,
+            {
+              subject: it.subject ?? null,
+              body: it.body ?? null,
+              contactId: it.contactId ?? null,
+              notes: it.notes ?? null,
+              promptVersion: it.promptVersion ?? null,
+              origin: "manual",
+            },
+            { createdVia: "agent" },
+          ),
+        ),
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospectId),
+        ),
+    }),
+});
+
+const outreachUpdate = tool({
+  name: "outreach_update",
+  title: "Edit drafts",
+  description: "Edits up to 50 outreach rows: subject and body of drafts only; notes on any row.",
+  annotations: W_I,
+  cap: { path: "items", max: 50 },
+  input: items(
+    someOf(
+      z.strictObject({ outreachId: IdSchema, subject: ostr(1_000), body: ostr(50_000), notes: ostr(10_000) }),
+      ["subject", "body", "notes"],
+      "field to edit",
+    ),
+    50,
+  ),
+  data: batchSchema(OutreachRowSchema),
+  untrusted: OUTREACH_UNTRUSTED,
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) => {
+        const { outreachId, ...patch } = it;
+        return outreachRow(app.outreach.update(outreachId, patch));
+      },
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospectId),
+        ),
+    }),
+});
+
+const MARKS = ["sent", "replied", "bounced"] as const;
+
+const outreachMark = tool({
+  name: "outreach_mark",
+  title: "Mark outreach",
+  description:
+    "Records what happened to up to 100 messages: drafted → sent, sent → replied or bounced. Marking only — nothing is ever sent.",
+  annotations: W,
+  cap: { path: "items", max: 100 },
+  input: items(z.strictObject({ outreachId: IdSchema, status: z.enum(MARKS) }), 100),
+  data: batchSchema(z.strictObject({ id: int, status: z.enum(MARKS), sentAt: z.string().nullable() })),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      each: (app, it) => {
+        const o = app.outreach.mark(it.outreachId, it.status);
+        return { id: o.id, status: it.status, sentAt: o.sentAt };
+      },
+    }),
+});
+
+// ---------------------------------------------------------------- prospects_merge / trash / restore
+
+const prospectsMerge = tool({
+  name: "prospects_merge",
+  title: "Merge duplicates",
+  description:
+    "Merges up to 10 duplicate pairs: mergeId's contacts, drafts, sources and record links move to keepId, keepId's empty fields are filled (differing values reported as conflicts), mergeId goes to the trash. Restoring it gives an empty shell, not an un-merge. dryRun: true reports and writes nothing.",
+  annotations: W_D,
+  cap: { path: "items", max: 10 },
+  input: z.strictObject({
+    items: z
+      .array(z.strictObject({ keepId: IdSchema, mergeId: IdSchema }))
+      .min(1)
+      .max(10),
+    dryRun: z.boolean().default(false),
+  }),
+  data: batchSchema(MergeReportSchema),
+  untrusted: ["/results/*/value/conflicts/*/kept", "/results/*/value/conflicts/*/dropped"],
+  run: (a, ctx) =>
+    batch(ctx, a.items, {
+      access: a.dryRun ? "read" : "write",
+      destructive: !a.dryRun,
+      each: (app, it) => mergeReport(app.merge.merge(it.keepId, it.mergeId, { dryRun: a.dryRun, editor: "agent" })),
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.flatMap((v) => [v.keepId, v.mergeId]),
+        ),
+    }),
+});
+
+const IdResult = z.strictObject({ id: int });
+
+const prospectsTrash = tool({
+  name: "prospects_trash",
+  title: "Move to trash",
+  description:
+    "Moves up to 25 prospects to the trash (reversible with prospects_restore; purging is not available here).",
+  annotations: W_D,
+  cap: { path: "ids", max: 25 },
+  input: z.strictObject({ ids: ids(25) }),
+  data: batchSchema(IdResult),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.ids, {
+      destructive: true,
+      each: (app, id) => {
+        app.trash.trash(id);
+        return { id };
+      },
+    }),
+});
+
+const prospectsRestore = tool({
+  name: "prospects_restore",
+  title: "Restore from trash",
+  description: "Brings up to 100 prospects back from the trash, status unchanged.",
+  annotations: W,
+  cap: { path: "ids", max: 100 },
+  input: z.strictObject({ ids: ids(100) }),
+  data: batchSchema(IdResult),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.ids, {
+      each: (app, id) => {
+        app.trash.restore(id);
+        return { id };
+      },
+    }),
+});
+
+// ---------------------------------------------------------------- records_promote
+
+const recordsPromote = tool({
+  name: "records_promote",
+  title: "Add records to the pipeline",
+  description:
+    "Turns up to 100 source records (records_search ids) into prospects, like the CLI's records add. type overrides the record's type. A record already behind a prospect is a per-item duplicate with details.existingId.",
+  annotations: W,
+  cap: { path: "recordIds", max: 100 },
+  input: z.strictObject({ recordIds: ids(100), type: z.string().min(1).max(40).optional() }),
+  data: batchSchema(z.strictObject({ recordId: int, prospectId: int })),
+  untrusted: [],
+  run: (a, ctx) =>
+    batch(ctx, a.recordIds, {
+      each: (app, recordId) => ({
+        recordId,
+        prospectId: app.sources.promote(recordId, a.type ? { type: a.type } : {}).prospectId,
+      }),
+      attribution: (app, vs) =>
+        attributionOf(
+          app,
+          vs.map((v) => v.prospectId),
+        ),
+    }),
+});
+
+// ---------------------------------------------------------------- csv_import
+
+/** The longest id lists a csv_import value carries (the counts are in the report). */
+export const CSV_VALUE_IDS_MAX = 200;
+
+function shapeCsvValue(v: unknown): unknown {
+  if (v === null || typeof v !== "object") return v;
+  const o = v as { created?: unknown; merged?: unknown };
+  const created = Array.isArray(o.created) ? o.created : [];
+  const merged = Array.isArray(o.merged) ? o.merged : [];
+  return {
+    ...v,
+    created: created.slice(0, CSV_VALUE_IDS_MAX),
+    merged: merged.slice(0, CSV_VALUE_IDS_MAX),
+    idsTruncated: created.length > CSV_VALUE_IDS_MAX || merged.length > CSV_VALUE_IDS_MAX,
+  };
+}
+
+const DUPLICATES = ["skip", "merge", "keep"] as const;
+
+const CsvImportInput = z
+  .strictObject({
+    path: z.string().min(1).max(4_096),
+    mapping: z.string().min(1).max(60).optional(),
+    map: z.partialRecord(z.enum(CSV_TARGETS), z.string().min(1).max(200)).optional(),
+    type: z.string().min(1).max(40).optional(),
+    typeColumn: z.string().min(1).max(200).optional(),
+    onDuplicate: z.enum(DUPLICATES).default("skip"),
+    saveMapping: z.string().min(1).max(60).optional(),
+    dryRun: z.boolean().default(true),
+    confirmReimport: z.boolean().optional(),
+    waitMs: z.number().int().min(0).max(100_000).default(25_000),
+  })
+  .refine((v) => v.type === undefined || v.typeColumn === undefined, {
+    message: "Use either type or typeColumn",
+    path: ["typeColumn"],
+  });
+
+const csvImport = tool({
+  name: "csv_import",
+  title: "Import a CSV list",
+  description:
+    "Imports a CSV file of organisations (≤ 50 MiB) with the CLI's rules. Default dryRun: true shows the first 20 rows, the suggested column mapping and rows matching existing prospects; nothing is imported. mapping = a saved mapping's name, map = {field: column} overrides; type (one type for all rows) or typeColumn. dryRun: false imports as an operation and waits up to waitMs (default 25 000) — past that it returns the running operationId for operation_get.",
+  annotations: W,
+  input: CsvImportInput,
+  data: z.discriminatedUnion("dryRun", [
+    z.strictObject({
+      dryRun: z.literal(true),
+      preview: CsvPreviewSchema,
+      mapping: z.record(z.string(), z.string()),
+      onDuplicate: z.enum(DUPLICATES),
+      matches: z.array(CsvMatchSchema),
+    }),
+    z.strictObject({ dryRun: z.literal(false), operation: OperationStateSchema }),
+  ]),
+  untrusted: [
+    "/preview/fileName",
+    "/preview/headers/*",
+    "/preview/rows/*/*",
+    "/preview/mapping",
+    "/preview/savedMapping/name",
+    "/mapping",
+    "/matches/*/name",
+    ...OPERATION_UNTRUSTED.map((p) => `/operation${p}`),
+  ],
+  async run(a, ctx) {
+    // the CLI's path rules before any App opens (§11 T6): an existing regular file of at most 50 MiB
+    const f = csvImportFile(a.path);
+    const file = { path: f.path, fileName: f.fileName };
+    const resolveMapping = async (app: App) => {
+      const preview = await app.csvImport.preview(file, ctx.signal);
+      let mapping: HeaderMapping = a.mapping
+        ? app.csvImport.mappingByName(a.mapping, preview.headers)
+        : { ...preview.mapping };
+      mapping = { ...mapping, ...(a.map ?? {}) };
+      if (a.typeColumn) mapping.type = a.typeColumn;
+      return { preview, mapping };
+    };
+    if (a.dryRun) {
+      return ctx.shell.read(async (app) => {
+        const { preview, mapping } = await resolveMapping(app);
+        const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
+        const warnings: string[] = [];
+        try {
+          validateMapping(mapping, preview.headers);
+        } catch (e) {
+          const fields = e instanceof ServiceError && e.fields ? e.fields.map((x) => `${x.path}: ${x.message}`) : [];
+          warnings.push([e instanceof Error ? e.message : String(e), ...fields].join(" — "));
+        }
+        if (a.type !== undefined && !app.catalogue.list().some((t) => t.id === a.type))
+          warnings.push(`Unknown type ${a.type}`);
+        warnings.push("Dry run — nothing was imported. Call again with dryRun: false to import.");
+        return {
+          data: {
+            dryRun: true as const,
+            preview: csvPreview(preview),
+            mapping: headerMapping(mapping),
+            onDuplicate: a.onDuplicate,
+            matches: matches.map((m) => ({ row: m.row, name: m.name, prospectId: m.prospectId, by: m.by })),
+          },
+          warnings,
+        };
+      });
+    }
+    // commit: the write slot, held through the operation (§4); the import runs as the existing csv_import operation
+    const started = await ctx.shell.write(async (app, lease) => {
+      const { mapping } = await resolveMapping(app);
+      const start = await app.csvImport.commit({
+        ...file,
+        mapping,
+        onDuplicate: a.onDuplicate,
+        ...(a.type ? { fixedType: a.type } : {}),
+        ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
+        ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
+      });
+      if (start.kind === "needs_confirmation") {
+        throw new ServiceError("needs_confirmation", `${start.message} (pass confirmReimport: true)`, {
+          details: { previousRunId: start.previousRunId },
+        });
+      }
+      const unpin = lease.hold();
+      return ctx.shell.operations.track(
+        {
+          operationId: start.operationId,
+          kind: "csv_import",
+          done: start.done,
+          cancel: () => app.ops.cancel(start.operationId),
+          events: () => app.ops.events(start.operationId),
+          shapeValue: shapeCsvValue,
+        },
+        unpin,
+      );
+    });
+    // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5)
+    const onAbort = () => ctx.shell.operations.cancel(started.operationId);
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    try {
+      const state = (await ctx.shell.operations.wait(started.operationId, a.waitMs, ctx.signal)) ?? started;
+      return { data: { dryRun: false as const, operation: operationOutcome(state) } };
+    } finally {
+      ctx.signal.removeEventListener("abort", onAbort);
+    }
+  },
+});
+
+// ---------------------------------------------------------------- export
+
+const EXPORT_WHAT = ["prospects_csv", "contacts_csv", "all_json", "prospect_json"] as const;
+
+const ExportInput = z
+  .strictObject({
+    what: z.enum(EXPORT_WHAT),
+    prospectId: IdSchema.optional(),
+    filename: z.string().regex(EXPORT_FILENAME),
+    includeTrashed: z.boolean().optional(),
+    excludeOsm: z.boolean().optional(),
+    bom: z.boolean().optional(),
+    overwrite: z.boolean().default(false),
+  })
+  .superRefine((v, c) => {
+    const csv = v.what.endsWith("_csv");
+    if (!v.filename.endsWith(csv ? ".csv" : ".json"))
+      c.addIssue({ code: "custom", path: ["filename"], message: `Use a .${csv ? "csv" : "json"} name for ${v.what}` });
+    if ((v.what === "prospect_json") !== (v.prospectId !== undefined))
+      c.addIssue({ code: "custom", path: ["prospectId"], message: "prospectId goes with prospect_json only" });
+    if (v.bom !== undefined && !csv) c.addIssue({ code: "custom", path: ["bom"], message: "bom is for CSV exports" });
+    if (v.excludeOsm !== undefined && v.what === "contacts_csv")
+      c.addIssue({ code: "custom", path: ["excludeOsm"], message: "excludeOsm does not apply to contacts_csv" });
+  });
+
+/** Every prospect an export covers (trashed ones with `includeTrashed`). */
+function exportedProspects(app: App, includeTrashed: boolean): ProspectRow[] {
+  const out: ProspectRow[] = [];
+  let before: { createdAt: string; id: number } | undefined;
+  for (;;) {
+    const page = app.store.repos.prospects.list({
+      trashed: includeTrashed ? "include" : "exclude",
+      limit: 500,
+      ...(before ? { before } : {}),
+    });
+    out.push(...page);
+    const last = page.at(-1);
+    if (page.length < 500 || !last) return out;
+    before = { createdAt: last.createdAt, id: last.id };
+  }
+}
+
+const exportTool = tool({
+  name: "export",
+  title: "Export to a file",
+  description:
+    "Writes prospects.csv-, contacts.csv- or JSON-style exports to <data dir>/exports/<filename> only (a bare name ending .csv / .json; an existing file needs overwrite: true). A CSV with OpenStreetMap values gets <file>.ATTRIBUTION.txt beside it; keep the licence notice when sharing.",
+  annotations: W,
+  input: ExportInput,
+  data: ExportResultSchema,
+  untrusted: [],
+  run: (a, { shell }) =>
+    shell.read((app) => {
+      const includeTrashed = a.includeTrashed === true;
+      const excludeOsmValues = a.excludeOsm === true;
+      const o = { includeTrashed, excludeOsmValues };
+      let body: string;
+      let notice: ExportNotice;
+      let attribution: Attribution[];
+      if (a.what === "prospects_csv" || a.what === "contacts_csv") {
+        const csvOpts = { ...o, bom: a.bom === true };
+        body = a.what === "prospects_csv" ? app.exporter.prospectsCsv(csvOpts) : app.exporter.contactsCsv(csvOpts);
+        // the CLI's notice rule: contacts.csv carries no OSM value (spec-R253)
+        notice =
+          a.what === "prospects_csv"
+            ? app.exporter.notice(o)
+            : { containsOsm: false, warning: null, attributionFile: null };
+        attribution = prospectsAttribution(app, exportedProspects(app, includeTrashed));
+      } else {
+        const id = a.prospectId;
+        const env = id === undefined ? app.exporter.allJson(o) : app.exporter.prospectJson(id, o);
+        notice = app.exporter.notice(id === undefined ? o : { ...o, prospectId: id });
+        body = `${JSON.stringify(env, null, 2)}\n`;
+        attribution = env.attribution;
+      }
+      const csv = a.what.endsWith("_csv");
+      const w = writeExportFile(app.paths.root, a.filename, body, csv ? notice.attributionFile : null, a.overwrite);
+      return {
+        data: { file: w.file, bytes: w.bytes, attributionFile: w.attributionFile, warning: notice.warning },
+        attribution,
+        warnings: notice.warning ? [notice.warning] : [],
+      };
+    }),
+});
+
+// ---------------------------------------------------------------- operation_cancel
+
+/** How long `operation_cancel` waits for a cancelled operation to settle before it answers. */
+export const CANCEL_SETTLE_MS = 5_000;
+
+const operationCancel = tool({
+  name: "operation_cancel",
+  title: "Cancel an operation",
+  description:
+    "Cancels a running operation by its operationId (e.g. a csv_import still running); a finished one returns its final state. Unknown or expired → not_found.",
+  annotations: W_I,
+  input: z.strictObject({ operationId: z.string().min(1).max(100) }),
+  data: OperationStateSchema,
+  untrusted: OPERATION_UNTRUSTED,
+  async run(a, { shell }) {
+    // no App: the shell's operation table (§7.5); MS21d's egress operations land in the same table
+    const table = shell.operations;
+    if (table.get(a.operationId) === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
+    table.cancel(a.operationId);
+    const state = await table.wait(a.operationId, CANCEL_SETTLE_MS);
+    if (state === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
+    return { data: state };
+  },
+});
+
+// ---------------------------------------------------------------- the catalogue
+
+/** §8.2, in `tools/list` order (after the read tools). */
+export const WRITE_TOOLS: readonly ToolSpec[] = [
+  prospectsSetStatus,
+  prospectsCreate,
+  prospectsUpdate,
+  notesAppend,
+  notesReplace,
+  contactsAdd,
+  contactsUpdate,
+  contactsRemove,
+  contactsSetPrimary,
+  outreachSave,
+  outreachUpdate,
+  outreachMark,
+  prospectsMerge,
+  prospectsTrash,
+  prospectsRestore,
+  recordsPromote,
+  csvImport,
+  exportTool,
+  operationCancel,
+] as unknown as readonly ToolSpec[];

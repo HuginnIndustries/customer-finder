@@ -74,6 +74,21 @@ const blank = (v: string | null | undefined): string | null => {
   return t === "" ? null : t;
 };
 
+export const CONTACT_SOURCE_URL_MAX = 2_000;
+export const CONTACT_SOURCE_URL_MESSAGE = "Source URL is not a valid http(s) URL of at most 2 000 characters";
+
+/** A05 §8.2: a manual contact's `sourceUrl` — a valid http(s) URL of at most 2 000 characters, else 422. */
+export function contactSourceUrl(v: unknown): string {
+  const invalid = () =>
+    new ServiceError("validation", CONTACT_SOURCE_URL_MESSAGE, {
+      fields: [{ path: "sourceUrl", message: CONTACT_SOURCE_URL_MESSAGE }],
+    });
+  if (typeof v !== "string" || v.length > CONTACT_SOURCE_URL_MAX) throw invalid();
+  const r = normaliseWebsite(v);
+  if (!r.ok || r.url.href.length > CONTACT_SOURCE_URL_MAX) throw invalid();
+  return r.url.href;
+}
+
 /**
  * Upserts decoded / dataset contacts by dedupe key inside `tx` (spec-R076): an existing contact only gets its null
  * fields filled (manual edits are never overwritten); the first inserted contact with an email becomes primary when
@@ -459,14 +474,23 @@ export class ContactsService {
 
   // ---------------------------------------------------------------- manual contacts (spec-R079)
 
-  /** Manual contact (spec-R079); A05 spec-R277: `createdVia` `app` (default) or `agent`. */
-  add(prospectId: number, input: ContactInput, opts: { createdVia?: CreatedVia } = {}): ContactRow {
+  /**
+   * Manual contact (spec-R079); A05 spec-R277: `createdVia` `app` (default) or `agent`. A05 §8.2 (`contacts_add`): an
+   * optional `sourceUrl` — the page the contact was read from — must be a valid http(s) URL (≤ 2 000 characters,
+   * website normalisation), else 422 on `sourceUrl`.
+   */
+  add(
+    prospectId: number,
+    input: ContactInput,
+    opts: { createdVia?: CreatedVia; sourceUrl?: string | null } = {},
+  ): ContactRow {
     const createdVia = opts.createdVia ?? "app";
     if (!(CREATED_VIA as readonly string[]).includes(createdVia)) {
       throw new ServiceError("validation", "createdVia must be app or agent", {
         fields: [{ path: "createdVia", message: "Invalid" }],
       });
     }
+    const sourceUrl = opts.sourceUrl === undefined || opts.sourceUrl === null ? null : contactSourceUrl(opts.sourceUrl);
     this.activeProspect(prospectId);
     const c = this.#clean(input);
     const key = contactDedupeKey(c);
@@ -485,7 +509,7 @@ export class ContactsService {
           email: c.email,
           phone: c.phone,
           provenance: "manual" as ContactProvenance,
-          sourceUrl: null,
+          sourceUrl,
           verified: false,
           isPrimary: !hasPrimary && c.email !== null,
           notes: blank(input.notes),

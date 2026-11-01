@@ -28,6 +28,8 @@ import type {
   ProspectSourceRow,
   SearchRunRow,
 } from "../ports/store.js";
+import type { CsvPreview } from "../services/csv-import/index.js";
+import type { MergeReport } from "../services/merge/index.js";
 import type { RecordView, SourceView } from "../services/sources/index.js";
 
 // ---------------------------------------------------------------- JSON Schema for the SDK
@@ -676,4 +678,117 @@ export const OperationStateSchema = z.strictObject({
   report: OperationReportSchema.optional(),
   value: z.unknown().optional(),
   followUpPlanToken: str.optional(),
+});
+
+// ---------------------------------------------------------------- local writes (§8.2, MS21c)
+
+/**
+ * §5 batch shape: one result per input item, in input order — `{index, ok: true, value}` or `{index, ok: false,
+ * error}` with the §6 error body — plus the counts. A partial failure is not `isError`.
+ */
+export function batchSchema<V extends z.ZodType>(value: V) {
+  return z.strictObject({
+    results: z.array(
+      z.discriminatedUnion("ok", [
+        z.strictObject({ index: int, ok: z.literal(true), value }),
+        z.strictObject({ index: int, ok: z.literal(false), error: ErrorBodySchema }),
+      ]),
+    ),
+    succeeded: int,
+    failed: int,
+  });
+}
+
+export type BatchItemResult<V> = { index: number; ok: true; value: V } | { index: number; ok: false; error: ErrorBody };
+export interface BatchData<V> {
+  results: BatchItemResult<V>[];
+  succeeded: number;
+  failed: number;
+}
+
+/** §9.4 `MergeReport` (with MS21a's `dryRun` and `warnings`). */
+export const MergeReportSchema = z.strictObject({
+  keepId: int,
+  mergeId: int,
+  dryRun: z.boolean(),
+  moved: z.strictObject({
+    contacts: int,
+    contactsMergedInto: z.array(z.strictObject({ from: int, into: int })),
+    outreach: int,
+    sources: int,
+    records: int,
+  }),
+  filledFields: strs,
+  conflicts: z.array(z.strictObject({ field: str, kept: str, dropped: str })),
+  warnings: strs,
+});
+
+export function mergeReport(r: MergeReport): z.infer<typeof MergeReportSchema> {
+  return {
+    keepId: r.keepId,
+    mergeId: r.mergeId,
+    dryRun: r.dryRun,
+    moved: {
+      contacts: r.moved.contacts,
+      contactsMergedInto: r.moved.contactsMergedInto.map((m) => ({ from: m.from, into: m.into })),
+      outreach: r.moved.outreach,
+      sources: r.moved.sources,
+      records: r.moved.records,
+    },
+    filledFields: [...r.filledFields],
+    conflicts: r.conflicts.map((c) => ({ field: c.field, kept: c.kept, dropped: c.dropped })),
+    warnings: [...r.warnings],
+  };
+}
+
+/** `csv_import` dry run: the service preview (first 20 rows, sniffed encoding / delimiter, suggested mapping). */
+export const CsvPreviewSchema = z.strictObject({
+  fileName: str,
+  bytes: int,
+  sha256: str,
+  encoding: z.enum(["utf-8", "windows-1252"]),
+  delimiter: str,
+  headers: strs,
+  rows: z.array(strs),
+  fingerprint: str,
+  mapping: z.record(z.string(), z.string()),
+  savedMapping: z.strictObject({ id: int, name: str }).nullable(),
+  previousImport: z.strictObject({ runId: int, date: str }).nullable(),
+});
+
+/** A header mapping without unset entries. */
+export function headerMapping(m: Readonly<Record<string, string | undefined>>): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(m)) if (typeof v === "string" && v !== "") out[k] = v;
+  return out;
+}
+
+export function csvPreview(p: CsvPreview): z.infer<typeof CsvPreviewSchema> {
+  return {
+    fileName: p.fileName,
+    bytes: p.bytes,
+    sha256: p.sha256,
+    encoding: p.encoding,
+    delimiter: p.delimiter,
+    headers: [...p.headers],
+    rows: p.rows.map((r) => [...r]),
+    fingerprint: p.fingerprint,
+    mapping: headerMapping(p.mapping),
+    savedMapping: p.savedMapping ? { id: p.savedMapping.id, name: p.savedMapping.name } : null,
+    previousImport: p.previousImport ? { runId: p.previousImport.runId, date: p.previousImport.date } : null,
+  };
+}
+
+export const CsvMatchSchema = z.strictObject({
+  row: int,
+  name: str,
+  prospectId: int,
+  by: z.enum(["website", "phone", "name_zip"]),
+});
+
+export const ExportResultSchema = z.strictObject({
+  file: str,
+  bytes: int,
+  attributionFile: nstr,
+  warning: nstr,
 });

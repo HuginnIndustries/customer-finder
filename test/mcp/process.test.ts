@@ -1,8 +1,8 @@
-// A05 MS21b — the MCP server as a real process (spec-M51; §3, §11 T8): T-MCP-03 (built `dist/mcp/main.js`: stdout
-// carries JSON-RPC only across every read tool — even when other code writes to console.log / console.info /
-// process.stdout — and stderr has the one start line and no personal data), a spawned discover in both protocol eras
-// (T-MCP-01 smoke; the full stdio contract T-MCP-23 is MS21d), shutdown on stdin EOF / SIGTERM (exit 0, lock released),
-// `--egress` usage errors (exit 2) and `customer-finder mcp` spawning the server with inherited stdio.
+// A05 MS21b/MS21c — the MCP server as a real process (spec-M51; §3, §11 T8): T-MCP-03 (built `dist/mcp/main.js`:
+// stdout carries JSON-RPC only across every read and local write tool — even when other code writes to console.log /
+// console.info / process.stdout — and stderr has the one start line and no personal data), a spawned discover in both
+// protocol eras (T-MCP-01 smoke; the full stdio contract T-MCP-23 is MS21d), shutdown on stdin EOF / SIGTERM (exit 0,
+// lock released), `--egress` usage errors (exit 2) and `customer-finder mcp` spawning the server with inherited stdio.
 // The data directory is a temp dir whose stored config selects the file secret backend first, so the child never
 // probes the developer's OS keychain.
 import { type ChildProcess, spawn } from "node:child_process";
@@ -14,7 +14,14 @@ import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/server";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createApp } from "../../src/app/container.js";
 import { type BuiltDist, buildDist } from "../testkit/build-dist.js";
-import { MCP_SECRET, seedPipeline } from "../testkit/mcp.js";
+import {
+  everyWriteCall,
+  MCP_SECRET,
+  runWriteSequence,
+  type SeededPipeline,
+  seedPipeline,
+  writeCsvList,
+} from "../testkit/mcp.js";
 import { MemoryKeyring } from "../testkit/memory-keyring.js";
 
 let dist: BuiltDist;
@@ -73,14 +80,18 @@ class RawStdio implements Transport {
 }
 
 async function seededHome(): Promise<string> {
+  return (await seededHomeWithIds()).home;
+}
+
+async function seededHomeWithIds(): Promise<{ home: string; base: string; ids: SeededPipeline }> {
   const base = mkdtempSync(path.join(tmpdir(), "cf-mcp-proc-"));
   cleanup.push(() => rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, "home");
   const app = await createApp({ dataDir: home, access: "write", test: { keyring: new MemoryKeyring() } });
   await app.setSecretBackend("file", { acknowledgePlaintext: true });
-  await seedPipeline(app);
+  const ids = await seedPipeline(app);
   await app.close();
-  return home;
+  return { home, base, ids };
 }
 
 function spawnMcp(home: string, args: string[] = [], nodeArgs: string[] = []): { child: ChildProcess; t: RawStdio } {
@@ -103,8 +114,8 @@ const STRAY =
   "data:text/javascript,setTimeout(()=>{console.log('STRAY-LOG');console.info('STRAY-INFO');console.debug('STRAY-DEBUG');process.stdout.write('STRAY-WRITE\\n')},400)";
 
 describe("MS21b MCP server process (dist/mcp/main.js)", () => {
-  it("T-MCP-03 stdout carries JSON-RPC only across every read tool; stderr has one start line and no personal data", async () => {
-    const home = await seededHome();
+  it("T-MCP-03 stdout carries JSON-RPC only across every read and local write tool; stderr has one start line and no personal data", async () => {
+    const { home, base, ids } = await seededHomeWithIds();
     const { child, t } = spawnMcp(home, ["--egress", "allow"], ["--import", STRAY]);
     const client = new Client({ name: "cf-proc", version: "0" }, { versionNegotiation: { mode: "auto" } });
     await client.connect(t);
@@ -112,7 +123,7 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
     expect(client.getServerVersion()?.name).toBe("customer-finder");
     await new Promise((r) => setTimeout(r, 500)); // the stray writes have run
     const tools = (await client.listTools()).tools.map((x) => x.name);
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(32);
     const args: Record<string, Record<string, unknown>> = {
       prospects_get: { ids: [1, 2] },
       records_search: { q: "church" },
@@ -121,14 +132,21 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
       outreach_brief: { prospectId: 2 },
       operation_get: { operationId: "op_1" },
     };
-    for (const name of tools) {
+    for (const name of tools.slice(0, 13)) {
       const r = await client.callTool({ name, arguments: args[name] ?? {} });
       if (name !== "operation_get") expect(r.isError, name).toBeFalsy();
     }
+    // MS21c: every local write tool, including a csv_import operation and the export files
+    const writes = await runWriteSequence(everyWriteCall(ids, writeCsvList(base, 4)), async (name, a) => {
+      const r = await client.callTool({ name, arguments: a });
+      return { sc: (r.structuredContent ?? {}) as Record<string, unknown>, isError: r.isError === true };
+    });
+    for (const { name, r } of writes) expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 200)}`).toBe(false);
+    expect(new Set(writes.map((w) => w.name))).toEqual(new Set(tools.slice(13)));
     await client.close();
     expect(await exitOf(child)).toBe(0);
     // every stdout line is one JSON-RPC 2.0 message; nothing else, no partial line
-    expect(t.lines.length).toBeGreaterThan(14);
+    expect(t.lines.length).toBeGreaterThan(14 + 19);
     for (const line of t.lines) expect((JSON.parse(line) as { jsonrpc: string }).jsonrpc).toBe("2.0");
     expect(t.rest).toBe("");
     // the stray writes went to stderr
@@ -150,6 +168,8 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
       "pat@bakery.example",
       "Acme Signs",
       "First Community Church",
+      "Sam Agent",
+      "CSV Org",
       MCP_SECRET,
     ])
       expect(t.stderr).not.toContain(pd);

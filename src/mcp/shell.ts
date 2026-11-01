@@ -3,7 +3,11 @@
 // - **Nothing at startup** (§3, T-MCP-25): no data directory, database, keychain or network until the first tool call.
 // - **Read access** (§4): each read call opens `createApp({access: "read"})` (no lock; WAL readers work while `serve`
 //   or a CLI write holds the data directory) and closes it after the call — config changes are seen on the next call.
-// - **The write slot** (§4, D051): see slot.ts.
+// - **The write slot** (§4, D051): see slot.ts; `write(fn)` is a local write call's lease on it (MS21c).
+// - **Rolling limits** (§11 T4 / T10, D058): `limits` (limits.ts) on the shell's clock — the test hooks' FakeClock
+//   when set, else the system clock.
+// - **Operations** (§7.5): `operations` (operations.ts), the table that outlives the write slot's App (MS21c:
+//   csv_import; MS21d: the egress tools).
 // - **Redaction** (§5, spec-R265): one process redactor collects the secrets of every App this process opens; results
 //   and errors are redacted with it, including errors raised before any App is open (argument validation): those
 //   carry only the secrets earlier calls registered — none before the first App of the process opened. Such a message
@@ -15,7 +19,9 @@ import { type App, type AppTestHooks, appVersion, createApp } from "../app/conta
 import { defaultDataDir } from "../app/paths.js";
 import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { Redactor } from "../domain/redact/index.js";
-import { SHUTTING_DOWN_MESSAGE, WriteSlot } from "./slot.js";
+import { McpLimits } from "./limits.js";
+import { OperationTable } from "./operations.js";
+import { SHUTTING_DOWN_MESSAGE, type WriteLease, WriteSlot } from "./slot.js";
 
 export interface McpShellOptions {
   /** Default: `$CUSTOMER_FINDER_HOME` / the platform data directory (spec §Data directory). */
@@ -47,6 +53,10 @@ export class McpShell {
   readonly slot: WriteSlot;
   /** TODO(MS21d): the real plan-token store (A05 §7.2). */
   planTokens: PlanTokenIssuer = NO_PLAN_TOKENS;
+  /** The rolling call-rate and destructive-item limits (§11 T4 / T10, D058). */
+  readonly limits: McpLimits;
+  /** Operations started by tool calls, readable after the write slot closed (§7.5; MS21c: csv_import). */
+  readonly operations: OperationTable;
   readonly #reads = new Set<App>();
   #closed = false;
   /** Read-App open durations in ms (the §4 per-call cost, measured by tests and recorded in BUILD-LOG). */
@@ -55,6 +65,14 @@ export class McpShell {
   constructor(options: McpShellOptions) {
     this.options = options;
     this.slot = new WriteSlot(() => this.#open("write"));
+    const now = () => this.now();
+    this.limits = new McpLimits(now);
+    this.operations = new OperationTable(now);
+  }
+
+  /** The shell's clock in ms (the test hooks' clock when set — FakeClock — else the system clock). */
+  now(): number {
+    return this.options.test?.clock?.now().getTime() ?? Date.now();
   }
 
   /** The data directory this server serves (resolved, never opened by reading this). */
@@ -99,10 +117,27 @@ export class McpShell {
     }
   }
 
+  /**
+   * A local write call (A05 §4, D051): a lease on the shared write slot for `fn` — the instance lock is held for the
+   * call only and shared by parallel calls of this process; another holder → `operation_busy` (exit 4, pid + mode).
+   * `fn` may `lease.hold()` the slot beyond the call for an operation it started.
+   */
+  async write<T>(fn: (app: App, lease: WriteLease) => Promise<T> | T): Promise<T> {
+    if (this.#closed) throw new ServiceError("cancelled", SHUTTING_DOWN_MESSAGE);
+    return this.slot.with(async (lease) => {
+      try {
+        return await fn(lease.app, lease);
+      } finally {
+        this.redactor.registerAll(lease.app.redactor);
+      }
+    });
+  }
+
   /** Shutdown: cancels operations, closes every open App and releases the lock (§3). Idempotent. */
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    this.operations.cancelAll();
     for (const app of [...this.#reads]) {
       this.#reads.delete(app);
       await app.close();

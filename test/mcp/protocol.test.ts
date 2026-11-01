@@ -19,8 +19,8 @@ function harness(): McpHarness {
   return h;
 }
 
-/** §8.1, in order: name → [readOnlyHint, destructiveHint, idempotentHint, openWorldHint]. */
-const READ_CATALOGUE: readonly [string, boolean, boolean, boolean, boolean][] = [
+/** §8.1 then §8.2, in order: name → [readOnlyHint, destructiveHint, idempotentHint, openWorldHint]. */
+const CATALOGUE: readonly [string, boolean, boolean, boolean, boolean][] = [
   ["app_status", true, false, true, false],
   ["profile_get", true, false, true, false],
   ["prospects_list", true, false, true, false],
@@ -34,6 +34,26 @@ const READ_CATALOGUE: readonly [string, boolean, boolean, boolean, boolean][] = 
   ["plan", true, false, false, false],
   ["outreach_brief", true, false, true, false],
   ["operation_get", true, false, false, false],
+  // §8.2 local writes (MS21c): never read-only, never open-world
+  ["prospects_set_status", false, false, true, false],
+  ["prospects_create", false, false, false, false],
+  ["prospects_update", false, false, true, false],
+  ["notes_append", false, false, false, false],
+  ["notes_replace", false, true, true, false],
+  ["contacts_add", false, false, false, false],
+  ["contacts_update", false, false, true, false],
+  ["contacts_remove", false, true, false, false],
+  ["contacts_set_primary", false, false, true, false],
+  ["outreach_save", false, false, false, false],
+  ["outreach_update", false, false, true, false],
+  ["outreach_mark", false, false, false, false],
+  ["prospects_merge", false, true, false, false],
+  ["prospects_trash", false, true, false, false],
+  ["prospects_restore", false, false, false, false],
+  ["records_promote", false, false, false, false],
+  ["csv_import", false, false, false, false],
+  ["export", false, false, false, false],
+  ["operation_cancel", false, false, true, false],
 ];
 
 /** Every JSON-Schema node with a `properties` map, flattened to `path → property name`. */
@@ -82,15 +102,15 @@ describe("MS21b MCP protocol surface", () => {
     expect(legacy.getInstructions()).toMatch(/untrusted/);
   });
 
-  it("T-MCP-04 tools/list: §8.1 names, order and annotations; output schemas; deterministic; cache hints", async () => {
+  it("T-MCP-04 tools/list: §8.1 + §8.2 names, order and annotations; output schemas; deterministic; cache hints", async () => {
     const h = harness();
     const modern = await h.connect();
     const first = await modern.listTools(undefined, { cacheMode: "refresh" } as never);
     const legacyClient = await h.connectAnother("legacy");
     const second = await legacyClient.listTools();
     const names = first.tools.map((t) => t.name);
-    expect(names).toEqual(READ_CATALOGUE.map((r) => r[0]));
-    for (const [name, ro, d, i, ow] of READ_CATALOGUE) {
+    expect(names).toEqual(CATALOGUE.map((r) => r[0]));
+    for (const [name, ro, d, i, ow] of CATALOGUE) {
       const t = first.tools.find((x) => x.name === name) as Tool;
       expect(t.annotations, name).toEqual({
         readOnlyHint: ro,
@@ -125,16 +145,34 @@ describe("MS21b MCP protocol surface", () => {
     expect(modernList.result.cacheScope).toBe("private");
   });
 
-  it("T-MCP-04 measurement: the serialized tools/list of the read catalogue (bytes and bytes/4 tokens)", async () => {
+  it("T-MCP-04 measurement: the tools/list wire size and its model-facing part (D062: name + description + inputSchema)", async () => {
     const h = harness();
     const c = await h.connect();
-    await c.listTools();
+    const tools = (await c.listTools()).tools;
     const msg = h.wire.find((m) => "result" in m && Array.isArray((m.result as { tools?: unknown }).tools));
-    const bytes = Buffer.byteLength(JSON.stringify(msg));
-    // recorded in BUILD-LOG §MS21b; a regression guard, not a budget
-    process.stdout.write(`[T-MCP-04] tools/list: ${bytes} bytes ≈ ${Math.round(bytes / 4)} tokens (13 read tools)\n`);
-    expect(bytes).toBeGreaterThan(10_000);
-    expect(bytes).toBeLessThan(60_000);
+    const wire = Buffer.byteLength(JSON.stringify(msg));
+    const facing = (ts: readonly Tool[]) =>
+      ts.reduce(
+        (n, t) =>
+          n +
+          Buffer.byteLength(t.name) +
+          Buffer.byteLength(t.description ?? "") +
+          Buffer.byteLength(JSON.stringify(t.inputSchema)),
+        0,
+      );
+    const model = facing(tools);
+    const writes = facing(tools.slice(13));
+    const outputs = tools.reduce((n, t) => n + Buffer.byteLength(JSON.stringify(t.outputSchema ?? {})), 0);
+    // recorded in BUILD-LOG §MS21b / §MS21c; regression guards, not budgets — D062: the ~8k-token budget (≈ 32 KB)
+    // applies to the model-facing part
+    process.stdout.write(
+      `[T-MCP-04] tools/list (${tools.length} tools): wire ${wire} bytes ≈ ${Math.round(wire / 4)} tokens; ` +
+        `model-facing ${model} bytes ≈ ${Math.round(model / 4)} tokens (write tools ${writes}); output schemas ${outputs}\n`,
+    );
+    expect(tools).toHaveLength(32);
+    expect(wire).toBeGreaterThan(10_000);
+    expect(wire).toBeLessThan(200_000);
+    expect(model).toBeLessThan(32_768);
   });
 
   it("T-MCP-20 no tool exists for the D056 exclusions (list vs. a denylist of CLI paths)", async () => {
@@ -171,9 +209,18 @@ describe("MS21b MCP protocol surface", () => {
       expect(names, p).not.toContain(toolLike(p));
       expect(names, p).not.toContain(toolLike(p.split(" ").reverse().join(" ")));
     }
-    // and nothing that sets / clears / lists secrets, edits config, opts in, purges, restores, removes or drafts
-    for (const n of names)
+    // and nothing that sets / clears / lists secrets, edits config, opts in, purges, restores, removes or drafts —
+    // except the two §8.2 tools whose names carry such a word but are sanctioned: the reversible trash restore and
+    // the contact removal (neither is a D056 exclusion)
+    const SANCTIONED = new Set(["prospects_restore", "contacts_remove"]);
+    expect(names).toEqual(expect.arrayContaining([...SANCTIONED]));
+    for (const n of names) {
+      if (SANCTIONED.has(n)) continue;
       expect(n).not.toMatch(/secret|config|opt_?in|purge|restore|backup|remove|undo|draft|suggest|enable|disable/);
+    }
+    // no backup restore, dataset / OSM removal, import undo or outreach delete in any spelling
+    for (const n of ["backup_restore", "datasets_remove", "osm_remove", "import_undo", "outreach_delete"])
+      expect(names).not.toContain(n);
   });
 
   it("T-MCP-22 no input or output schema property can carry a secret value; app_status reports presence only", async () => {

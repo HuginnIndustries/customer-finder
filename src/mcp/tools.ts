@@ -1,8 +1,10 @@
 // A05 spec-M51 mcp/tools — the tool catalogue (§8). MS21b: the 13 read tools of §8.1, in this order in `tools/list`,
 // with the §8.1 annotations (RO = readOnlyHint, I = idempotentHint; never destructive, never open-world: no read
 // tool touches the network, T-MCP-13). Each read call opens a read-only App (§4) — except `operation_get`, which
-// opens nothing. No read tool takes a `resolve` flag: a resolved location is passed as `resolved` (the agent runs
-// `plan` + `geocode` first). Lists take `limit` (default 50, max 200) and an opaque `cursor` and return `nextCursor`.
+// opens nothing and reads the shell's operation table (MS21c). No read tool takes a `resolve` flag: a resolved
+// location is passed as `resolved` (the agent runs `plan` + `geocode` first). Lists take `limit` (default 50, max 200)
+// and an opaque `cursor` and return `nextCursor`. The §8.2 local write tools (MS21c) live in write-tools.ts and share
+// the tool shape and helpers exported here.
 import { z } from "zod";
 import type { App } from "../app/container.js";
 import { instanceLockHolder } from "../app/lock.js";
@@ -10,6 +12,7 @@ import { EGRESS_MODES, PROSPECT_STATUSES, ServiceError, SOURCE_IDS, type SourceI
 import { profileReady } from "../domain/prompts/index.js";
 import type { ProspectRow } from "../ports/store.js";
 import { aggregateUsage } from "../services/usage/index.js";
+import { operationOutcome } from "./operations.js";
 import { computePlan, PlanInputSchema } from "./plan.js";
 import {
   type Attribution,
@@ -75,20 +78,25 @@ export interface ToolSpec<I extends z.ZodType = z.ZodType, D extends z.ZodType =
   data: D;
   /** RFC 6901 pointers into `data` (`*` = any array index) of values from outside the user's own hand (§5). */
   untrusted: readonly string[];
+  /**
+   * §8.2 per-call cap of a batch tool: the array argument at `path` may hold at most `max` entries; more is a
+   * whole-call `validation` error with `fields[0].path` = `path`, checked before anything else of the call.
+   */
+  cap?: { path: string; max: number };
   run(args: z.output<I>, ctx: ToolContext): Promise<ToolOutput<z.output<D>>>;
 }
 
-function tool<I extends z.ZodType, D extends z.ZodType>(t: ToolSpec<I, D>): ToolSpec<I, D> {
+export function tool<I extends z.ZodType, D extends z.ZodType>(t: ToolSpec<I, D>): ToolSpec<I, D> {
   return t;
 }
 
-const RO_I: ToolAnnotationFlags = {
+export const RO_I: ToolAnnotationFlags = {
   readOnlyHint: true,
   destructiveHint: false,
   idempotentHint: true,
   openWorldHint: false,
 };
-const RO: ToolAnnotationFlags = { ...RO_I, idempotentHint: false };
+export const RO: ToolAnnotationFlags = { ...RO_I, idempotentHint: false };
 
 const NONE = z.strictObject({});
 
@@ -127,7 +135,7 @@ const ImportCursor = z.strictObject({ k: z.literal("import"), i: IdSchema });
  * — their record links and any `field_sources` value naming a source (an OSM-derived field → ODbL). A manual-only
  * result has none (T-MCP-11).
  */
-function prospectsAttribution(app: App, ps: readonly ProspectRow[]): Attribution[] {
+export function prospectsAttribution(app: App, ps: readonly ProspectRow[]): Attribution[] {
   const used = new Set<string>();
   for (const p of ps) {
     for (const l of app.store.repos.prospects.recordsOf(p.id)) used.add(l.sourceId);
@@ -138,7 +146,7 @@ function prospectsAttribution(app: App, ps: readonly ProspectRow[]): Attribution
 
 // ---------------------------------------------------------------- untrusted pointers (§5)
 
-const PROSPECT_TEXT = [
+export const PROSPECT_TEXT = [
   "name",
   "location",
   "description",
@@ -152,8 +160,8 @@ const PROSPECT_TEXT = [
   "address",
   "notes",
 ] as const;
-const CONTACT_TEXT = ["name", "title", "email", "phone", "notes", "sourceUrl"] as const;
-const OUTREACH_TEXT = ["recipientName", "recipientEmail", "subject", "body", "notes"] as const;
+export const CONTACT_TEXT = ["name", "title", "email", "phone", "notes", "sourceUrl"] as const;
+export const OUTREACH_TEXT = ["recipientName", "recipientEmail", "subject", "body", "notes"] as const;
 const SOURCE_TEXT = ["url", "title", "snippet"] as const;
 const RECORD_TEXT = [
   "sourceKey",
@@ -170,7 +178,7 @@ const RECORD_TEXT = [
   "contactTitle",
   "codes",
 ] as const;
-const under = (prefix: string, keys: readonly string[]) => keys.map((k) => `${prefix}/${k}`);
+export const under = (prefix: string, keys: readonly string[]) => keys.map((k) => `${prefix}/${k}`);
 
 // ---------------------------------------------------------------- app_status
 
@@ -687,21 +695,32 @@ const outreachBrief = tool({
 
 export const UNKNOWN_OPERATION_MESSAGE = "Unknown or expired operation handle — plan again";
 
+/** The untrusted parts of an `OperationState` (progress data, report texts, the value). */
+export const OPERATION_UNTRUSTED = [
+  "/progress/*/data",
+  "/report/steps/*/message",
+  "/report/warnings/*",
+  "/report/error/message",
+  "/value",
+] as const;
+
 const operationGet = tool({
   name: "operation_get",
   title: "Operation state",
   description:
-    "The state of a long-running operation started by an egress tool (long-polls up to waitMs ≤ 100 000). An unknown or expired handle is not_found.",
+    "The state of a long-running operation (a csv_import that outlived its waitMs; later the egress tools); long-polls up to waitMs ≤ 100 000. An unknown or expired handle is not_found.",
   annotations: RO,
   input: z.strictObject({
     operationId: z.string().min(1).max(100),
     waitMs: z.number().int().min(0).max(100_000).optional(),
   }),
   data: OperationStateSchema,
-  untrusted: ["/progress/*/data", "/report/steps/*/message", "/report/warnings/*", "/report/error/message", "/value"],
-  async run() {
-    // TODO(MS21d): the shell's operation table (§7.5); until then no operation exists
-    throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
+  untrusted: OPERATION_UNTRUSTED,
+  async run(a, { shell, signal }) {
+    // the shell's operation table (§7.5): opens nothing; cancelling this call only stops the wait
+    const state = await shell.operations.wait(a.operationId, a.waitMs ?? 0, signal);
+    if (state === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
+    return { data: operationOutcome(state) };
   },
 });
 

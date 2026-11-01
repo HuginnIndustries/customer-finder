@@ -83,8 +83,26 @@ export function okResult<D>(tool: string, p: OkPayload<D>, redactor: Redactor): 
   );
 }
 
+/**
+ * A ServiceError raised for an operation (A05 §6: `failed` / `cancelled` operation results are `isError`): the error
+ * body carries its `operationId`.
+ */
+export class OperationError extends ServiceError {
+  readonly operationId: string;
+  constructor(
+    kind: ErrorKind,
+    message: string,
+    operationId: string,
+    opts: { details?: Record<string, unknown>; fields?: FieldErrorDetail[] } = {},
+  ) {
+    super(kind, message, opts);
+    this.operationId = operationId;
+  }
+}
+
 /** Any thrown value → the §6 error body (kind, message, fields, details, exit code, HTTP status). */
 export function errorBody(e: unknown, opts: { operationId?: string } = {}): ErrorBody {
+  const operationId = opts.operationId ?? (e instanceof OperationError ? e.operationId : undefined);
   if (isServiceError(e)) {
     const body: ErrorBody = {
       kind: e.kind,
@@ -94,13 +112,13 @@ export function errorBody(e: unknown, opts: { operationId?: string } = {}): Erro
     };
     if (e.fields && e.fields.length > 0) body.fields = e.fields.map((f) => ({ path: f.path, message: f.message }));
     if (e.details) body.details = JSON.parse(JSON.stringify(e.details)) as Record<string, unknown>;
-    if (opts.operationId) body.operationId = opts.operationId;
+    if (operationId) body.operationId = operationId;
     return body;
   }
   // an unexpected exception: its message only (redacted by the result builder), never the stack (§6)
   const message = e instanceof Error && e.message ? e.message : INTERNAL_MESSAGE;
   const body: ErrorBody = { kind: "internal", message, exitCode: exitCodeOfKind("internal"), httpStatus: 500 };
-  if (opts.operationId) body.operationId = opts.operationId;
+  if (operationId) body.operationId = operationId;
   return body;
 }
 

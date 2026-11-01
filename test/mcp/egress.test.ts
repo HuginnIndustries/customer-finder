@@ -1,14 +1,15 @@
-// A05 MS21b — no network from the MCP shell's read side (spec-M51; §3, §8.1, §11 T2/T6): T-MCP-02 (the MCP server
-// opens no socket other than stdio — the T-ARCH-06 spy on net / dns / fetch / listen, plus a static check of src/mcp)
-// and T-MCP-13 (every read tool, with arguments that name hosts, places and websites, under a disallow-all MockAgent
-// dispatcher and a resolver spy: zero dispatches, zero lookups, no LLM built).
+// A05 MS21b/MS21c — no network from the MCP shell's read and local-write side (spec-M51; §3, §8.1, §8.2, §11 T2/T6):
+// T-MCP-02 (the MCP server opens no socket other than stdio — the T-ARCH-06 spy on net / dns / fetch / listen, plus a
+// static check of src/mcp) and T-MCP-13 (every read tool, with arguments that name hosts, places and websites, and every
+// local write tool, under a disallow-all MockAgent dispatcher and a resolver spy: zero dispatches, zero lookups, no LLM
+// built).
 import dns from "node:dns";
 import { readdirSync, readFileSync } from "node:fs";
 import net from "node:net";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { extractImports } from "../arch/rings.js";
-import { McpHarness, seedPipeline } from "../testkit/mcp.js";
+import { everyWriteCall, McpHarness, runWriteSequence, seedPipeline, writeCsvList } from "../testkit/mcp.js";
 
 const ROOT = path.resolve(import.meta.dirname, "../..");
 const live: McpHarness[] = [];
@@ -71,6 +72,8 @@ describe("MS21b MCP: no network on the read side", () => {
       const c = await h.connect({ egress: "allow" });
       await c.listTools();
       for (const [name, args] of everyReadCall(ids)) await h.call(name, args);
+      // MS21c: every local write tool too (real adapters: the tabular reader for csv_import, the export writer)
+      await runWriteSequence(everyWriteCall(ids, writeCsvList(h.base, 3)), (name, args) => h.call(name, args));
       await h.connectAnother("legacy");
       await h.handle?.close();
     } finally {
@@ -129,6 +132,32 @@ describe("MS21b MCP: no network on the read side", () => {
       expect(h.agent.attempts, egress).toEqual([]);
       expect(h.resolver.lookups, egress).toEqual([]);
       expect(h.llm.calls, egress).toBe(0);
+    }
+  });
+
+  it("T-MCP-13 every local write tool under a disallow-all dispatcher and a resolver spy: zero egress (MS21c)", async () => {
+    for (const egress of ["ask", "allow", "off"] as const) {
+      const h = new McpHarness();
+      live.push(h);
+      const ids = await h.seed(async (app) => {
+        const s = await seedPipeline(app);
+        app.settings.update((c) => {
+          c.search.provider = "serper";
+          c.llm.provider = "anthropic";
+          c.llm.model = "claude-test";
+        });
+        await app.settings.setSecret("llm:anthropic", "«redacted:sk-…»");
+        return s;
+      });
+      await h.connect({ egress });
+      const seq = everyWriteCall(ids, writeCsvList(h.base, 5));
+      const done = await runWriteSequence(seq, (name, args) => h.call(name, args));
+      for (const { name, r } of done) expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 300)}`).toBe(false);
+      expect(new Set(done.map((d) => d.name)).size).toBe(19);
+      expect(h.agent.attempts, egress).toEqual([]);
+      expect(h.resolver.lookups, egress).toEqual([]);
+      expect(h.llm.calls, egress).toBe(0);
+      expect(h.llmBuilds, egress).toBe(0);
     }
   });
 });

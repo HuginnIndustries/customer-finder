@@ -4,7 +4,7 @@
 // with net connect disabled that records every attempted dispatch, a resolver spy, a scripted LLM. The data directory
 // is a not-yet-created path under a temp dir (T-MCP-25 checks that nothing creates it before the first tool call).
 // Never the developer's keychain or data directory; no network.
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -219,4 +219,101 @@ export async function seedPipeline(app: App): Promise<SeededPipeline> {
     ]),
   );
   return { osm, manual, contactId: contact.id, outreachId: outreach.id };
+}
+
+/** A small CSV list for `csv_import` (header + `rows` organisations). Returns the file path. */
+export function writeCsvList(dir: string, rows: number, name = "list.csv"): string {
+  const file = path.join(dir, name);
+  const lines = ["name,website,city,state,zip"];
+  for (let i = 1; i <= rows; i++) lines.push(`CSV Org ${i},https://csv-org-${i}.example,Emporia,KS,6680${i % 10}`);
+  writeFileSync(file, `${lines.join("\n")}\n`);
+  return file;
+}
+
+/** Arguments of one write call; a function gets the earlier results of the sequence by tool name. */
+export type WriteArgs =
+  | Record<string, unknown>
+  | ((prev: ReadonlyMap<string, Record<string, unknown>>) => Record<string, unknown>);
+
+/**
+ * Every §8.2 local write tool (MS21c), in an order where each call succeeds against `seedPipeline` (batch tools may
+ * carry per-item failures, never a whole-call error): T-MCP-13 (no egress), T-MCP-02 (no socket) and T-MCP-03 (stdout).
+ * `prev` maps a tool name to the `structuredContent.data` of its last call.
+ */
+export function everyWriteCall(ids: SeededPipeline, csvPath: string): [string, WriteArgs][] {
+  return [
+    ["prospects_set_status", { items: [{ id: ids.manual, status: "researching" }] }],
+    [
+      "prospects_create",
+      {
+        items: [
+          { name: "Agent Prospect", website: "https://agent.example", evidenceUrl: "https://agent.example/about" },
+        ],
+      },
+    ],
+    [
+      "prospects_update",
+      {
+        items: [{ id: ids.manual, fields: { mainPhone: "+1 620 555 0100" }, evidenceUrl: "https://bakery.example/x" }],
+      },
+    ],
+    ["notes_append", { items: [{ id: ids.manual, text: "agent note" }] }],
+    ["notes_replace", { items: [{ id: ids.osm, notes: "replaced by an agent" }] }],
+    [
+      "contacts_add",
+      {
+        items: [
+          {
+            prospectId: ids.manual,
+            name: "Sam Agent",
+            email: "sam@bakery.example",
+            sourceUrl: "https://bakery.example/team",
+          },
+        ],
+      },
+    ],
+    ["contacts_update", { items: [{ contactId: ids.contactId, title: "Co-owner" }] }],
+    ["contacts_set_primary", { contactId: ids.contactId }],
+    [
+      "outreach_save",
+      { items: [{ prospectId: ids.manual, subject: "Hello", body: "An agent's draft", contactId: ids.contactId }] },
+    ],
+    ["outreach_update", { items: [{ outreachId: ids.outreachId, body: "Edited by an agent" }] }],
+    ["outreach_mark", { items: [{ outreachId: ids.outreachId, status: "sent" }] }],
+    ["contacts_remove", { contactIds: [ids.contactId] }],
+    ["prospects_merge", { items: [{ keepId: ids.manual, mergeId: ids.osm }], dryRun: true }],
+    ["prospects_trash", { ids: [ids.osm] }],
+    ["prospects_restore", { ids: [ids.osm] }],
+    ["records_promote", { recordIds: [999_999] }],
+    ["prospects_merge", { items: [{ keepId: ids.manual, mergeId: ids.osm }] }],
+    ["csv_import", { path: csvPath }],
+    ["csv_import", { path: csvPath, dryRun: false, type: "business" }],
+    [
+      "operation_cancel",
+      (prev) => {
+        const d = prev.get("csv_import") as { operation?: { operationId?: string } } | undefined;
+        return { operationId: d?.operation?.operationId ?? "op_missing" };
+      },
+    ],
+    ["export", { what: "prospects_csv", filename: "everything.csv" }],
+    ["export", { what: "contacts_csv", filename: "contacts.csv", bom: true }],
+    ["export", { what: "all_json", filename: "everything.json" }],
+    ["export", { what: "prospect_json", prospectId: ids.manual, filename: "one.json" }],
+  ];
+}
+
+/** Runs a write sequence through `call`, resolving function arguments from the earlier results. */
+export async function runWriteSequence<R extends { sc: Record<string, unknown>; isError: boolean }>(
+  seq: readonly [string, WriteArgs][],
+  call: (name: string, args: Record<string, unknown>) => Promise<R>,
+): Promise<{ name: string; args: Record<string, unknown>; r: R }[]> {
+  const prev = new Map<string, Record<string, unknown>>();
+  const out: { name: string; args: Record<string, unknown>; r: R }[] = [];
+  for (const [name, a] of seq) {
+    const args = typeof a === "function" ? a(prev) : a;
+    const r = await call(name, args);
+    prev.set(name, (r.sc.data ?? {}) as Record<string, unknown>);
+    out.push({ name, args, r });
+  }
+  return out;
 }
