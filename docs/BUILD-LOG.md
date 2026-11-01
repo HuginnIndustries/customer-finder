@@ -2074,3 +2074,197 @@ process}.test.ts`, `docs/architecture.md`.
 operations in the table, `followUpPlanToken`, `notifications/progress`, the full T-MCP-18 (cancelling the starting
 call is implemented but not driven end to end through a client-side cancel), T-MCP-23 / -24 contract tests (MS21d);
 README / privacy / CHANGELOG, install-check stdio step, keychain / CI timings (MS21e).
+
+## MS21d — (A05) MCP egress: plan tokens, consent, egress tools, operations
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §1 V3 / V6–V8, §6, §7 (all), §8.1,
+§8.3, §11 T2 / T3 / T7 / T10, §14 (T-MCP-13…18, -23, -24), §15 MS21d, §16 ruling 1 (D052, D055, D056, D060).
+Branch `feat/mcp-server`. No new dependency (`@modelcontextprotocol/server` 2.4.0; `@modelcontextprotocol/client`
+2.4.0 dev only). The web UI edit fields and merge dialog are not part of this milestone.
+
+**What was built**
+
+- **Plan tokens (§7.2, spec-R268; `src/mcp/tokens.ts`).** `plan` mints `pln_` + 22 base64url characters (128 CSPRNG
+  bits) when egress is not `off`, and returns `planToken` + `expiresAt`. `PlanTokenStore` (on `McpShell`, so it
+  outlives the per-connection `McpServer`s) keeps the plan input, the normalised request the tool will run, the
+  plan, the opt-in / endpoint fingerprint and the tool binding; expiry = shell clock + 10 min (FakeClock in tests);
+  ≤ 64 live (expired evicted first, then the oldest). `peek()` during a consent round, `take()` only when execution
+  starts (after consent). Unknown / expired / used / another tool's token → `not_found` "… plan again" (§6); the
+  foreign case says which tool it was issued for. `--egress off`: `plan` still works, `planToken` / `expiresAt`
+  `null`, the warning says egress is off.
+- **Drift check (§7.2; `planDrift`).** `computePlan(app, input, egress)` (`src/mcp/plan.ts`) now returns `{plan,
+  request, fingerprint}` and runs again on the write slot's App right before the operation starts (and on a read App
+  before asking the human, so a stale plan is never put to them). A new host, a larger `maxRequests` (or `null` =
+  unbounded where it was bounded), a larger estimate field, or a changed fingerprint (LLM provider / base URL,
+  search provider / cx, Nominatim endpoint, OSM extract base URL, Overpass mode / endpoint / acknowledgement, NPI
+  opt-in, every source's enabled / opted-in) → `conflict` "the plan changed — plan again (<what>). Nothing was sent."
+  with `details.drift`; the token is spent. Fewer or smaller destinations pass.
+- **The five egress tools (§8.3, spec-R270; `src/mcp/egress-tools.ts`)**, listed after the 19 write tools: `geocode`,
+  `discover`, `contacts_find`, `datasets_import`, `osm_import`. Input exactly `{planToken, waitMs?}` (T-MCP-20 checks
+  it), so no argument can reach a D056 exclusion. Annotations: `readOnlyHint` false, `openWorldHint` true,
+  `idempotentHint` on `geocode` only, `destructiveHint` false. They run the existing operations — `app.resolve`,
+  `discovery.run` (sources mode only, `confirm: true` folded in: the consent covers `budgets.confirmAboveCalls`, and
+  the plan warns when the estimate is above it), `contacts.find`, `datasets.importDataset`,
+  `datasets.importOsmRegion` — with the write slot held through the operation (`lease.hold()`, released at settle).
+  Not listed with `--egress off`.
+- **Consent (§7.3, spec-R269).**
+  - `ask` (default), plan with ≥ 1 destination: the call returns an MRTR `InputRequiredResult` with one form
+    elicitation (`inputRequests.consent`); `message` = the plan summary (each host, purpose, request cap, what it
+    receives — the exact location text, the `network.contact` User-Agent, the agent-set website warning — then
+    "Accept: … / Decline: nothing is sent"); `requestedSchema {type: "object", properties: {}}`, so `action: "accept"`
+    IS the consent whatever the content. Decline / cancel → `cancelled` exit 130 "Declined — nothing was sent"; no
+    answer at all → `cancelled` "No answer to the consent question — nothing was sent".
+  - `requestState`: `createRequestStateCodec` with a per-process 32-byte random key on `McpShell`, `ttlSeconds` 600,
+    sealing `{tool, planToken, callToken}`; every `McpServer` passes `shell.consent.verify` as
+    `ServerOptions.requestState.verify`, so a tampered / expired / foreign-key state is JSON-RPC -32602 from the SDK
+    seam before any tool code runs. The tool additionally checks that the state belongs to this tool and this call's
+    token (a genuine state replayed into another call → `validation`).
+  - A client without form elicitation (2026-07-28: the request's `_meta` client-capabilities envelope; 2025-era: the
+    `initialize` capabilities) → `needs_confirmation` exit 2 "this client cannot ask you — restart with --egress
+    allow, or run the CLI", `details {plan, consent}` (the full plan and the consent text, ruling 1); nothing sent.
+  - `allow`: the valid token is the confirmation. A zero-destination plan needs the token only (any mode).
+  - `inputRequired.legacyShim: true` (explicit; the default): on 2025-era connections the same `InputRequiredResult`
+    goes out as a real `elicitation/create` — one consent code path for both eras.
+- **Second consent round (§7.3 end).** A dataset / OSM import that settles `needs_confirmation` (the HEAD size above
+  `datasets.maxDownloadBytes`) mints a follow-up token (same tool, same request, the size message, re-run with
+  `confirm: true`). `ask` + a client that can ask: a second elicitation in the same call (its `requestState` binds
+  the follow-up token and the call's original token; decline → `cancelled` "Declined — the download was not
+  started"). `allow`, or an import that outlived `waitMs` and was finished by `operation_get`: `status:
+  "needs_confirmation"` + `followUpPlanToken`, which the same tool accepts once (in `ask` mode it asks again, with
+  the size).
+- **Operations (§7.5, D055, spec-R271; `src/mcp/operations.ts`).** The MS21c table now tracks the egress operations
+  too: `waitMs` default 25 000, max 100 000, min 0 (`WaitMsSchema`, shared with `csv_import` / `operation_get`);
+  finished in time → the final `OperationState` (report + value), else `{operationId, status: "running",
+  progress}`; failed / cancelled are `isError`. Cancelling the call that started an operation (the client's
+  `notifications/cancelled` → the handler's abort signal) cancels the operation while that call is waiting;
+  cancelling an `operation_get` only stops its wait. Finished entries 1 h / ≤ 50, running never dropped. At settle
+  the table computes the result attribution (the App is still open) and, for imports, the follow-up token.
+- **Progress.** Only a request carrying `_meta.progressToken` gets `notifications/progress` (`ctx.mcpReq.notify`),
+  fed from `app.ops.subscribe` while that request waits (the egress call, `operation_get`, `csv_import`):
+  `progress` = the event's `seq`, `message` = the step name plus the event's *numeric* data only (`fetching i=2
+  n=7`) — never a URL, name, place or region string.
+- **Results (§5).** `geocode`: `{candidates: Resolved[], attribution}` and the envelope's Nominatim / OSM ODbL
+  attribution; `discover`: `{runId, prospectIds, …}` with the attribution of the saved prospects' records (ODbL for
+  OSM-backed); `contacts_find`: contacts come from the prospect's own pages — no licence attribution, value listed
+  as untrusted; imports: the imported source's attribution (`exporter.attribution`). Every egress result lists
+  `/value`, the progress data and the report's step / warning / error messages as untrusted.
+- `docs/architecture.md` names the egress tools, the tokens and the consent key.
+
+**Files.** New: `src/mcp/{tokens,egress-tools}.ts`, `test/mcp/{consent,operations,contract}.test.ts`. Changed:
+`src/mcp/{plan,operations,server,shell,tools,write-tools}.ts`, `test/testkit/mcp.ts` (elicitation handler and
+recording, wire log, `NOMINATIM_FIXTURE` / `stubNominatim`, `ok` / `planToken` / exported `toolCall`),
+`test/mcp/{protocol,tools,egress,process}.test.ts`, `docs/architecture.md`.
+
+**Tests (offline: harness MockAgent with a disallow-all default + resolver spy, or 127.0.0.1 stubs). Era per test.**
+
+- T-MCP-14 (`consent.test.ts`, modern): format, single use, expiry on FakeClock (valid at 10 min − 1 ms, gone at
+  10 min), tool binding, drift after an endpoint change / an NPI opt-in / an agent-replaced website (`conflict`,
+  zero attempts, no LLM built), the 64 cap (through the tool and on the store: expired first, then oldest), and
+  `planDrift` unit cases.
+- T-MCP-15 (modern + legacy): accept (content `{}`) runs exactly the planned request once; one form elicitation with
+  the empty schema and the location text / host / `network.contact`; decline and cancel → `cancelled`, nothing sent,
+  token spent. Tampered `requestState` (flipped MAC, forged body, garbage) → -32602 (modern, manual MRTR via
+  `callTool(…, {allowInputRequired: true})`); a genuine state replayed with another token → `validation`.
+- T-MCP-16 (modern + legacy): no elicitation capability → `needs_confirmation` + plan + consent text, nothing sent,
+  token kept; zero-destination discover runs on the token alone. `off`: plan without a token; the list half (no
+  egress tool) stays in `protocol.test.ts`.
+- T-MCP-17 (modern): `allow` against a 127.0.0.1 Nominatim stub configured as `location.nominatimEndpoint`: the plan
+  names `127.0.0.1:<port>` and `the location text "Emporia, KS"`; the stub saw exactly the planned path with the
+  `(+owner@shop.example)` User-Agent; no elicitation. The same plan in `ask` (declined) names text and host.
+- Second consent round (modern + legacy for `ask`): HEAD announces 2 MB over a 1 MB cap → second elicitation with
+  the size, accept → one GET and an imported extract with ODbL attribution; declined → no GET; `allow` →
+  `followUpPlanToken` (tool-bound, single use) → GET; an import finished by `operation_get` → `followUpPlanToken`,
+  then asked again with the size.
+- T-MCP-18 (`operations.test.ts`, modern): `waitMs: 0` handle with the slot held → `operation_get` finishes it with
+  value + attribution, slot released; `waitMs` bounds; client-side cancel of the starting call (`notifications/
+  cancelled` on the wire) → operation `cancelled`, slot released; cancelling an `operation_get` leaves it running;
+  progress notifications only with `onprogress` (a progressToken), messages numeric-only; the table bounds (50 / 1 h /
+  running kept) and the follow-up / attribution hooks on FakeClock.
+- T-MCP-13 extended (`egress.test.ts`, modern): every egress tool, `ask` and `allow`, with no token / an unknown token /
+  another tool's token, and in `ask` with a non-eliciting and a declining client: zero dispatches, zero DNS lookups,
+  no LLM built.
+- T-MCP-08 extended (`consent.test.ts`): running, succeeded, `not_found`, `validation`, `needs_confirmation` results of
+  `geocode` validate against its listed output schema; text block = structuredContent.
+- T-MCP-23 (`contract.test.ts`, **2026-07-28**, stdio): the SDK `Client` + `StdioClientTransport` spawns the built
+  `node dist/cli/main.js mcp` against a temp `CUSTOMER_FINDER_HOME` (file secret backend selected in-process first;
+  in-memory keyring) whose Nominatim endpoint is a 127.0.0.1 stub: prospects_list → contacts_add → outreach_save →
+  plan(geocode) → geocode; the client's `elicitation/create` handler is asked once (the MRTR round is driven by the
+  client SDK) before the stub saw anything; then exactly one request; a declined run sends nothing; stderr = the
+  start line only.
+- T-MCP-24 (**2025-era**, stdio): (a) the same SDK flow with `versionNegotiation: {mode: "legacy"}` — the TS client
+  *can* be forced into the legacy era, and the shim sends a real `elicitation/create`; (b) a raw JSON-RPC client in
+  the Hermes shape (`initialize` with `capabilities.elicitation = {}`, answering `{action: "accept", content: {}}`):
+  the stub had 0 requests when the server asked, 1 after; declined → `cancelled`, still 1; every stdout line
+  JSON-RPC; exit 0 on stdin EOF.
+- Updated: T-MCP-04 (37 tools in §8.1 → §8.2 → §8.3 order, egress annotations; `--egress off` lists 32), T-MCP-20
+  (egress input keys exactly `planToken`, `waitMs`; no plan property named mode / endpoint / provider / optIn /
+  enabled), T-MCP-22 (`planToken` / `followUpPlanToken` are opaque handles, not secrets), T-MCP-03 (all 37 tools over
+  stdio; the egress ones refused without a token, stdout clean), the `plan` tool test (token + `expiresAt`).
+- Era coverage summary: the in-process harness defaults to the modern era; consent accept/decline, no-elicitation
+  and the second round run in both; stdio contract: T-MCP-23 modern, T-MCP-24 legacy (SDK + raw). Hermes (python
+  `mcp` 2.0.0, `protocol: auto` = legacy-first) takes the 2025-era path that T-MCP-24 (b) reproduces; on a
+  2026-07-28 connection that client raises on `InputRequiredResult`, so Hermes must stay on its default — nothing to
+  code here (MS21e docs).
+
+**Interpretations**
+
+1. *Decline spends the token.* One token = one human decision: decline / cancel / no answer discard it ("plan again"
+   to ask again), so an agent cannot re-ask the same plan in a loop. A `needs_confirmation` refusal (client cannot
+   ask) does *not* spend it — the human may restart the server with `--egress allow`. A drift refusal spends it.
+2. *Drift is checked twice in `ask` mode* — before the question (so the human never consents to a stale plan) and
+   at execution on the write App — and once in `allow` mode. The fingerprint is a JSON of the opt-ins and endpoints
+   that decide destinations; secrets are not part of it (a changed key does not change where data goes).
+3. *`requestState` binds `{tool, planToken, callToken}`*, not just `{tool, planToken}`: `callToken` is the token the
+   agent passed in this call (equal to `planToken` for the first round, the original token for the size round), so
+   a state cannot be replayed into another call even before its TTL.
+4. *Form elicitation capability.* `elicitation.form` present, or a bare `elicitation: {}` (pre-mode clients, Hermes)
+   counts as form; `{url: {}}` alone does not.
+5. *Zero-destination plans* (e.g. sources-mode discover over imported records with enrichment off) run on the token
+   alone in every mode, but still re-check drift.
+6. *`discover` with `confirm: true`*: the CLI's "confirm above `budgets.confirmAboveCalls`" question is answered by
+   the §7.3 consent; the plan carries a warning naming the threshold so the human sees it in the consent text.
+7. *Cancelling the starting call* cancels the operation only while that call is still waiting; after it returned a
+   handle, `operation_cancel` is the way (there is no request left to cancel).
+8. *Second round in `ask` mode after `operation_get`*: `operation_get` cannot elicit on behalf of the tool, so it
+   returns `followUpPlanToken`; calling the tool with it asks the size question (consistent with `allow`).
+9. *Operation kinds* are the service's: `geocode`, `discover`, `find_contacts`, `dataset_import` (both imports).
+10. *Progress `progress` value* is the event sequence number (monotonic, as the spec requires); no `total` — the
+    operations do not know one up front.
+
+**SDK observations (2.4.0)**
+
+- *Capabilities per era.* 2026-07-28: per request, in `ctx.mcpReq.envelope[CLIENT_CAPABILITIES_META_KEY]` (the
+  request's `_meta` envelope; nothing session-wide). 2025-era: `server.server.getClientCapabilities()` from
+  `initialize`. These are the same views the SDK's own capability gate uses; the factory's `ctx.era` tells which.
+- *Legacy shim* (default on, kept explicit): a handler returning `inputRequired(...)` on a 2025-era connection makes
+  the server send `elicitation/create` on the same request and re-enter the handler with `inputResponses` filled;
+  `requestState` round-trips internally. On modern connections the client SDK's MRTR driver fulfils the
+  `inputRequests` through the same `elicitation/create` handler locally (no server→client request on the wire);
+  `callTool(…, {allowInputRequired: true})` returns the raw `InputRequiredResult`.
+- *`requestState.verify`* runs before the handler on every request carrying `requestState`; a throw → JSON-RPC
+  -32602 whose message names `requestState`. It verifies authenticity / TTL only — binding to the call is the tool's
+  job (interpretation 3). Because `serveStdio` creates an `McpServer` per connection (and per discarded
+  `server/discover` probe), the codec key must live in the process-wide shell.
+- *Progress*: the token is `ctx.mcpReq._meta?.progressToken`; `ctx.mcpReq.notify` sends
+  `notifications/progress` related to the request. The SDK client sets a token only when `onprogress` is given.
+- *Cancellation*: a client `AbortSignal` sends `notifications/cancelled`; the server aborts `ctx.mcpReq.signal`.
+
+**Measurements**
+
+- *`tools/list`, 37 tools (D062).* Wire: **146 968 bytes ≈ 36.7k tokens** (output schemas 116 459 bytes, 79 %) —
+  above MS21b's 120–135 KB projection because each egress output schema carries the full `OperationState` with its
+  value schema. **Model-facing (name + description + inputSchema): 23 158 bytes ≈ 5.8k tokens** — 8 374 read (the
+  `plan` description grew), 11 678 write, 3 106 egress. Under D062's ~8k-token budget: no folding.
+- *Built dist over stdio, temp `CUSTOMER_FINDER_HOME`, file secret backend, 127.0.0.1 Nominatim stub (manual):*
+  2025-era / ask: `initialize` 496 ms (CLI spawn → server spawn → module load), `tools/list` 6 ms, `plan` 24 ms,
+  `geocode` including the `elicitation/create` round 33 ms; 2026-07-28 / allow: `server/discover` 482 ms, `tools/list`
+  6 ms, `plan` 23 ms, `geocode` 24 ms. One stub request per run; stdout JSON-RPC only; stderr the start line; exit 0.
+
+**Verification**
+
+- `pnpm check`: biome clean (256 files), both `tsc` passes clean, **697 passed, 4 skipped** (MS21c: 670 + 4; +27).
+- `pnpm build`: green; `dist/mcp/{tokens,egress-tools}.js` present; the contract tests run against it.
+- Manual run above (`node <scratch>/ms21d-manual.mjs <repo>`): both eras, both modes, geocode succeeded once each.
+
+**Not done here (MS21e):** README / privacy / CHANGELOG (incl. the Hermes `protocol` note), install-check stdio step,
+keychain / CI timings; the web UI edit fields and merge dialog.
