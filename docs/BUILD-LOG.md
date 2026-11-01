@@ -2646,3 +2646,6 @@ clients use, already green there in the EOF test) and keeps SIGTERM on POSIX. Co
 
 **Not exercised:** the Accept path in Hermes (it needs an interactive Hermes approval prompt); the OS keychain
 backend timing; Hermes with `protocol: stateless` (known to raise on `InputRequiredResult`, A05 V7).
+
+Run 41357960409 (workflow_dispatch @897e73b): all 9 jobs green — `check` on ubuntu / macos / windows × Node 22.19.0 and
+24.21.0, `install-check` on ubuntu / macos / windows (the MCP stdio step in both eras included).
