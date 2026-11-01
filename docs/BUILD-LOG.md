@@ -2619,3 +2619,30 @@ failing assertion is quoted per finding below). After the fixes: 22 / 22 green.
   A future multi-App shell must do the same.
 - The redirect warning describes the fetch gate's rule. Redirect targets are not known at plan time, so they cannot
   be listed.
+
+## MS21 — client smoke (Claude Code, Hermes) and CI matrix
+
+Against a temp `CUSTOMER_FINDER_HOME` (`~/.hermes/cache/scratch/cf-smoke/home`, file secret backend selected through the
+container with an in-memory keyring, three prospects from a CSV, `location.nominatimEndpoint` = a loopback stub on
+`127.0.0.1:47811` that logs every request). `~/.local/share/customer-finder` was not touched (DB mtime 2026-10-30).
+
+| Client | Mode | Result |
+|---|---|---|
+| Claude Code 2.1.314, `claude -p --mcp-config … --strict-mcp-config` (2026-07-28) | ask | `prospects_list`, `contacts_add`, `outreach_save` (a draft the model wrote) ok; `plan(geocode)` ok with `needsConsent: true`; `geocode` → `cancelled` "Declined — nothing was sent" (a non-interactive session cannot answer the elicitation); stub log empty |
+| Claude Code 2.1.314, interactive (PTY) | ask | the elicitation dialog showed "customer-finder wants to run geocode. Accept to allow it to send: the location text "Emporia, KS" and a User-Agent with your network.contact → 127.0.0.1:47811 … Decline: nothing is sent." Stub log empty before Accept; after Accept exactly one request `/search?q=Emporia%2C+KS&format=jsonv2&addressdetails=1&limit=5`; candidates returned with the ODbL attribution |
+| Hermes (python mcp 2.0.0, default `protocol: auto`), registered with `hermes mcp add cf_smoke …` (37/37 tools), `hermes chat --oneshot` | ask | `prospects_list`, `contacts_add`, `outreach_save`, `plan` ok; `geocode` → Hermes logged `MCP server 'cf_smoke' elicitation request: customer-finder wants to run geocode…`, the non-interactive session declined → `cancelled`, stub log empty. With `--yolo` the elicitation is still declined (fail-closed), stub empty. The entry was removed afterwards; `~/.hermes/config.yaml` is byte-identical to the backup taken before |
+
+**Found and fixed by the smoke.** `plan`'s advertised `inputSchema` had a root `oneOf` (one member per action). Hermes's
+schema normaliser collapsed it to "no parameters", so the model saw a parameterless tool (OpenAI-style function
+calling refuses a root union as well). `plan` now advertises one flat strict object (`action` enum + every action's
+fields, optional, each described); `toPlanRequest` checks the per-action shape and answers a validation tool error
+(exit 2) for a missing field or another action's key. T-MCP-04 now requires every tool's input to be a flat object
+(no root `oneOf/anyOf/allOf/not/if`) and checks the per-action validation. Commit 4b78295.
+
+**CI.** Run 41357246157 (workflow_dispatch @b0ee69a): Linux and macOS × Node 22.19.0 / 24.21.0 green; Windows × both
+red on one test: `test/mcp/process.test.ts` "2025-era client … SIGTERM exits 0" got exit `null`, because Windows
+has no catchable SIGTERM (`kill()` terminates). The test now shuts down through stdin EOF on Windows (the portable path
+clients use, already green there in the EOF test) and keeps SIGTERM on POSIX. Commit 897e73b.
+
+**Not exercised:** the Accept path in Hermes (it needs an interactive Hermes approval prompt); the OS keychain
+backend timing; Hermes with `protocol: stateless` (known to raise on `InputRequiredResult`, A05 V7).
