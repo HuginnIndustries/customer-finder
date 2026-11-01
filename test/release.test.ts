@@ -85,6 +85,7 @@ describe("MS16 release hardening", () => {
       "dist/adapters/system/html-worker.js",
       "dist/adapters/sqlite/migrations/0001_init.sql",
       "dist/adapters/sqlite/migrations/0002_osm_extract_membership.sql",
+      "dist/adapters/sqlite/migrations/0003_created_via.sql",
       "dist/web/index.html",
     ]) {
       expect(files, required).toContain(required);

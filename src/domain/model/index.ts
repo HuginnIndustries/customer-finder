@@ -20,6 +20,13 @@ export type OutreachStatus = (typeof OUTREACH_STATUSES)[number];
 export const OUTREACH_ORIGINS = ["llm", "manual"] as const;
 export type OutreachOrigin = (typeof OUTREACH_ORIGINS)[number];
 
+/** Which shell wrote a contact, draft or prospect (A05 §9.3, migration 0003; spec-R277). */
+export const CREATED_VIA = ["app", "agent"] as const;
+export type CreatedVia = (typeof CREATED_VIA)[number];
+/** Who edited a prospect field: the `field_sources` value a patch writes (A05 §9.1; spec-R275). */
+export const FIELD_EDITORS = ["manual", "agent"] as const;
+export type FieldEditor = (typeof FIELD_EDITORS)[number];
+
 export const RUN_MODES = ["web", "ai_knowledge", "sources"] as const;
 export type RunMode = (typeof RUN_MODES)[number];
 export const RUN_STATUSES = ["running", "succeeded", "empty", "failed", "cancelled"] as const;
@@ -27,6 +34,19 @@ export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export const SEARCH_PROVIDERS = ["serper", "serpapi", "google_cse"] as const;
 export type SearchProviderId = (typeof SEARCH_PROVIDERS)[number];
+
+/**
+ * The only origins the search clients ever contact (spec-R120 class 3). Pure constants here so the planner can name
+ * them (A05 §9.5, spec-R279); `adapters/search` re-exports them as `SEARCH_ORIGINS`.
+ */
+export const SEARCH_PROVIDER_ORIGINS = Object.freeze({
+  serper: "https://google.serper.dev",
+  serpapi: "https://serpapi.com",
+  google_cse: "https://www.googleapis.com",
+} as const satisfies Record<SearchProviderId, string>);
+
+/** The NPI Registry's fixed host (spec-R120 class 3); `adapters/npi-registry` re-exports it as `NPI_HOST`. */
+export const NPI_REGISTRY_HOST = "npiregistry.cms.hhs.gov";
 
 export const LLM_PROVIDERS = [
   "anthropic",
@@ -40,6 +60,21 @@ export const LLM_PROVIDERS = [
   "openai_compatible",
 ] as const;
 export type LlmProviderId = (typeof LLM_PROVIDERS)[number];
+
+/**
+ * API host of each built-in LLM provider (pi-ai 1.0.4's provider descriptors; checked against the pinned library by
+ * T-DISC-24). `openai_compatible` uses the host of `llm.baseUrl`. Used to name plan destinations (spec-R279).
+ */
+export const LLM_PROVIDER_HOSTS = Object.freeze({
+  anthropic: "api.anthropic.com",
+  openai: "api.openai.com",
+  google: "generativelanguage.googleapis.com",
+  openrouter: "openrouter.ai",
+  groq: "api.groq.com",
+  xai: "api.x.ai",
+  mistral: "api.mistral.ai",
+  deepseek: "api.deepseek.com",
+} as const satisfies Record<Exclude<LlmProviderId, "openai_compatible">, string>);
 
 /** Structured key-free sources (spec §ProspectSource port). */
 export const SOURCE_IDS = [

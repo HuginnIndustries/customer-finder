@@ -3,6 +3,7 @@
 // Repository methods grow with their first consuming service (MS7+); every write path stays inside `transaction`.
 import type {
   ContactProvenance,
+  CreatedVia,
   ImportRunKind,
   ImportRunStatus,
   NormalisedRecord,
@@ -83,13 +84,20 @@ export interface ProspectRow {
   status: ProspectStatus;
   notes: string | null;
   dedupeKey: string;
+  /** Which shell wrote the row (A05 migration 0003; spec-R277). */
+  createdVia: CreatedVia;
   deletedAt: Iso | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
-export type NewProspect = Omit<ProspectRow, "id" | "status" | "deletedAt" | "createdAt" | "updatedAt" | "notes"> & {
+export type NewProspect = Omit<
+  ProspectRow,
+  "id" | "status" | "deletedAt" | "createdAt" | "updatedAt" | "notes" | "createdVia"
+> & {
   status?: ProspectStatus;
   notes?: string | null;
+  /** Default `app`. */
+  createdVia?: CreatedVia;
 };
 
 export interface ProspectSourceRow {
@@ -124,6 +132,8 @@ export interface ContactRow {
   isPrimary: boolean;
   notes: string | null;
   dedupeKey: string;
+  /** Which shell wrote the row (A05 migration 0003; spec-R277). */
+  createdVia: CreatedVia;
   createdAt: Iso;
   updatedAt: Iso;
 }
@@ -141,6 +151,8 @@ export interface OutreachRow {
   promptVersion: string | null;
   sentAt: Iso | null;
   notes: string | null;
+  /** Which shell wrote the row (A05 migration 0003; spec-R277). */
+  createdVia: CreatedVia;
   createdAt: Iso;
   updatedAt: Iso;
 }
@@ -417,7 +429,11 @@ export interface ProspectsRepo {
     before?: { createdAt: Iso; id: number };
   }): ProspectRow[];
   stats(): Record<ProspectStatus, number>;
-  update(id: number, patch: Partial<Omit<ProspectRow, "id" | "createdAt" | "dedupeKey">>, at: Iso): boolean;
+  update(
+    id: number,
+    patch: Partial<Omit<ProspectRow, "id" | "createdAt" | "dedupeKey" | "createdVia">>,
+    at: Iso,
+  ): boolean;
   trash(id: number, at: Iso): boolean;
   restore(id: number, at: Iso): boolean;
   purge(id: number): boolean;
@@ -451,7 +467,11 @@ export interface ContactsRepo {
   listFor(prospectId: number): ContactRow[];
   get(id: number): ContactRow | null;
   findByKey(prospectId: number, dedupeKey: string): ContactRow | null;
-  insert(c: Omit<ContactRow, "id" | "createdAt" | "updatedAt">, at: Iso): number;
+  /** `createdVia` defaults to `app`. */
+  insert(
+    c: Omit<ContactRow, "id" | "createdAt" | "updatedAt" | "createdVia"> & { createdVia?: CreatedVia },
+    at: Iso,
+  ): number;
   /** Fills only null fields (manual edits are never overwritten, spec-R076); returns whether anything changed. */
   fillNulls(id: number, patch: Partial<Pick<ContactRow, "title" | "email" | "phone" | "sourceUrl">>, at: Iso): boolean;
   update(id: number, patch: Partial<Omit<ContactRow, "id" | "prospectId" | "createdAt">>, at: Iso): boolean;
@@ -462,7 +482,13 @@ export interface ContactsRepo {
 export interface OutreachRepo {
   listFor(prospectId: number): OutreachRow[];
   get(id: number): OutreachRow | null;
-  insert(o: Omit<OutreachRow, "id" | "createdAt" | "updatedAt" | "status" | "sentAt">, at: Iso): number;
+  /** `createdVia` defaults to `app`. */
+  insert(
+    o: Omit<OutreachRow, "id" | "createdAt" | "updatedAt" | "status" | "sentAt" | "createdVia"> & {
+      createdVia?: CreatedVia;
+    },
+    at: Iso,
+  ): number;
   update(
     id: number,
     patch: Partial<Pick<OutreachRow, "subject" | "body" | "notes" | "status" | "sentAt">>,

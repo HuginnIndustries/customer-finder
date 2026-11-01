@@ -4,8 +4,14 @@
 import { type DecodedContact, decodeContacts, outcomeMessage } from "../../domain/decode/index.js";
 import { contactDedupeKey } from "../../domain/dedupe/index.js";
 import { contactPageUrls, contactQueries, sniffFeed } from "../../domain/heuristics/index.js";
-import type { ContactProvenance, OperationReport, OperationStep, SearchResult } from "../../domain/model/index.js";
-import { ServiceError } from "../../domain/model/index.js";
+import type {
+  ContactProvenance,
+  CreatedVia,
+  OperationReport,
+  OperationStep,
+  SearchResult,
+} from "../../domain/model/index.js";
+import { CREATED_VIA, ServiceError } from "../../domain/model/index.js";
 import { contactPrompt, deriveSlots, type PromptPage } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
@@ -453,7 +459,14 @@ export class ContactsService {
 
   // ---------------------------------------------------------------- manual contacts (spec-R079)
 
-  add(prospectId: number, input: ContactInput): ContactRow {
+  /** Manual contact (spec-R079); A05 spec-R277: `createdVia` `app` (default) or `agent`. */
+  add(prospectId: number, input: ContactInput, opts: { createdVia?: CreatedVia } = {}): ContactRow {
+    const createdVia = opts.createdVia ?? "app";
+    if (!(CREATED_VIA as readonly string[]).includes(createdVia)) {
+      throw new ServiceError("validation", "createdVia must be app or agent", {
+        fields: [{ path: "createdVia", message: "Invalid" }],
+      });
+    }
     this.activeProspect(prospectId);
     const c = this.#clean(input);
     const key = contactDedupeKey(c);
@@ -477,6 +490,7 @@ export class ContactsService {
           isPrimary: !hasPrimary && c.email !== null,
           notes: blank(input.notes),
           dedupeKey: key,
+          createdVia,
         },
         this.deps.clock.nowIso(),
       );

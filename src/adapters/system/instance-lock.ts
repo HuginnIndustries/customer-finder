@@ -1,6 +1,6 @@
 // spec-M19 adapters/system — the exclusive instance lock (spec-R007; T-CLI-05 at MS13): `<data dir>/instance.lock`
 // created with O_EXCL and holding `{pid, startedAt, mode}`. A lock whose process is gone is stale and taken over; a
-// live holder is reported (pid, mode) so the shell can print "customer-finder is running (pid N) …".
+// live holder is reported (pid, mode) so the shell can print "customer-finder serve (pid N) holds the data directory …".
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 

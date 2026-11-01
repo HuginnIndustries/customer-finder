@@ -2,8 +2,8 @@
 // (drafts-only: drafted → sent → replied | bounced), and the server-built `mailto:` hand-off (spec-R080…R086).
 // Nothing is ever sent by the app (D027). Layer S2.
 import { decodeOutreach, outcomeMessage } from "../../domain/decode/index.js";
-import type { OperationReport, OutreachOrigin, OutreachStatus } from "../../domain/model/index.js";
-import { outreachTransition, ServiceError } from "../../domain/model/index.js";
+import type { CreatedVia, OperationReport, OutreachOrigin, OutreachStatus } from "../../domain/model/index.js";
+import { CREATED_VIA, outreachTransition, ServiceError } from "../../domain/model/index.js";
 import { deriveSlots, outreachPrompt } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
@@ -180,8 +180,17 @@ export class OutreachService {
     });
   }
 
-  /** Save (spec-R081): a `drafted` row with origin, contact, recipient snapshot and prompt version. */
-  save(prospectId: number, input: SaveDraftInput): OutreachRow {
+  /**
+   * Save (spec-R081): a `drafted` row with origin, contact, recipient snapshot and prompt version. A05 spec-R277:
+   * `createdVia` `app` (default: the CLI's `outreach add`, the web app) or `agent` (an MCP client's own draft).
+   */
+  save(prospectId: number, input: SaveDraftInput, opts: { createdVia?: CreatedVia } = {}): OutreachRow {
+    const createdVia = opts.createdVia ?? "app";
+    if (!(CREATED_VIA as readonly string[]).includes(createdVia)) {
+      throw new ServiceError("validation", "createdVia must be app or agent", {
+        fields: [{ path: "createdVia", message: "Invalid" }],
+      });
+    }
     this.#prospect(prospectId);
     const subject = blank(input.subject);
     const body = input.body === null || input.body === undefined || input.body.trim() === "" ? null : input.body;
@@ -214,6 +223,7 @@ export class OutreachService {
         origin: input.origin,
         promptVersion: input.origin === "llm" ? promptVersion : (promptVersion ?? null),
         notes: blank(input.notes),
+        createdVia,
       },
       this.deps.clock.nowIso(),
     );

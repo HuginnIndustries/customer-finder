@@ -4,7 +4,7 @@
 // run-membership links (review F08), scope removal keeping linked records (review F21).
 import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
-import type { NormalisedRecord, ProspectStatus, SearchArea, SourceId } from "../../domain/model/index.js";
+import type { CreatedVia, NormalisedRecord, ProspectStatus, SearchArea, SourceId } from "../../domain/model/index.js";
 import type {
   CatalogueRepo,
   ConfigRepo,
@@ -240,6 +240,9 @@ function toRun(r: Row): SearchRunRow {
     finishedAt: str(r.finished_at),
   };
 }
+/** `created_via` (migration 0003); `app` for a row read from an older schema in a test fixture. */
+const createdVia = (v: unknown): CreatedVia => (v === "agent" ? "agent" : "app");
+
 function toProspect(r: Row): ProspectRow {
   return {
     id: r.id as number,
@@ -261,6 +264,7 @@ function toProspect(r: Row): ProspectRow {
     status: r.status as ProspectStatus,
     notes: str(r.notes),
     dedupeKey: r.dedupe_key as string,
+    createdVia: createdVia(r.created_via),
     deletedAt: str(r.deleted_at),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -280,6 +284,7 @@ function toContact(r: Row): ContactRow {
     isPrimary: r.is_primary === 1,
     notes: str(r.notes),
     dedupeKey: r.dedupe_key as string,
+    createdVia: createdVia(r.created_via),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -298,6 +303,7 @@ function toOutreach(r: Row): OutreachRow {
     promptVersion: str(r.prompt_version),
     sentAt: str(r.sent_at),
     notes: str(r.notes),
+    createdVia: createdVia(r.created_via),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -901,14 +907,21 @@ function prospectsRepo(db: Db): ProspectsRepo {
       const r = db
         .prepare(
           `INSERT INTO prospects(name, type, location, description, event_name, event_date, event_date_text, website, calendar_feed_url,
-             main_email, main_phone, address, provenance, field_sources_json, search_run_id, status, notes, dedupe_key, created_at, updated_at)
+             main_email, main_phone, address, provenance, field_sources_json, search_run_id, status, notes, dedupe_key, created_via,
+             created_at, updated_at)
            VALUES (@name, @type, @location, @description, @eventName, @eventDate, @eventDateText, @website, @calendarFeedUrl,
-             @mainEmail, @mainPhone, @address, @provenance, @fieldSources, @searchRunId, @status, @notes, @dedupeKey, @at, @at)
+             @mainEmail, @mainPhone, @address, @provenance, @fieldSources, @searchRunId, @status, @notes, @dedupeKey, @createdVia,
+             @at, @at)
            ON CONFLICT(dedupe_key) DO NOTHING RETURNING id`,
         )
-        .get({ ...p, fieldSources: json(p.fieldSources), status: p.status ?? "new", notes: p.notes ?? null, at }) as
-        | { id: number }
-        | undefined;
+        .get({
+          ...p,
+          fieldSources: json(p.fieldSources),
+          status: p.status ?? "new",
+          notes: p.notes ?? null,
+          createdVia: p.createdVia ?? "app",
+          at,
+        }) as { id: number } | undefined;
       return r ? r.id : null;
     },
     findByDedupeKey: (key) => {
@@ -1070,8 +1083,9 @@ function contactsRepo(db: Db): ContactsRepo {
       (
         db
           .prepare(
-            `INSERT INTO contacts(prospect_id, name, title, email, phone, provenance, source_url, verified, is_primary, notes, dedupe_key, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+            `INSERT INTO contacts(prospect_id, name, title, email, phone, provenance, source_url, verified, is_primary, notes, dedupe_key,
+               created_via, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
           )
           .get(
             c.prospectId,
@@ -1085,6 +1099,7 @@ function contactsRepo(db: Db): ContactsRepo {
             b(c.isPrimary),
             c.notes,
             c.dedupeKey,
+            c.createdVia ?? "app",
             at,
             at,
           ) as {
@@ -1156,8 +1171,9 @@ function outreachRepo(db: Db): OutreachRepo {
       (
         db
           .prepare(
-            `INSERT INTO outreach(prospect_id, contact_id, recipient_name, recipient_email, subject, body, origin, prompt_version, notes, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+            `INSERT INTO outreach(prospect_id, contact_id, recipient_name, recipient_email, subject, body, origin, prompt_version, notes,
+               created_via, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
           )
           .get(
             o.prospectId,
@@ -1169,6 +1185,7 @@ function outreachRepo(db: Db): OutreachRepo {
             o.origin,
             o.promptVersion,
             o.notes,
+            o.createdVia ?? "app",
             at,
             at,
           ) as {
