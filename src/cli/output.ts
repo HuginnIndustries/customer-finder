@@ -1,7 +1,16 @@
-// spec-M33 cli/output — exit codes (spec-R185), error → exit-code mapping, JSON and plain-text rendering.
-import { isServiceError, type OperationReport } from "../domain/model/index.js";
+// spec-M33 cli/output — exit codes (spec-R185), error → exit-code mapping, JSON and plain-text rendering. The kind →
+// exit-code table itself lives in `domain/model` (A05 §6): the MCP shell maps errors with the same numbers and the
+// shells never import each other (spec-M51).
+import {
+  EXIT_CODES,
+  exitCodeOfKind,
+  exitCodeOfReport,
+  isServiceError,
+  type OperationReport,
+} from "../domain/model/index.js";
 
-export const EXIT = { ok: 0, failed: 1, usage: 2, config: 3, busy: 4, cancelled: 130 } as const;
+export const EXIT = EXIT_CODES;
+export { exitCodeOfReport };
 
 /** A command-line usage error (exit 2). */
 export class UsageError extends Error {
@@ -11,44 +20,11 @@ export class UsageError extends Error {
   }
 }
 
-/**
- * ServiceError kinds → exit codes: invalid input and confirmations without `--yes` are usage errors (2);
- * configuration problems (incl. `needs_coverage`: no source is ready, and `no_data_source`) are 3; a held lock or a
- * running operation of the same kind is 4; a cancel is 130; everything else is an operation failure (1).
- */
+/** A thrown value → exit code: a usage error is 2, a ServiceError maps by its kind (`exitCodeOfKind`), else 1. */
 export function exitCodeOf(e: unknown): number {
   if (e instanceof UsageError) return EXIT.usage;
   if (!isServiceError(e)) return EXIT.failed;
-  switch (e.kind) {
-    case "validation":
-    case "needs_confirmation":
-      return EXIT.usage;
-    case "config_error":
-    case "needs_coverage":
-    case "no_data_source":
-      return EXIT.config;
-    case "operation_busy":
-      return EXIT.busy;
-    case "cancelled":
-      return EXIT.cancelled;
-    default:
-      return EXIT.failed;
-  }
-}
-
-/** Final operation report → exit code (0 also for "nothing found"). */
-export function exitCodeOfReport(r: OperationReport): number {
-  switch (r.status) {
-    case "succeeded":
-    case "empty":
-      return EXIT.ok;
-    case "cancelled":
-      return EXIT.cancelled;
-    case "needs_confirmation":
-      return EXIT.usage;
-    case "failed":
-      return r.error?.kind === "config_error" || r.error?.kind === "needs_coverage" ? EXIT.config : EXIT.failed;
-  }
+  return exitCodeOfKind(e.kind);
 }
 
 type Cell = string | number | boolean | null | undefined;

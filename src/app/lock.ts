@@ -1,7 +1,7 @@
 // spec-M32 app/lock — the exclusive instance lock of the shells (spec-R007; T-CLI-05): one writing process (the server,
 // one mutating CLI command or, from MS21b, one MCP write slot). A live holder becomes `operation_busy` (CLI exit 4)
 // whose message names the holder's mode and pid and whose details carry both (A05 §4, D051).
-import { acquireInstanceLock, type LockInfo } from "../adapters/system/instance-lock.js";
+import { acquireInstanceLock, inspectInstanceLock, type LockInfo } from "../adapters/system/instance-lock.js";
 import { ServiceError } from "../domain/model/index.js";
 
 export type { LockInfo };
@@ -33,4 +33,9 @@ export function takeInstanceLock(
     });
   }
   return r.release;
+}
+
+/** Who holds the data directory right now (a live holder only), without taking the lock (A05 `app_status`). */
+export function instanceLockHolder(dataDir: string, isAlive?: (pid: number) => boolean): LockInfo | null {
+  return inspectInstanceLock(dataDir, isAlive);
 }

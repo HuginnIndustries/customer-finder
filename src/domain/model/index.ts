@@ -206,6 +206,58 @@ export interface OperationReport {
   error?: { kind: ErrorKind; message: string };
 }
 
+// ---------------------------------------------------------------- exit codes (spec-R185; A05 §6, D054)
+
+/**
+ * The CLI exit codes (spec-R185). The MCP error envelope carries the same number (A05 §6), so the mapping lives here
+ * where both shells read it without importing each other (spec-M51, D049).
+ */
+export const EXIT_CODES = { ok: 0, failed: 1, usage: 2, config: 3, busy: 4, cancelled: 130 } as const;
+
+/**
+ * Error kind → exit code: invalid input and confirmations without consent are usage errors (2); configuration problems
+ * (incl. `needs_coverage`: no source is ready, and `no_data_source`) are 3; a held lock or a running operation of the
+ * same kind is 4; a cancel is 130; everything else is an operation failure (1).
+ */
+export function exitCodeOfKind(kind: ErrorKind): number {
+  switch (kind) {
+    case "validation":
+    case "needs_confirmation":
+      return EXIT_CODES.usage;
+    case "config_error":
+    case "needs_coverage":
+    case "no_data_source":
+      return EXIT_CODES.config;
+    case "operation_busy":
+      return EXIT_CODES.busy;
+    case "cancelled":
+      return EXIT_CODES.cancelled;
+    default:
+      return EXIT_CODES.failed;
+  }
+}
+
+/** Final operation report → exit code (0 also for "nothing found"; spec-R004). */
+export function exitCodeOfReport(r: OperationReport): number {
+  switch (r.status) {
+    case "succeeded":
+    case "empty":
+      return EXIT_CODES.ok;
+    case "cancelled":
+      return EXIT_CODES.cancelled;
+    case "needs_confirmation":
+      return EXIT_CODES.usage;
+    case "failed":
+      return r.error?.kind === "config_error" || r.error?.kind === "needs_coverage"
+        ? EXIT_CODES.config
+        : EXIT_CODES.failed;
+  }
+}
+
+/** `customer-finder mcp --egress …` (A05 §7.3, D052): how egress consent is given to an MCP client. */
+export const EGRESS_MODES = ["ask", "allow", "off"] as const;
+export type EgressMode = (typeof EGRESS_MODES)[number];
+
 // ---------------------------------------------------------------- web search (bundle §P-SEARCH)
 
 export type SearchResultKind = "organic" | "local" | "events" | "news";

@@ -74,3 +74,9 @@ export function acquireInstanceLock(
   const holder = readLock(file);
   return { ok: false, holder: holder ?? { pid: 0, startedAt: "", mode: "unknown" } };
 }
+
+/** The live holder of the lock, or null (none, stale or unreadable) — read only, nothing is taken (A05 `app_status`). */
+export function inspectInstanceLock(dataDir: string, isAlive: (pid: number) => boolean = alive): LockInfo | null {
+  const holder = readLock(path.join(dataDir, LOCK_FILE));
+  return holder && isAlive(holder.pid) ? holder : null;
+}

@@ -142,6 +142,15 @@ function hostOfUrl(u: string | null | undefined): string | null {
   return r.ok ? new URL(r.url.href).host : null;
 }
 
+/** spec-R279: the configured search and LLM provider hosts (null when not configured) — also the MCP `plan` (A05 §7.4). */
+export function providerHosts(cfg: Config): { searchHost: string | null; llmHost: string | null } {
+  const searchHost = cfg.search.provider === "none" ? null : hostOfUrl(SEARCH_PROVIDER_ORIGINS[cfg.search.provider]);
+  const llm = cfg.llm.provider;
+  const llmHost =
+    llm === null ? null : llm === "openai_compatible" ? hostOfUrl(cfg.llm.baseUrl) : LLM_PROVIDER_HOSTS[llm];
+  return { searchHost, llmHost };
+}
+
 /** spec-R279: the plan's destinations from the config in force (the same data the MCP consent message shows). */
 export function destinationsOf(plan: Omit<DiscoveryPlan, "destinations">, cfg: Config): PlanDestination[] {
   const op = cfg.osm.overpass;
@@ -153,17 +162,14 @@ export function destinationsOf(plan: Omit<DiscoveryPlan, "destinations">, cfg: C
         : op.mode === "custom"
           ? hostOfUrl(op.endpoint)
           : null;
-  const search = cfg.search.provider === "none" ? null : hostOfUrl(SEARCH_PROVIDER_ORIGINS[cfg.search.provider]);
-  const llm = cfg.llm.provider;
-  const llmHost =
-    llm === null ? null : llm === "openai_compatible" ? hostOfUrl(cfg.llm.baseUrl) : LLM_PROVIDER_HOSTS[llm];
+  const { searchHost, llmHost } = providerHosts(cfg);
   return planDestinations({
     mode: plan.mode,
     estimate: plan.estimate,
     budgets: cfg.budgets,
     overpassHost,
     npiTiles: plan.sources?.online.npi?.tiles.length ?? 0,
-    searchHost: search,
+    searchHost,
     llmHost,
   });
 }

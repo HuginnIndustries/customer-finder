@@ -390,3 +390,174 @@ export function planDestinations(i: DestinationInput): PlanDestination[] {
   }
   return out;
 }
+
+// ---------------------------------------------------------------- A05 §7.4: the other egress actions (spec-R279)
+
+/**
+ * A destination of a non-discovery action (A05 §7.4). `maxRequests` is `null` when the request count is decided by
+ * what the host publishes at run time (a dataset's file list and paged REST answers): the plan names the host and
+ * what it receives, but no number it could not keep.
+ */
+export interface ActionDestination extends Omit<PlanDestination, "maxRequests"> {
+  maxRequests: number | null;
+}
+
+/** What `plan` reports for an action besides discovery: its destinations, the budgeted-call estimate and warnings. */
+export interface ActionPlan {
+  destinations: ActionDestination[];
+  /**
+   * The spec-R050 budget categories. Geocoder lookups and dataset / OSM downloads are not budgeted calls, so those
+   * plans carry a zero estimate and count their requests in `destinations[].maxRequests`.
+   */
+  estimate: Estimate;
+  warnings: string[];
+}
+
+export const ZERO_ESTIMATE: Estimate = Object.freeze({
+  searchCalls: 0,
+  onlineSourceCalls: 0,
+  maxEnrichmentSearches: 0,
+  maxFetches: 0,
+  llmCalls: 0,
+  total: 0,
+});
+
+/** Contact finding falls back to two web searches when the website gives no usable page (spec-R073). */
+export const CONTACT_SEARCH_QUERIES = 2;
+
+/** Resolve location (spec-R041): one Nominatim request carrying the typed text (class 2, configured endpoint). */
+export function geocodePlan(i: { host: string; text: string }): ActionPlan {
+  return {
+    destinations: [
+      {
+        host: i.host,
+        egressClass: 2,
+        purpose: "Looks up the location (OpenStreetMap Nominatim)",
+        maxRequests: 1,
+        sends: [`the location text ${JSON.stringify(i.text)}`, USER_AGENT_CONTACT],
+      },
+    ],
+    estimate: ZERO_ESTIMATE,
+    warnings: [],
+  };
+}
+
+/**
+ * Find contacts (spec-R072…R074): the prospect's own website through the fetch gate (homepage + up to
+ * `budgets.contactPages` same-site pages, class 1), the search provider when the website gives no usable page or
+ * there is none (class 3), and one LLM call (class 2). Unconfigured providers are left out (the run is refused
+ * before any call, spec-R030 / R112) and named in a warning.
+ */
+export function contactsFindPlan(i: {
+  websiteHost: string | null;
+  contactPages: number;
+  searchHost: string | null;
+  llmHost: string | null;
+  /** `field_sources.website = "agent"`: an MCP client set the website (A05 §7.4, §11 T3). */
+  websiteSetByAgent: boolean;
+}): ActionPlan {
+  const destinations: ActionDestination[] = [];
+  const warnings: string[] = [];
+  const pages = i.websiteHost ? 1 + Math.max(0, i.contactPages) : 0;
+  if (i.websiteHost) {
+    destinations.push({
+      host: i.websiteHost,
+      egressClass: 1,
+      purpose: "The prospect's own website: the homepage and same-site contact pages (through the fetch gate)",
+      maxRequests: pages,
+      sends: ["plain GET requests (nothing of yours)"],
+    });
+  }
+  if (i.searchHost) {
+    destinations.push({
+      host: i.searchHost,
+      egressClass: 3,
+      purpose: i.websiteHost
+        ? "Web search fallback when the website gives no usable page"
+        : "Web search for the prospect's contacts (it has no website)",
+      maxRequests: CONTACT_SEARCH_QUERIES,
+      sends: ["two search queries built from the organisation name, its location and your contact-query hint"],
+    });
+  } else {
+    warnings.push(
+      i.websiteHost
+        ? "No search provider is configured: when the website gives no usable page the run ends with no data source"
+        : "The prospect has no website and no search provider is configured: the run will be refused (no data source)",
+    );
+  }
+  if (i.llmHost) {
+    destinations.push({
+      host: i.llmHost,
+      egressClass: 2,
+      purpose: "Extracts the contacts from the fetched pages or search results (contact@2)",
+      maxRequests: 1,
+      sends: [
+        "page-text excerpts or search result titles, snippets and URLs",
+        "the organisation name, location and website",
+        "your business profile",
+      ],
+    });
+  } else {
+    warnings.push("No AI provider is configured: the run will be refused before anything is sent");
+  }
+  if (i.websiteSetByAgent) {
+    warnings.push(
+      "The prospect's website was set by an MCP client (field_sources.website = agent): check its host in the " +
+        "destinations before you consent",
+    );
+  }
+  const searchCalls = i.searchHost ? CONTACT_SEARCH_QUERIES : 0;
+  const llmCalls = i.llmHost ? 1 : 0;
+  return {
+    destinations,
+    estimate: {
+      searchCalls,
+      onlineSourceCalls: 0,
+      maxEnrichmentSearches: 0,
+      maxFetches: pages,
+      llmCalls,
+      total: searchCalls + pages + llmCalls,
+    },
+    warnings,
+  };
+}
+
+/** Dataset import (spec-R234…R236): `HEAD` + `GET` of the source's published files on its fixed hosts (class 3). */
+export function datasetImportPlan(i: {
+  hosts: readonly string[];
+  title: string;
+  states: readonly string[];
+}): ActionPlan {
+  return {
+    destinations: i.hosts.map((host) => ({
+      host,
+      egressClass: 3 as const,
+      purpose: `Downloads the published files of ${i.title} (filtered to ${i.states.join(", ")} after download)`,
+      maxRequests: null,
+      sends: ["HEAD and GET requests for the published files (the file list decides the count)", USER_AGENT_CONTACT],
+    })),
+    estimate: ZERO_ESTIMATE,
+    warnings: [
+      "The download size is checked with HEAD at run time; above datasets.maxDownloadBytes a second consent is needed",
+    ],
+  };
+}
+
+/** OSM extract import (spec-R220…R224): `HEAD` + `GET` of one region extract on `osm.extract.baseUrl` (class 2). */
+export function osmImportPlan(i: { host: string; region: string; url: string }): ActionPlan {
+  return {
+    destinations: [
+      {
+        host: i.host,
+        egressClass: 2,
+        purpose: `Downloads the OpenStreetMap extract of ${i.region}`,
+        maxRequests: 2,
+        sends: [`HEAD and GET of ${i.url}`, USER_AGENT_CONTACT],
+      },
+    ],
+    estimate: ZERO_ESTIMATE,
+    warnings: [
+      "The download size is checked with HEAD at run time; above datasets.maxDownloadBytes a second consent is needed",
+    ],
+  };
+}

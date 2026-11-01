@@ -94,6 +94,49 @@ export class OutreachService {
     return this.deps.store.repos.outreach.listFor(prospectId);
   }
 
+  /** The rendered outreach@2 prompt for a prospect and its recipient (spec-R080); pure over the config in force. */
+  #prompt(p: ProspectRow, to: ContactRow | null, cfg: ReturnType<SettingsService["current"]>) {
+    const catalogue = this.deps.catalogue.promptCatalogue();
+    const slots = deriveSlots(cfg.business, catalogue, { location: p.location ?? "" });
+    const typeLabel = catalogue.find((t) => t.id === p.type)?.label ?? p.type;
+    return outreachPrompt(slots, {
+      name: p.name,
+      type: typeLabel,
+      description: p.description,
+      eventName: p.eventName,
+      eventDate: p.eventDate,
+      eventDateText: p.eventDateText,
+      contactName: to?.name ?? null,
+      contactTitle: to?.title ?? null,
+    });
+  }
+
+  /**
+   * A05 `outreach_brief` (D060): the app's own outreach@2 system and user text for a prospect (prospect values inside
+   * the escaped untrusted block) and the recipient, so an MCP client's model drafts in the app's voice. Nothing is
+   * sent and no LLM is needed; the business profile is required as for every drafting use case (spec-R030).
+   */
+  brief(
+    prospectId: number,
+    contactId?: number | null,
+  ): {
+    promptVersion: string;
+    system: string;
+    user: string;
+    recipient: { contactId: number; name: string; title: string | null; email: string | null } | null;
+  } {
+    const p = this.#prospect(prospectId);
+    const to = this.recipient(prospectId, contactId);
+    this.deps.settings.requireProfile();
+    const prompt = this.#prompt(p, to, this.deps.settings.current());
+    return {
+      promptVersion: prompt.promptId,
+      system: prompt.system,
+      user: prompt.user,
+      recipient: to ? { contactId: to.id, name: to.name, title: to.title, email: to.email } : null,
+    };
+  }
+
   /** Generate (spec-R080, R081): an operation (3 min) whose `ok` result is a draft preview — nothing is persisted. */
   async generate(
     prospectId: number,
@@ -106,19 +149,7 @@ export class OutreachService {
     if (!llm.ok) throw new ServiceError("config_error", llm.message);
     const cfg = this.deps.settings.current();
     return this.deps.ops.start("draft", async (ctx) => {
-      const catalogue = this.deps.catalogue.promptCatalogue();
-      const slots = deriveSlots(cfg.business, catalogue, { location: p.location ?? "" });
-      const typeLabel = catalogue.find((t) => t.id === p.type)?.label ?? p.type;
-      const prompt = outreachPrompt(slots, {
-        name: p.name,
-        type: typeLabel,
-        description: p.description,
-        eventName: p.eventName,
-        eventDate: p.eventDate,
-        eventDateText: p.eventDateText,
-        contactName: to?.name ?? null,
-        contactTitle: to?.title ?? null,
-      });
+      const prompt = this.#prompt(p, to, cfg);
       this.deps.logger?.verbose("outreach.prompt", { system: prompt.system, user: prompt.user });
       const started = this.deps.clock.now().getTime();
       const req = {

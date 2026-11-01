@@ -483,9 +483,12 @@ export class DatasetsService {
     return { states: [...states].sort(), regions: [...regions].sort() };
   }
 
-  history(filter: { sourceId?: string; limit?: number } = {}): ImportRunRow[] {
-    const f: { sourceId?: string; limit: number } = { limit: Math.min(Math.max(filter.limit ?? 50, 1), 500) };
+  history(filter: { sourceId?: string; limit?: number; beforeId?: number } = {}): ImportRunRow[] {
+    const f: { sourceId?: string; limit: number; beforeId?: number } = {
+      limit: Math.min(Math.max(filter.limit ?? 50, 1), 500),
+    };
     if (filter.sourceId) f.sourceId = filter.sourceId;
+    if (filter.beforeId !== undefined) f.beforeId = filter.beforeId;
     return this.deps.store.repos.importRuns.list(f);
   }
 
