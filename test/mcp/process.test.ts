@@ -184,7 +184,7 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
     expect(existsSync(path.join(home, "instance.lock"))).toBe(false);
   }, 60_000);
 
-  it("a 2025-era client (initialize) is served by the same process; SIGTERM exits 0", async () => {
+  it("a 2025-era client (initialize) is served by the same process; SIGTERM (POSIX) / stdin EOF (Windows) exits 0", async () => {
     const home = await seededHome();
     const { child, t } = spawnMcp(home);
     const client = new Client({ name: "cf-proc", version: "0" }, { versionNegotiation: { mode: "legacy" } });
@@ -196,7 +196,10 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
       protocolEra: "legacy",
       egressMode: "ask",
     });
-    child.kill("SIGTERM");
+    // Windows has no catchable SIGTERM (`kill()` terminates the process, exit code null — CI run 41357246157); there
+    // the portable shutdown a client uses is stdin EOF
+    if (process.platform === "win32") child.stdin?.end();
+    else child.kill("SIGTERM");
     expect(await exitOf(child)).toBe(0);
     for (const line of t.lines) expect((JSON.parse(line) as { jsonrpc: string }).jsonrpc).toBe("2.0");
   }, 60_000);
