@@ -1064,6 +1064,25 @@ function prospectsRepo(db: Db): ProspectsRepo {
       for (const s of sources)
         ins.run(prospectId, searchRunId, s.url, s.title, s.snippet, s.kind, s.provider, s.retrievedAt);
     },
+    moveSources: (fromId, toId) => {
+      const moved = db
+        .prepare("UPDATE OR IGNORE prospect_sources SET prospect_id = ? WHERE prospect_id = ?")
+        .run(toId, fromId).changes;
+      // the rows left behind are urls the target already has: ignored (the target's evidence wins)
+      db.prepare("DELETE FROM prospect_sources WHERE prospect_id = ?").run(fromId);
+      return moved;
+    },
+    moveRecords: (fromId, toId, at) => {
+      const added = db
+        .prepare(
+          `INSERT INTO prospect_records(prospect_id, record_id, role, linked_at)
+           SELECT ?, record_id, 'merged', ? FROM prospect_records WHERE prospect_id = ? ORDER BY record_id
+           ON CONFLICT(prospect_id, record_id) DO NOTHING`,
+        )
+        .run(toId, at, fromId).changes;
+      db.prepare("DELETE FROM prospect_records WHERE prospect_id = ?").run(fromId);
+      return added;
+    },
   };
 }
 
@@ -1154,6 +1173,10 @@ function contactsRepo(db: Db): ContactsRepo {
         cid,
       );
     },
+    move: (id, toPid, isPrimary, at) =>
+      db
+        .prepare("UPDATE contacts SET prospect_id = ?, is_primary = ?, updated_at = ? WHERE id = ?")
+        .run(toPid, b(isPrimary), at, id).changes === 1,
   };
 }
 
@@ -1207,6 +1230,12 @@ function outreachRepo(db: Db): OutreachRepo {
       );
     },
     delete: (id) => db.prepare("DELETE FROM outreach WHERE id = ?").run(id).changes === 1,
+    moveAll: (fromPid, toPid, at) =>
+      db.prepare("UPDATE outreach SET prospect_id = ?, updated_at = ? WHERE prospect_id = ?").run(toPid, at, fromPid)
+        .changes,
+    repointContact: (fromCid, toCid, at) =>
+      db.prepare("UPDATE outreach SET contact_id = ?, updated_at = ? WHERE contact_id = ?").run(toCid, at, fromCid)
+        .changes,
   };
 }
 

@@ -461,6 +461,17 @@ export interface ProspectsRepo {
       retrievedAt: Iso;
     }[],
   ): void;
+  /**
+   * Merge (spec-R278): moves the sources of `fromId` to `toId` with insert-or-ignore semantics on
+   * `UNIQUE(prospect_id, url)` — a url the target already has stays the target's; `fromId` keeps none. Returns the
+   * number of rows moved.
+   */
+  moveSources(fromId: number, toId: number): number;
+  /**
+   * Merge (spec-R278): links the records of `fromId` to `toId` as `merged` (a record already linked to `toId` keeps
+   * its link, so the target's single primary stays) and removes `fromId`'s links. Returns the number of new links.
+   */
+  moveRecords(fromId: number, toId: number, at: Iso): number;
 }
 
 export interface ContactsRepo {
@@ -477,6 +488,8 @@ export interface ContactsRepo {
   update(id: number, patch: Partial<Omit<ContactRow, "id" | "prospectId" | "createdAt">>, at: Iso): boolean;
   delete(id: number): boolean;
   setPrimary(prospectId: number, contactId: number, at: Iso): void;
+  /** Merge (spec-R278): re-parents a contact (its id, drafts and dedupe key stay) and sets its primary marker. */
+  move(id: number, toProspectId: number, isPrimary: boolean, at: Iso): boolean;
 }
 
 export interface OutreachRepo {
@@ -495,6 +508,10 @@ export interface OutreachRepo {
     at: Iso,
   ): boolean;
   delete(id: number): boolean;
+  /** Merge (spec-R278): every row of `fromProspectId` (any status) moves to `toProspectId`; returns the count. */
+  moveAll(fromProspectId: number, toProspectId: number, at: Iso): number;
+  /** Merge (spec-R278): drafts pointing at a dropped duplicate contact point at the kept one; returns the count. */
+  repointContact(fromContactId: number, toContactId: number, at: Iso): number;
 }
 
 export interface UsageRepo {

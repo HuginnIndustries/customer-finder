@@ -6,7 +6,12 @@
 // streaming cap, one undici pool per provider. The location is never a provider parameter (spec-R046). Responses go
 // through the pure normaliser (spec-M08). Never rejects. Usage rows are written by the calling service.
 import { type Dispatcher, Pool, request } from "undici";
-import type { SearchErrorReason, SearchOutcome, SearchProviderId } from "../../domain/model/index.js";
+import {
+  SEARCH_PROVIDER_ORIGINS,
+  type SearchErrorReason,
+  type SearchOutcome,
+  type SearchProviderId,
+} from "../../domain/model/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { normaliseSearchResponse } from "../../domain/search-normalise/index.js";
 import type { Clock } from "../../ports/clock.js";
@@ -16,12 +21,8 @@ export const SEARCH_CONNECT_TIMEOUT_MS = 5_000;
 export const SEARCH_TOTAL_TIMEOUT_MS = 15_000;
 export const SEARCH_MAX_BYTES = 2 * 1024 * 1024;
 
-/** The only origins the search clients ever contact (spec-R120 class 3). */
-export const SEARCH_ORIGINS = Object.freeze({
-  serper: "https://google.serper.dev",
-  serpapi: "https://serpapi.com",
-  google_cse: "https://www.googleapis.com",
-} as const satisfies Record<SearchProviderId, string>);
+/** The only origins the search clients ever contact (spec-R120 class 3; the constants live in domain/model, A05 §9.5). */
+export const SEARCH_ORIGINS = SEARCH_PROVIDER_ORIGINS;
 
 export interface SearchAdapterOptions {
   key: string;

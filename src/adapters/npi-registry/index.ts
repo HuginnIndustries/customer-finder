@@ -10,7 +10,12 @@
 import { createHash } from "node:crypto";
 import { Agent, type Dispatcher, request } from "undici";
 import { z } from "zod";
-import type { NormalisedRecord, SearchArea, SourceOutcome } from "../../domain/model/index.js";
+import {
+  type NormalisedRecord,
+  NPI_REGISTRY_HOST,
+  type SearchArea,
+  type SourceOutcome,
+} from "../../domain/model/index.js";
 import { finaliseRecord } from "../../domain/records/index.js";
 import { type Redactor, redactAndTruncate } from "../../domain/redact/index.js";
 import { collapseWhitespace } from "../../domain/text/index.js";
@@ -20,7 +25,8 @@ import type { Store, StoredRecord } from "../../ports/store.js";
 import type { UsageLedger } from "../../ports/usage.js";
 
 export const NPI_ENDPOINT = "https://npiregistry.cms.hhs.gov/api/";
-export const NPI_HOST = "npiregistry.cms.hhs.gov";
+/** The fixed host (spec-R120 class 3; the constant lives in domain/model, A05 §9.5). */
+export const NPI_HOST = NPI_REGISTRY_HOST;
 export const NPI_PAGE_SIZE = 200;
 export const NPI_MAX_PAGES = 6;
 export const NPI_MAX_BYTES = 2 * 1024 * 1024;

@@ -54,7 +54,8 @@ the server delivers. It runs entirely on the user's machine. The authoritative d
   - Adapters never import each other. Shared infrastructure arrives as an injected port.
 - **services** (`src/services/*`) hold the use cases, layered S0 → S3. A service imports only lower layers, never an
   adapter, and never `node:fs` / `net` / `http`.
-  - S0: `operations`, `usage`, `pipeline`, `trash`, `export`, `backup`, `geocode`.
+  - S0: `operations`, `usage`, `pipeline`, `trash`, `export`, `backup`, `geocode`, `merge` (A05; the running-operation
+    check arrives as an injected predicate, since S0 services cannot import each other).
   - S1: `settings`, `catalogue`, `datasets`.
   - S2: `sources`, `contacts`, `outreach`, `type-suggest`.
   - S3: `discovery`, `csv-import`.

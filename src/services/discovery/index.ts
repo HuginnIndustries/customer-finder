@@ -16,12 +16,14 @@ import type {
   SearchOutcome,
   SearchResult,
 } from "../../domain/model/index.js";
-import { ServiceError } from "../../domain/model/index.js";
+import { LLM_PROVIDER_HOSTS, SEARCH_PROVIDER_ORIGINS, ServiceError } from "../../domain/model/index.js";
 import {
   type Estimate,
   needsConfirmation,
+  type PlanDestination,
   type PlannedQuery,
   planAiKnowledge,
+  planDestinations,
   planWeb,
   type SourcePlan,
   type TypeCoverage,
@@ -48,6 +50,7 @@ import {
   type OperationResult,
 } from "../operations/index.js";
 import { RunFinaliser } from "../operations/run-finaliser.js";
+import { PUBLIC_OVERPASS_HOST } from "../settings/config.js";
 import { type Config, type SettingsService, searchFailureMessage } from "../settings/index.js";
 import type { SourcesService } from "../sources/index.js";
 import { summarise, type UsageSummary } from "../usage/index.js";
@@ -83,6 +86,8 @@ export interface DiscoveryPlan {
   coverage: TypeCoverage[];
   /** Sources mode: the local and online source queries (spec §Source planner); null in the other modes. */
   sources: Pick<SourcePlan, "local" | "online"> | null;
+  /** A05 spec-R279: every host the run may contact, its egress class, purpose, request cap and what it receives. */
+  destinations: PlanDestination[];
 }
 
 export type RunStart =
@@ -130,6 +135,39 @@ export interface DiscoveryDeps {
   logger?: Logger;
 }
 
+/** Host (with a non-default port) of a configured URL, or null when it does not parse. */
+function hostOfUrl(u: string | null | undefined): string | null {
+  if (!u) return null;
+  const r = parseHttpUrl(u);
+  return r.ok ? new URL(r.url.href).host : null;
+}
+
+/** spec-R279: the plan's destinations from the config in force (the same data the MCP consent message shows). */
+export function destinationsOf(plan: Omit<DiscoveryPlan, "destinations">, cfg: Config): PlanDestination[] {
+  const op = cfg.osm.overpass;
+  const overpassHost =
+    plan.sources?.online.overpass == null
+      ? null
+      : op.mode === "public"
+        ? PUBLIC_OVERPASS_HOST
+        : op.mode === "custom"
+          ? hostOfUrl(op.endpoint)
+          : null;
+  const search = cfg.search.provider === "none" ? null : hostOfUrl(SEARCH_PROVIDER_ORIGINS[cfg.search.provider]);
+  const llm = cfg.llm.provider;
+  const llmHost =
+    llm === null ? null : llm === "openai_compatible" ? hostOfUrl(cfg.llm.baseUrl) : LLM_PROVIDER_HOSTS[llm];
+  return planDestinations({
+    mode: plan.mode,
+    estimate: plan.estimate,
+    budgets: cfg.budgets,
+    overpassHost,
+    npiTiles: plan.sources?.online.npi?.tiles.length ?? 0,
+    searchHost: search,
+    llmHost,
+  });
+}
+
 /** The text a run puts into queries and the area label: a resolved candidate's short name, else the typed text. */
 export function locationQueryOf(req: Pick<DiscoveryRequest, "location" | "resolved">): string {
   const short = req.resolved?.short_name?.trim();
@@ -139,8 +177,13 @@ export function locationQueryOf(req: Pick<DiscoveryRequest, "location" | "resolv
 export class DiscoveryService {
   constructor(protected readonly deps: DiscoveryDeps) {}
 
-  /** spec-R050: the plan and estimate, without any network call. */
+  /** spec-R050: the plan and estimate, without any network call; A05 spec-R279: with its destinations. */
   plan(req: DiscoveryRequest): DiscoveryPlan {
+    const plan = this.#plan(req);
+    return { ...plan, destinations: destinationsOf(plan, this.deps.settings.current()) };
+  }
+
+  #plan(req: DiscoveryRequest): Omit<DiscoveryPlan, "destinations"> {
     const locationQuery = locationQueryOf(req);
     if (collapseWhitespace(req.location ?? "") === "" && !req.resolved) {
       throw new ServiceError("validation", LOCATION_REQUIRED_MESSAGE, {
@@ -212,7 +255,7 @@ export class DiscoveryService {
     req: DiscoveryRequest,
     base: Pick<DiscoveryPlan, "locationQuery" | "types" | "coverage">,
     cfg: Config,
-  ): DiscoveryPlan {
+  ): Omit<DiscoveryPlan, "destinations"> {
     if (mode === "sources") {
       const sp = this.#sourcePlan(req, cfg);
       if (!sp || sp.plan.mode === null)

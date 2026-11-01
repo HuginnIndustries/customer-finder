@@ -50,6 +50,7 @@ export const SERVICE_LAYERS: Record<string, number> = {
   export: 0,
   backup: 0,
   geocode: 0,
+  merge: 0,
   settings: 1,
   catalogue: 1,
   datasets: 1,

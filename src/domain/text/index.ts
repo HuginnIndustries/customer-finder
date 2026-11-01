@@ -1,5 +1,5 @@
 // spec-M05 domain/text — code-point-safe truncation, name/email/phone normalisers, RFC 4180 CSV writer with the
-// formula-injection guard (H4/H5, M2.3, spec-R197; T-DOM-03, T-DOM-16).
+// formula-injection guard (H4/H5, M2.3, spec-R197; T-DOM-03, T-DOM-16); A05: the prospect-note append rule (spec-R276).
 
 /** Length in Unicode code points (never UTF-16 units). */
 export function codePointLength(s: string): number {
@@ -160,4 +160,16 @@ export function decodeWindows1252(bytes: Uint8Array): string {
   }
   if (codes.length > 0) out += String.fromCharCode(...codes);
   return out;
+}
+
+// ---------------------------------------------------------------- prospect notes (A05 §9.2, spec-R276)
+
+/** The longest prospect note (the patch's `notes` limit; append and merge refuse beyond it, never truncate). */
+export const NOTE_MAX = 10_000;
+/** Between an existing note and appended text (none when the note is empty). */
+export const NOTE_SEPARATOR = "\n\n";
+
+/** The note after appending `text`: no separator when the note is null, empty or blank. */
+export function appendNoteText(note: string | null, text: string): string {
+  return note === null || note.trim() === "" ? text : `${note}${NOTE_SEPARATOR}${text}`;
 }

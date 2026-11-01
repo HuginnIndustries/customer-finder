@@ -1,9 +1,10 @@
 // spec-M07 domain/planner — web-mode query plan (fair round-robin over the catalogue) + cost estimate (spec §Planner,
-// spec-R050/R051) and the A01 sources-mode plan with per-type coverage (spec §Source planner, spec-R200/R201).
-// Pure: no network, no clock.
+// spec-R050/R051), the A01 sources-mode plan with per-type coverage (spec §Source planner, spec-R200/R201) and (A05
+// §9.5, spec-R279) the plan destinations: each host a run may contact, its spec-R120 egress class, purpose, request
+// cap and what it receives. Pure: no network, no clock.
 import { COVERAGE_ACTIONS, NO_STRUCTURED_SOURCE, type SourceState, sourceCoverageStatus } from "../catalogue/index.js";
-import type { CoverageStatus, SearchArea, SourceId } from "../model/index.js";
-import { SOURCE_IDS } from "../model/index.js";
+import type { CoverageStatus, RunMode, SearchArea, SourceId } from "../model/index.js";
+import { NPI_REGISTRY_HOST, SOURCE_IDS } from "../model/index.js";
 
 export interface CatalogueTemplate {
   template: string;
@@ -264,4 +265,128 @@ export function planSources(input: {
 /** True when a source is queried online during a run (never served from local records, spec-R232). */
 export function isOnlineSource(id: SourceId): boolean {
   return ONLINE.has(id);
+}
+
+// ---------------------------------------------------------------- destinations (A05 §9.5, spec-R279)
+
+/** One host a run may contact (A05 §8.1 `Plan.destinations`). */
+export interface PlanDestination {
+  host: string;
+  /** spec-R120: 1 untrusted fetch (fetch gate), 2 configured endpoint, 3 fixed provider host. */
+  egressClass: 1 | 2 | 3;
+  purpose: string;
+  /** Upper bound of requests to this host in one run. */
+  maxRequests: number;
+  /** What the host receives. */
+  sends: string[];
+}
+
+/** The class-1 destination: prospect websites, whose hosts are known only at run time. */
+export const PROSPECT_WEBSITES_HOST = "prospect websites (hosts known at run time)";
+/** Overpass per run: one `/api/status` preflight + one query with at most 3 attempts (spec-R229, R230). */
+export const OVERPASS_MAX_ATTEMPTS = 3;
+
+export interface DestinationInput {
+  mode: RunMode | null;
+  estimate: Estimate;
+  budgets: Pick<Budgets, "onlineSourceQueries">;
+  /** Sources mode: the opted-in Overpass endpoint host when the plan queries it, else null. */
+  overpassHost?: string | null;
+  /** Sources mode: NPI tiles the plan queries (0 = NPI not queried). */
+  npiTiles?: number;
+  /** The configured search provider's fixed host, or null. */
+  searchHost: string | null;
+  /** The configured LLM provider's host (`llm.baseUrl` host for openai_compatible), or null. */
+  llmHost: string | null;
+}
+
+const USER_AGENT_CONTACT = "a User-Agent with your network.contact";
+
+/**
+ * The destinations of a discovery plan (spec-R279): sources mode → the opted-in Overpass host, the NPI Registry, the
+ * search provider for the official-site lookups and the prospect websites; web mode → the search provider, the LLM
+ * provider and the prospect websites; AI-knowledge mode → the LLM provider. Hosts without a planned request are left
+ * out, so a sources-mode plan over imported records only with no enrichment has none.
+ */
+export function planDestinations(i: DestinationInput): PlanDestination[] {
+  const out: PlanDestination[] = [];
+  const e = i.estimate;
+  const budget = Math.max(0, i.budgets.onlineSourceQueries);
+  if (i.mode === null) return out;
+  if (i.mode === "sources") {
+    if (i.overpassHost) {
+      out.push({
+        host: i.overpassHost,
+        egressClass: 2,
+        purpose: "OpenStreetMap features of the selected types in the area (Overpass, opted in)",
+        maxRequests: 1 + Math.min(budget, OVERPASS_MAX_ATTEMPTS),
+        sends: [
+          "the search area (bounding box or OSM area id)",
+          "the OSM tags of the selected types",
+          USER_AGENT_CONTACT,
+        ],
+      });
+    }
+    const tiles = i.npiTiles ?? 0;
+    if (tiles > 0) {
+      out.push({
+        host: NPI_REGISTRY_HOST,
+        egressClass: 3,
+        purpose: "Healthcare providers of the selected types (NPI Registry, opted in)",
+        maxRequests: Math.min(budget, tiles * NPI_MAX_PAGES_PER_TILE),
+        sends: ["the area's city and state", "the taxonomy description of each selected type", USER_AGENT_CONTACT],
+      });
+    }
+    if (i.searchHost && e.maxEnrichmentSearches > 0) {
+      out.push({
+        host: i.searchHost,
+        egressClass: 3,
+        purpose: "Official-site lookups for new prospects without a usable website",
+        maxRequests: e.maxEnrichmentSearches,
+        sends: ["the organisation name and location of each looked-up prospect"],
+      });
+    }
+  } else {
+    if (i.mode === "web" && i.searchHost && e.searchCalls + e.maxEnrichmentSearches > 0) {
+      out.push({
+        host: i.searchHost,
+        egressClass: 3,
+        purpose: "Web search for the selected types, then official-site lookups",
+        maxRequests: e.searchCalls + e.maxEnrichmentSearches,
+        sends: [
+          "search queries built from your type templates and the location",
+          "the organisation name and location of each looked-up prospect",
+        ],
+      });
+    }
+    if (i.llmHost && e.llmCalls > 0) {
+      out.push({
+        host: i.llmHost,
+        egressClass: 2,
+        purpose:
+          i.mode === "web"
+            ? "Reads the search results and lists the organisations (discovery@2)"
+            : "Suggests organisations from the AI's own knowledge (AI-knowledge mode)",
+        maxRequests: e.llmCalls,
+        sends:
+          i.mode === "web"
+            ? [
+                "search result titles, snippets and URLs",
+                "the location and the selected types",
+                "your business profile",
+              ]
+            : ["the location and the selected types", "your business profile"],
+      });
+    }
+  }
+  if (e.maxFetches > 0) {
+    out.push({
+      host: PROSPECT_WEBSITES_HOST,
+      egressClass: 1,
+      purpose: "Homepages of new prospects: official site check and calendar feed (through the fetch gate)",
+      maxRequests: e.maxFetches,
+      sends: ["plain GET requests (nothing of yours)"],
+    });
+  }
+  return out;
 }

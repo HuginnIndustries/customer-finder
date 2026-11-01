@@ -10,11 +10,12 @@ import type { CreatedVia, FieldEditor, ProspectStatus } from "../../domain/model
 import {
   CREATED_VIA,
   FIELD_EDITORS,
+  FIELD_SOURCE_KEYS,
   PROSPECT_STATUSES,
   prospectTransition,
   ServiceError,
 } from "../../domain/model/index.js";
-import { normaliseEmail } from "../../domain/text/index.js";
+import { appendNoteText, NOTE_MAX, normaliseEmail } from "../../domain/text/index.js";
 import { normaliseWebsite } from "../../domain/url/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type {
@@ -33,33 +34,10 @@ export const EMAIL_INVALID_MESSAGE = "Not a valid email address";
 export const EVIDENCE_INVALID_MESSAGE = "Evidence URL is not a valid http(s) URL of at most 2 000 characters";
 export const TRASHED_FROZEN_MESSAGE = "This prospect is in the trash — restore it first";
 export const NOT_FOUND_MESSAGE = "Prospect not found";
-/** spec-R276: the longest note (the patch's `notes` limit) and the longest appended text. */
-export const NOTE_MAX = 10_000;
+/** spec-R276: the longest appended text (the note itself is capped at `NOTE_MAX`, domain/text). */
 export const NOTE_APPEND_MAX = 5_000;
 export const NOTE_TOO_LONG_MESSAGE = "The note would be longer than 10 000 characters — nothing was appended";
-/** spec-R276: between the existing note and the appended text (none when the note is empty). */
-export const NOTE_SEPARATOR = "\n\n";
 export const EVIDENCE_URL_MAX = 2_000;
-
-/**
- * Editable prospect fields → their `field_sources_json` key (the snake_case column names discovery and the export
- * use, spec-R204). `status` is workflow state, not a sourced value, so it has no entry.
- */
-export const FIELD_SOURCE_KEYS: Readonly<Record<string, string>> = {
-  name: "name",
-  type: "type",
-  location: "location",
-  description: "description",
-  website: "website",
-  calendarFeedUrl: "calendar_feed_url",
-  mainEmail: "main_email",
-  mainPhone: "main_phone",
-  address: "address",
-  eventName: "event_name",
-  eventDate: "event_date",
-  eventDateText: "event_date_text",
-  notes: "notes",
-};
 
 export interface PatchOptions {
   /** Who edits (spec-R275): `manual` (CLI, web; default) or `agent` (MCP). Recorded in `field_sources`, nothing else. */
@@ -200,18 +178,13 @@ export function editedFieldSources(
   const out = { ...current };
   let touched = false;
   for (const [field, value] of changed) {
-    const key = FIELD_SOURCE_KEYS[field];
+    const key = (FIELD_SOURCE_KEYS as Readonly<Record<string, string>>)[field];
     if (key === undefined) continue;
     touched = true;
     if (value === null) delete out[key];
     else out[key] = editor;
   }
   return touched ? out : null;
-}
-
-/** spec-R276: the note after an append (no separator when the note is empty or blank). */
-export function appendedNote(note: string | null, text: string): string {
-  return note === null || note.trim() === "" ? text : `${note}${NOTE_SEPARATOR}${text}`;
 }
 
 /** spec-R093: website / feed edits are normalised (scheme and host lower-cased) and validated before writing. */
@@ -356,7 +329,7 @@ export class PipelineService {
       const current = tx.prospects.get(id, { includeTrashed: true });
       if (!current) throw new ServiceError("not_found", NOT_FOUND_MESSAGE);
       if (current.deletedAt !== null) throw new ServiceError("conflict", TRASHED_FROZEN_MESSAGE);
-      const next = appendedNote(current.notes, text);
+      const next = appendNoteText(current.notes, text);
       if (next.length > NOTE_MAX) {
         throw new ServiceError("validation", NOTE_TOO_LONG_MESSAGE, {
           fields: [{ path: "text", message: NOTE_TOO_LONG_MESSAGE }],

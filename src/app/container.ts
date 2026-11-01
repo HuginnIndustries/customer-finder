@@ -57,7 +57,8 @@ import { DatasetsService } from "../services/datasets/index.js";
 import { DiscoveryService } from "../services/discovery/index.js";
 import { ExportService } from "../services/export/index.js";
 import { GeocodeService, type ResolveValue } from "../services/geocode/index.js";
-import { OperationManager, type OperationResult } from "../services/operations/index.js";
+import { MergeService } from "../services/merge/index.js";
+import { OperationManager, type OperationResult, prospectLock } from "../services/operations/index.js";
 import { OutreachService } from "../services/outreach/index.js";
 import { PipelineService } from "../services/pipeline/index.js";
 import { type LlmFactory, SettingsService } from "../services/settings/index.js";
@@ -129,6 +130,8 @@ export interface App {
   readonly catalogue: CatalogueService;
   readonly pipeline: PipelineService;
   readonly trash: TrashService;
+  /** A05 spec-M52: prospect merge (busy while an operation holds either prospect's lock). */
+  readonly merge: MergeService;
   readonly discovery: DiscoveryService;
   readonly contacts: ContactsService;
   readonly outreach: OutreachService;
@@ -441,6 +444,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     const suggest = new TypeSuggestService({ clock, ops, settings, catalogue, redactor, logger });
     const pipeline = new PipelineService({ store, clock });
     const trash = new TrashService({ store, clock, logger });
+    const merge = new MergeService({ store, clock, busy: (id) => ops.isLocked(prospectLock(id)) });
 
     if (!readOnly) {
       // crash recovery (spec-R066; A01 import runs) and the persisted re-classification queue (spec-R214)
@@ -487,6 +491,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       catalogue,
       pipeline,
       trash,
+      merge,
       discovery,
       contacts,
       outreach,

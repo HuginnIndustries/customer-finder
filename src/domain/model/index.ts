@@ -26,6 +26,26 @@ export type CreatedVia = (typeof CREATED_VIA)[number];
 /** Who edited a prospect field: the `field_sources` value a patch writes (A05 §9.1; spec-R275). */
 export const FIELD_EDITORS = ["manual", "agent"] as const;
 export type FieldEditor = (typeof FIELD_EDITORS)[number];
+/**
+ * Editable prospect fields → their `field_sources_json` key: the snake_case column names discovery and the export use
+ * (spec-R204). `status` is workflow state, not a sourced value, so it has no entry (A05 §9.1, §9.4).
+ */
+export const FIELD_SOURCE_KEYS = Object.freeze({
+  name: "name",
+  type: "type",
+  location: "location",
+  description: "description",
+  website: "website",
+  calendarFeedUrl: "calendar_feed_url",
+  mainEmail: "main_email",
+  mainPhone: "main_phone",
+  address: "address",
+  eventName: "event_name",
+  eventDate: "event_date",
+  eventDateText: "event_date_text",
+  notes: "notes",
+} as const);
+export type SourcedProspectField = keyof typeof FIELD_SOURCE_KEYS;
 
 export const RUN_MODES = ["web", "ai_knowledge", "sources"] as const;
 export type RunMode = (typeof RUN_MODES)[number];
