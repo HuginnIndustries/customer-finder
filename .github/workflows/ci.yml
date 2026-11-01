@@ -49,9 +49,10 @@ jobs:
           COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
 
   # T-REL-02 (MS16): pack the built package, install it with npm into a fresh prefix (no compiler may run; only the
-  # known no-op scripts of protobufjs / @google/genai may run under npm), `--version`, then `serve --no-open` and the
-  # launch link + /api/v1/session. Needs the registry, so it is a CI job, not a test. Push: Linux only; PR / manual
-  # runs: every OS.
+  # known no-op scripts of protobufjs / @google/genai may run under npm), `--version`, `mcp` over stdio in both
+  # protocol eras (A05 §12: serverInfo + the 37 tools), then `serve --no-open` and the launch link + /api/v1/session;
+  # the temp data dirs use the file secret backend (no keychain). Needs the registry, so it is a CI job, not a test.
+  # Push: Linux only; PR / manual runs: every OS.
   install-check:
     name: install-check (${{ matrix.os }})
     needs: check

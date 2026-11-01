@@ -2268,3 +2268,167 @@ recording, wire log, `NOMINATIM_FIXTURE` / `stubNominatim`, `ok` / `planToken` /
 
 **Not done here (MS21e):** README / privacy / CHANGELOG (incl. the Hermes `protocol` note), install-check stdio step,
 keychain / CI timings; the web UI edit fields and merge dialog.
+
+## MS21e — (A05) Web UI additions, docs, install-check
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §3, §4, §7.3, §9.1–§9.5, §10 (the
+web UI line), §12 (install-check step), §13, §14 (T-REL-03 ext.), §15 MS21d (web part) + MS21e (D049–D062). Branch
+`feat/mcp-server`, three commits (`MS21d: web UI …`, `MS21e: docs …`, `MS21e: install-check …`), not pushed. No new
+dependency; nothing under `src/mcp` changed.
+
+**What was built**
+
+- **Web UI (MS21d web part; `web/src/views/prospect-actions.tsx`, wired into the prospect detail).**
+  - *Edit details* (spec-R275): a form for name, location, address, website, e-mail, phone and description, opened
+    from the detail. Only changed fields are sent to `PATCH /api/v1/prospects/:id`; an emptied field is sent as
+    `null`. The server's `fields[].path` errors are shown under their field (`Field` gained an `error` prop, the input
+    gets `aria-invalid`), the general message as an alert; the button re-enables; "Saved" stays after the form closes.
+  - *Append a note* (spec-R276): `POST …/notes/append {text}`, never a PATCH of the whole note; "Note added" on
+    success; the notes field shows the server's joined text.
+  - *Merge into…* (spec-R278): a panel in the detail. Find the prospect to keep by name / place / notes text or
+    `#id` (the open prospect and trashed ones are never offered); choosing one runs `POST /api/v1/prospects/<keep>/merge
+    {mergeId, dryRun: true}` and shows the preview — contacts / drafts / search results / record links moved (with the
+    contacts folded into existing ones), the fields filled on the keeper, the conflicts (`keeps “…”, drops “…”`) and
+    the report's warnings (the restore notice). Only the button "Merge into <keeper>" runs `dryRun: false`; the modal
+    then opens the kept prospect (new optional `onOpen` prop; the Prospects and Discover views pass it).
+  - *"Added by an agent"* (spec-R277): `AgentBadge` for `createdVia: "agent"` on the prospect (detail badges and list
+    rows), contacts and drafts. A manual row an agent created shows it *instead of* "Added by you"; another provenance
+    shows both.
+  - *Plan destinations* (spec-R279): the Discover plan panel has "Where requests go" (host — purpose; at most N
+    requests. Receives: …) and the above-threshold confirmation repeats the list; an empty list says "No request leaves
+    this computer for this plan."
+  - Styles: `.badge-agent`, `.field-error`, `[aria-invalid]`, `.merge-preview`, `.destinations`. Built bundle
+    `index-*.js` 105.68 kB (30.54 kB gzip).
+- **Docs.** README: "Use it from an AI agent (MCP)" (what it is; egress modes and what consent looks like; the
+  per-call lock limitation; Claude Code `claude mcp add customer-finder --env CUSTOMER_FINDER_HOME=… -- customer-finder
+  mcp` and the `--egress allow` variant; the Hermes `mcp_servers.customer_finder` block with `env` and the commented
+  `DBUS_SESSION_BUS_ADDRESS`; the `protocol: auto` note; the 13 / 19 / 5 tool table; the D056 exclusions; the link to
+  privacy). `docs/privacy.md`: "MCP clients (AI agents)" (stdio, no network listener, nothing opened before the first
+  call; no new egress class or host; egress only through the five tools after `plan` and consent; `--egress`
+  ask / allow / off; everything a tool returns goes to the agent's model provider; secrets never cross MCP; stderr /
+  log vs `privacy.verboseLog`) plus a "Turning things off" line. `docs/architecture.md`: the mcp shell in the
+  diagram, the ring with its files (consolidating the MS21b–d notes), a new "Processes and the instance lock" section
+  (process table, the in-process lock table of D051, shutdown, `McpShell` state), the agent egress flow, the MCP
+  security boundary and `exports/` in the data directory. CHANGELOG: an `[Unreleased]` section above `[1.0.0-rc.1]`
+  (Added: MCP server, field edits, note append, outreach add, merge, `created_via`, evidence URLs, plan destinations,
+  the dependency; Changed: the busy message, invalid e-mail on manual add; Fixed: the field_sources / licence defect).
+- **install-check (§12).** A new step 4 after `--version`, against the *installed* bin with a raw JSON-RPC exchange
+  over stdio (no SDK client: the global install does not have it), one process per era: 2026-07-28 `server/discover` +
+  `tools/list` with the `_meta` envelope (`protocolVersion`, `clientInfo`, `clientCapabilities`), and 2025-era
+  `initialize` + `notifications/initialized` + `tools/list`. It asserts the tools capability, serverInfo
+  `customer-finder` at package.json's version (modern: `_meta["io.modelcontextprotocol/serverInfo"]`), 37 distinct
+  tools incl. `plan`, `geocode`, `prospects_list`, `contacts_add`, `outreach_save`, every stdout line JSON-RPC 2.0, the
+  stderr start line, and exit 0 after stdin closes. The data dirs of the MCP and the `serve` steps first select the
+  file secret backend (below).
+
+**Files.** New: `web/src/views/prospect-actions.tsx`, `test/web/a05.test.tsx`. Changed: `web/src/components/{ui,
+attribution}.tsx`, `web/src/views/{prospect-detail,prospects,discover}.tsx`, `web/styles.css`,
+`test/web/server.test.tsx`, `README.md`, `docs/privacy.md`, `docs/architecture.md`, `CHANGELOG.md`,
+`test/release.test.ts`, `scripts/install-check.mjs`, `.github/workflows/ci.yml` (the install-check job's comment
+only), this log.
+
+**Tests (offline).**
+
+- `test/web/a05.test.tsx` (happy-dom, scripted API):
+  - **T-WEB-13** the edit form: starts from the stored values; changed-only PATCH body incl. `mainEmail`, `mainPhone`,
+    `address` and a cleared field as `null`; a 422 `fields: [{path: "mainEmail"}]` shown under Email with
+    `aria-invalid`, the alert, the button re-enabled; the corrected save closes the form, keeps "Saved" and shows the
+    new values; an unchanged form sends nothing.
+  - **T-WEB-14** append: disabled while empty; a 422 shows and re-enables; success posts `{text}` to `notes/append`,
+    shows "Note added" and the joined notes; no PATCH sent.
+  - **T-WEB-15** merge: search by name (the open prospect and a trashed one not offered; `trashed` not requested) and
+    by `#3` (looks the id up); choosing runs only the dry run; the preview lists every count, the folded contacts,
+    filled fields, the conflict and the restore warning; the confirmation posts `dryRun: false` (with the CSRF
+    header), calls `onChanged` and opens the keeper.
+  - **T-WEB-16** spec-R179 / R173 / R170: a late search answer and a late preview answer never overwrite the newer
+    ones; a new search clears a shown preview and drops one still in flight; a 409 `operation_busy` on the merge is
+    shown and re-enables the button, nothing opens; a hostile conflict value renders as text (no `<img>`).
+  - **T-WEB-17** "Added by an agent" on an agent prospect (not "Added by you", the title says AI agent), an agent
+    contact, an agent draft and list rows; app rows without it; a web-search row an agent wrote shows both badges.
+  - **T-WEB-18** the plan panel and the confirmation list each destination (host, purpose, cap, what it receives);
+    an empty list says nothing leaves the computer.
+- `test/web/server.test.tsx` **T-WEB-19** (real server, real services, the browser-like fetch through the CSRF /
+  Origin middleware): the real `mainEmail` 422 lands under Email and nothing is stored; the corrected edit stores
+  email / phone / address with `field_sources` `manual`; append joins with a blank line; the merge preview of the
+  real dry run (contact moved, Email / Phone / Address filled, the name conflict, the restore notice) changes
+  nothing; the confirmed merge moves the contact, fills the keeper, trashes the loser and opens the keeper; the
+  write log is exactly PATCH 422, PATCH 200, append 200, merge 200 (dry run), merge 200.
+- `test/release.test.ts` **T-REL-03 (A05 ext.)**: the section `## MCP clients (AI agents)` (anchored heading, the
+  text up to the next `## `) contains `stdio`, `no network listener`, `model provider`, `--egress` with `ask` /
+  `allow` / `off`, `plan`, "secrets never cross MCP", `privacy.verboseLog`, and every name of `EGRESS_TOOLS` (pinned
+  to the five); the README section has the Claude Code command and its `--egress allow` form, the Hermes block,
+  `DBUS_SESSION_BUS_ADDRESS`, `protocol: auto`, the `serve` limitation, every tool name of `READ_TOOLS` /
+  `WRITE_TOOLS` / `EGRESS_TOOLS`, and the privacy anchor link.
+- Mutation checks (restored by content, hashes verified): 13 web mutants — the preview seq guard, changed-only
+  fields, field-error capture, excluding the open prospect, the dry-run flag, a new search not clearing a shown
+  preview / an in-flight one, the badge ignoring `createdVia` (prospect, contact, draft), the destinations not
+  rendered, append as a PATCH, the merge error hidden — **all killed** (T-WEB-13…18). Docs: removing the privacy
+  heading, an egress tool name, "No network listener", the Hermes `command:` line or a tool from the README table
+  each fails T-REL-03 (A05 ext.); dropping one of the two "model provider" mentions survives (the phrase is still
+  there — equivalent). install-check with the expected tool count set to 36 → `FAIL: modern tools/list: 37 tools,
+  expected 36`, exit 1.
+
+**Interpretations**
+
+1. *"The edit form gains the new fields"*: the detail had no field-edit form before (status and notes only), so
+   MS21e adds one. It offers the fields a person edits by hand — name, location, address, website, e-mail, phone,
+   description. Type, calendar feed and the event fields stay on the CLI `edit` / the agent's `prospects_update`, to
+   keep the detail uncluttered (spec-R178).
+2. *Merge direction.* "Merge into…" is an action of the prospect being merged away: the open prospect is `mergeId`,
+   the chosen one the keeper (`:id`), as in the CLI's `merge <keep-id> <merge-id>`. The keeper search is submitted
+   (not live), returns at most 20 (`q` matches name, location, description and notes, as the list route does); digits
+   or `#digits` also look the id up. The merge panel is inline in the detail, not a nested modal, so Escape keeps
+   closing exactly one dialog.
+3. *Stale guards.* Searches use `useLoad`'s sequence number; previews have their own sequence, bumped by every choice
+   and every new search, so neither an older search nor a preview for a keeper the user moved away from can replace
+   what is shown.
+4. *Agent badge wording.* The spec's "added by an agent" is written in the UI's label case, "Added by an agent", with
+   a title naming the MCP server. Prospects created by an agent's `discover` keep their provenance badge
+   (`created_via` stays `app` for discovery-saved rows); the badge marks rows an MCP client *wrote*.
+5. *Destinations in the dialog.* The plan panel is the "plan dialog" of §9.5; the above-threshold confirmation lists
+   them again so the consent and the destinations sit together.
+6. *install-check eras in two processes.* The era is fixed per stdio connection: after `server/discover` the server
+   refuses `initialize` (`-32022 Unsupported protocol version: 2025-11-25`, seen while writing the step), so each era
+   gets its own `customer-finder mcp` process. Neither exchange calls a tool, so neither opens the database (T-MCP-25).
+7. *No keychain in install-check.* "Select the file backend first" is done by a child `node` that imports the
+   installed package's `dist/app/container.js` and runs `createApp` with an in-memory keyring (the tests' `test.keyring`
+   seam) and `setSecretBackend("file")`, for **both** temp data dirs. Before, the `serve` step started on `auto` and
+   probed the OS keychain (a throw-away entry under the temp dir's namespace); now the check never touches the
+   keychain on a developer machine or a CI runner. The native `@napi-rs/keyring` module still loads (static import),
+   so a broken prebuilt binary would still fail the step. What no longer runs: `serve` on a fresh `auto` data dir (the
+   unavailable-keychain start is covered by the BrokenKeyring unit tests).
+8. *README placement.* The agent section sits after Quick start; the Hermes `--egress allow` form is shown as a
+   comment on `args` to keep the block short.
+
+**§4 keychain-backend timing (task D).** Not measured: the tests, the manual runs and install-check never touch the OS
+keychain, and the CI workflow has no step that times it. The file-backend numbers
+stand (MS21a: warm read open 1.2 ms median; MS21b in-suite: 1.6–4.0 ms median, this run's `pnpm check` printed median
+4.0 ms, p90 9.1 ms over 40 calls with the whole suite in parallel). **Keychain-backend open cost: untested**; it adds
+the keychain probe and reads to the first open per App, so it matters for the per-call read Apps and should be timed
+on a desktop session before the release.
+
+**Verification**
+
+- `pnpm check`: biome clean (258 files), both `tsc` passes clean, **705 passed, 4 skipped** (MS21d: 697 + 4; +8:
+  T-WEB-13…18, T-WEB-19, T-REL-03 A05 ext.). After the web commit alone: 704 + 4.
+- `pnpm build`: green (tsc, migrations copy, vite: `dist/web/assets/index-qBVfCGh7.js`, `style-BeikGw_1.css`).
+- `node scripts/install-check.mjs` (npm registry, Fedora 44, Node 22.22.3), **PASS** in 22 s:
+
+  ```
+  [install-check] packed customer-finder-1.0.0-rc.1.tgz
+  [install-check] installed; lifecycle scripts that ran under npm: none
+  [install-check] customer-finder --version → 1.0.0-rc.1
+  [install-check] mcp (2026-07-28 server/discover): serverInfo customer-finder 1.0.0-rc.1, tools/list 37 tools incl. plan + geocode, 2 JSON-RPC lines on stdout, exit 0 on stdin EOF
+  [install-check] mcp (2025-era initialize): serverInfo customer-finder 1.0.0-rc.1, tools/list 37 tools incl. plan + geocode, 2 JSON-RPC lines on stdout, exit 0 on stdin EOF
+  [install-check] serve: launch 303 + cf_session, /api/v1/session 200 (http://127.0.0.1:43653)
+  [install-check] PASS
+  ```
+
+  The seeding was checked separately against the repo build: afterwards `secret status --json` reports `choice` and
+  `active` `file`, error `null`.
+
+**Not done here:** the §15 MS21e smoke test with live clients (Claude Code via `--mcp-config` / `--strict-mcp-config`,
+Hermes via a temporary entry, against a temp `CUSTOMER_FINDER_HOME`), the full OS matrix via `workflow_dispatch`
+(needs a push, which this milestone does not do — the install-check job now also runs the MCP step on macOS and
+Windows, untested there), and the keychain-backend timing above. The §16 / D062 tool-budget numbers are unchanged
+(wire 146 968 bytes, model-facing 23 158 bytes ≈ 5.8k tokens).
