@@ -171,6 +171,7 @@ export function destinationsOf(plan: Omit<DiscoveryPlan, "destinations">, cfg: C
     npiTiles: plan.sources?.online.npi?.tiles.length ?? 0,
     searchHost,
     llmHost,
+    maxRedirects: cfg.fetch.maxRedirects,
   });
 }
 

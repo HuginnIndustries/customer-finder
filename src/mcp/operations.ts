@@ -11,13 +11,22 @@
 //   progress events reach it (`notifications/progress`); at settle an operation may mint a `followUpPlanToken` (the
 //   §7.3 second consent round of an oversized dataset / OSM download) and compute its result attribution (§5) while
 //   its App is still open.
-import type { OperationReport } from "../domain/model/index.js";
+import { type OperationReport, ServiceError } from "../domain/model/index.js";
 import type { OperationResult, ProgressEvent } from "../services/operations/index.js";
 import { OperationError } from "./envelope.js";
 import type { Attribution } from "./schemas.js";
 
 export const KEEP_FINISHED_MS = 3_600_000;
 export const MAX_FINISHED = 50;
+/**
+ * §11 T10 / review R10: operations running at once in one MCP process (each pins the write slot). Past it a tool that
+ * would start one fails `operation_busy` before anything is sent. The per-kind rules stay the app's OperationManager
+ * locks, shared because every running operation lives on the one write-slot App: one discovery, one import, one
+ * contact search per prospect; geocodes take no lock in any shell (the CLI and the server neither) — the process-wide
+ * Nominatim limiter (review R2) queues them at one request per second.
+ */
+export const MAX_RUNNING_OPERATIONS = 50;
+export const TOO_MANY_OPERATIONS_MESSAGE = `${MAX_RUNNING_OPERATIONS} operations are already running in this MCP server — wait for one to finish (operation_get) or cancel one (operation_cancel)`;
 /** The last progress events an `OperationState` carries (§8.3). */
 export const PROGRESS_TAIL = 10;
 
@@ -73,7 +82,11 @@ export function operationOutcome(state: OperationState): OperationState {
   if (state.status !== "failed" && state.status !== "cancelled") return state;
   const kind = state.report?.error?.kind ?? (state.status === "cancelled" ? "cancelled" : "internal");
   const message = state.report?.error?.message ?? (state.status === "cancelled" ? "Cancelled" : "The operation failed");
-  throw new OperationError(kind, message, state.operationId, { details: { operation: state } });
+  // review R11: the error's exit code is the CLI's `exitCodeOfReport` of the report (not the kind's)
+  throw new OperationError(kind, message, state.operationId, {
+    details: { operation: state },
+    ...(state.report ? { report: state.report } : {}),
+  });
 }
 
 export class OperationTable {
@@ -82,6 +95,18 @@ export class OperationTable {
 
   constructor(now: () => number) {
     this.#now = now;
+  }
+
+  /**
+   * Review R10: refuses (`operation_busy`, exit 4) when MAX_RUNNING_OPERATIONS are running — call it right before
+   * starting an operation, so a refusal sends nothing.
+   */
+  admit(): void {
+    if (this.running >= MAX_RUNNING_OPERATIONS) {
+      throw new ServiceError("operation_busy", TOO_MANY_OPERATIONS_MESSAGE, {
+        details: { running: this.running, max: MAX_RUNNING_OPERATIONS },
+      });
+    }
   }
 
   /** Tracks a started operation; `onSettled` runs once it settles (the write-slot hold's release). */

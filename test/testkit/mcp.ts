@@ -4,7 +4,7 @@
 // with net connect disabled that records every attempted dispatch, a resolver spy, a scripted LLM. The data directory
 // is a not-yet-created path under a temp dir (T-MCP-25 checks that nothing creates it before the first tool call).
 // Never the developer's keychain or data directory; no network.
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
@@ -20,6 +20,22 @@ import { FakeResolver } from "./fake-resolver.js";
 import { MemoryKeyring } from "./memory-keyring.js";
 import { seedRecords } from "./seed-records.js";
 import { TS_WORKER_EXEC_ARGV } from "./worker-host.js";
+
+/**
+ * A temp directory whose real path has no dot-directory component (D063: MCP `csv_import` refuses files under one, and
+ * `TMPDIR` may sit under e.g. `~/.cache`): the OS temp dir when it qualifies, else `/tmp` or `/var/tmp`.
+ */
+export function importableTmpdir(): string {
+  for (const c of [tmpdir(), "/tmp", "/var/tmp"]) {
+    try {
+      const real = realpathSync(c);
+      if (!real.split(path.sep).some((x) => x.startsWith("."))) return real;
+    } catch {
+      // not on this platform
+    }
+  }
+  return tmpdir();
+}
 
 /** A MockAgent (net connect disabled) that records every dispatch attempt (T-MCP-13). */
 export class SpyAgent extends MockAgent {
@@ -90,7 +106,8 @@ export function stubNominatim(agent: MockAgent, origin = NOMINATIM_ORIGIN): stri
 }
 
 export class McpHarness {
-  readonly base = mkdtempSync(path.join(tmpdir(), "cf-mcp-"));
+  /** Dot-free (D063), so the CSV lists the tests write here are importable. */
+  readonly base = mkdtempSync(path.join(importableTmpdir(), "cf-mcp-"));
   /** Not created by the harness: the first tool call creates it. */
   readonly dir = path.join(this.base, "home");
   readonly keyring = new MemoryKeyring();

@@ -36,6 +36,15 @@ export const NPI_MIN_INTERVAL_MS = 1_000;
 export const NPI_TRUNCATED_WARNING = "Results truncated — narrow the area";
 const DAY_MS = 24 * 60 * 60 * 1000;
 
+/**
+ * The process-wide pacing of the NPI Registry (≥ 1 s between requests, one queue; review R2): an App owns one by
+ * default, and a shell that opens many Apps in one process (the MCP server, A05 §4) passes the same object to each.
+ */
+export class NpiPacing {
+  lastRequestAt = Number.NEGATIVE_INFINITY;
+  chain: Promise<unknown> = Promise.resolve();
+}
+
 export interface NpiOptions {
   config: () => { enabled: boolean; acknowledgedAt: string | null; cacheTtlDays: number };
   contact: () => string;
@@ -47,6 +56,8 @@ export interface NpiOptions {
   dispatcher?: Dispatcher;
   /** Overrides the endpoint (tests point it at a 127.0.0.1 stub); the host stays the only one requested. */
   endpoint?: string;
+  /** The process-wide pacing (review R2); default: a fresh one for this instance. */
+  pacing?: NpiPacing;
 }
 
 // ---------------------------------------------------------------- response (all optional; spec-SP8 unverified names)
@@ -185,13 +196,13 @@ export class NpiSource implements ProspectSource {
   #dispatcher: Dispatcher | null;
   /** Requests sent (URL and clock time) — diagnostics and tests. Never includes response content. */
   readonly sent: { url: string; at: number; headers: Record<string, string> }[] = [];
-  // pacing (≥ 1 s between requests; the app holds one NpiSource, so this is process-wide there)
-  #lastRequestAt = Number.NEGATIVE_INFINITY;
-  #chain: Promise<unknown> = Promise.resolve();
+  // pacing (≥ 1 s between requests, one queue): shared by every NpiSource of the process (review R2)
+  readonly #pace: NpiPacing;
 
   constructor(opts: NpiOptions) {
     this.#o = opts;
     this.#dispatcher = opts.dispatcher ?? null;
+    this.#pace = opts.pacing ?? new NpiPacing();
   }
 
   get endpoint(): string {
@@ -374,11 +385,12 @@ export class NpiSource implements ProspectSource {
 
   /** One page: paced (≥ 1 s), no redirects, 2 MiB cap, total timer, metered. Never rejects. */
   #page(url: string, signal: AbortSignal, ctx: SourceQueryContext): Promise<Page> {
-    const run = this.#chain.then(async (): Promise<Page> => {
+    const pace = this.#pace;
+    const run = pace.chain.then(async (): Promise<Page> => {
       // clamped: a clock set backwards never stalls the queue for longer than one interval
       const wait = Math.min(
         NPI_MIN_INTERVAL_MS,
-        this.#lastRequestAt + NPI_MIN_INTERVAL_MS - this.#o.clock.now().getTime(),
+        pace.lastRequestAt + NPI_MIN_INTERVAL_MS - this.#o.clock.now().getTime(),
       );
       if (wait > 0) {
         try {
@@ -389,12 +401,12 @@ export class NpiSource implements ProspectSource {
       }
       if (signal.aborted) return { kind: "error", message: "Cancelled", retryable: false, cancelled: true };
       const t0 = this.#o.clock.now().getTime();
-      this.#lastRequestAt = t0;
+      pace.lastRequestAt = t0;
       const headers = { "user-agent": this.userAgent, accept: "application/json" };
       this.sent.push({ url, at: t0, headers });
       return this.#fetch(url, headers, signal, ctx, t0);
     });
-    this.#chain = run.catch(() => undefined);
+    pace.chain = run.catch(() => undefined);
     return run;
   }
 

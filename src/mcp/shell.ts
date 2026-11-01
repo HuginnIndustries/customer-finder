@@ -17,11 +17,24 @@
 //   carry only the secrets earlier calls registered — none before the first App of the process opened. Such a message
 //   can only echo what the client itself sent (zod names an unrecognised key), never a stored value, so a rejected
 //   call opens no App (and no secret store) just to redact it.
+// - **Process-wide adapter state** (review R2): one `AppShared` (the Nominatim 1 request / s slot and query cache, the
+//   NPI pacing) passed to every App this process opens, so a fresh App per call never resets them.
+// - **First open** (review R7): a database that does not exist yet or needs a migration is created / migrated once,
+//   through the shared write slot, before any read App opens — parallel first calls never contend with this process's
+//   own lock, and a read on an older schema works.
 // - **Shutdown** (§3, spec-R159 parity): running operations cancelled, every App closed, the lock released.
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { createRequestStateCodec, type RequestStateCodec } from "@modelcontextprotocol/server";
-import { type App, type AppTestHooks, appVersion, createApp } from "../app/container.js";
+import {
+  type App,
+  type AppShared,
+  type AppTestHooks,
+  appVersion,
+  createApp,
+  createAppShared,
+  readOpenNeedsWrite,
+} from "../app/container.js";
 import { defaultDataDir } from "../app/paths.js";
 import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { Redactor } from "../domain/redact/index.js";
@@ -67,8 +80,13 @@ export class McpShell {
   readonly limits: McpLimits;
   /** Operations started by tool calls, readable after the write slot closed (§7.5; csv_import + egress tools). */
   readonly operations: OperationTable;
+  /** Review R2: the adapter state every App of this process shares. */
+  readonly shared: AppShared = createAppShared();
   readonly #reads = new Set<App>();
   #closed = false;
+  /** Review R7: the database exists at the current schema (checked once; a write open also proves it). */
+  #schemaReady = false;
+  #ensuring: Promise<void> | null = null;
   /** Read-App open durations in ms (the §4 per-call cost, measured by tests and recorded in BUILD-LOG). */
   readonly readOpenMs: number[] = [];
 
@@ -109,15 +127,39 @@ export class McpShell {
       access,
       lockMode: "mcp",
       dataDir: this.dataDir,
+      shared: this.shared,
       ...(this.options.test ? { test: this.options.test } : {}),
     });
+    if (!app.readOnly) this.#schemaReady = true;
     this.redactor.registerAll(app.redactor);
     return app;
+  }
+
+  /**
+   * Review R7: before the first read App, a missing or older database is created / migrated through the write slot
+   * (shared with any write call running meanwhile, so this process never meets its own lock); single flight, retried
+   * on the next call after a failure (e.g. `operation_busy` while another process holds the lock).
+   */
+  async #ensureSchema(): Promise<void> {
+    if (this.#schemaReady) return;
+    if (this.#ensuring === null) {
+      const p = (async () => {
+        if (readOpenNeedsWrite(this.dataDir)) await this.slot.with(() => undefined);
+        this.#schemaReady = true;
+      })();
+      this.#ensuring = p;
+      const reset = () => {
+        if (this.#ensuring === p) this.#ensuring = null;
+      };
+      p.then(reset, reset);
+    }
+    return this.#ensuring;
   }
 
   /** A read call (A05 §4): a fresh read-only App for `fn`, closed afterwards. */
   async read<T>(fn: (app: App) => Promise<T> | T): Promise<T> {
     if (this.#closed) throw new ServiceError("cancelled", SHUTTING_DOWN_MESSAGE);
+    await this.#ensureSchema();
     const started = performance.now();
     const app = await this.#open("read");
     this.readOpenMs.push(performance.now() - started);

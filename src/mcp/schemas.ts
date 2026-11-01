@@ -144,7 +144,8 @@ export const ErrorBodySchema = z.strictObject({
 });
 export type ErrorBody = z.infer<typeof ErrorBodySchema>;
 
-export const ErrorEnvelopeSchema = z.strictObject({ ok: z.literal(false), error: ErrorBodySchema });
+/** Review R18: `untrusted` = RFC 6901 pointers into `error` (message, details, field messages). */
+export const ErrorEnvelopeSchema = z.strictObject({ ok: z.literal(false), error: ErrorBodySchema, untrusted: strs });
 
 /** Every tool's output schema: `{ok: true, data, untrusted, attribution, warnings}` or the §6 error. */
 export function envelopeSchema<D extends z.ZodType>(data: D) {

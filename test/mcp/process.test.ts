@@ -8,7 +8,6 @@
 // probes the developer's OS keychain.
 import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import path from "node:path";
 import { Client } from "@modelcontextprotocol/client";
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/server";
@@ -17,6 +16,7 @@ import { createApp } from "../../src/app/container.js";
 import { type BuiltDist, buildDist } from "../testkit/build-dist.js";
 import {
   everyWriteCall,
+  importableTmpdir,
   MCP_SECRET,
   runWriteSequence,
   type SeededPipeline,
@@ -85,7 +85,7 @@ async function seededHome(): Promise<string> {
 }
 
 async function seededHomeWithIds(): Promise<{ home: string; base: string; ids: SeededPipeline }> {
-  const base = mkdtempSync(path.join(tmpdir(), "cf-mcp-proc-"));
+  const base = mkdtempSync(path.join(importableTmpdir(), "cf-mcp-proc-"));
   cleanup.push(() => rmSync(base, { recursive: true, force: true }));
   const home = path.join(base, "home");
   const app = await createApp({ dataDir: home, access: "write", test: { keyring: new MemoryKeyring() } });
@@ -202,7 +202,7 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
   }, 60_000);
 
   it("--egress validation: an invalid mode is a usage error on stderr (exit 2) before anything opens", async () => {
-    const base = mkdtempSync(path.join(tmpdir(), "cf-mcp-proc-"));
+    const base = mkdtempSync(path.join(importableTmpdir(), "cf-mcp-proc-"));
     cleanup.push(() => rmSync(base, { recursive: true, force: true }));
     const home = path.join(base, "home");
     for (const args of [["--egress", "sometimes"], ["--bogus"], ["positional"]]) {

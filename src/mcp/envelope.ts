@@ -1,7 +1,8 @@
 // A05 spec-M51 mcp/envelope — the result envelope (§5, D053) and the error mapping (§6, D054), built in one place:
 // - success: `structuredContent = {ok: true, data, untrusted, attribution, warnings}`; `untrusted` lists RFC 6901
 //   pointers into `data` (with `*` for any array index) of every value that came from outside the user's own hand;
-// - error: `{ok: false, error: {kind, message, fields?, details?, exitCode, httpStatus, operationId?}}`, `isError`;
+// - error: `{ok: false, error: {kind, message, fields?, details?, exitCode, httpStatus, operationId?}, untrusted}`,
+//   `isError`; `untrusted` points into `error` (review R18);
 // - the text block (`content[0]`): a fixed header line, then the same JSON inside `<untrusted_data>` with every `<`
 //   written as `\u003c` — valid JSON that parses to the identical object, and no fetched text can close the block
 //   (§11 T1, T-MCP-09);
@@ -13,8 +14,10 @@ import type { z } from "zod";
 import {
   type ErrorKind,
   exitCodeOfKind,
+  exitCodeOfReport,
   type FieldErrorDetail,
   isServiceError,
+  type OperationReport,
   ServiceError,
 } from "../domain/model/index.js";
 import type { Redactor } from "../domain/redact/index.js";
@@ -89,15 +92,27 @@ export function okResult<D>(tool: string, p: OkPayload<D>, redactor: Redactor): 
  */
 export class OperationError extends ServiceError {
   readonly operationId: string;
+  /** The final report: its exit code is `exitCodeOfReport` (review R11 — the CLI's mapping, one place). */
+  readonly report: OperationReport | undefined;
   constructor(
     kind: ErrorKind,
     message: string,
     operationId: string,
-    opts: { details?: Record<string, unknown>; fields?: FieldErrorDetail[] } = {},
+    opts: { details?: Record<string, unknown>; fields?: FieldErrorDetail[]; report?: OperationReport } = {},
   ) {
-    super(kind, message, opts);
+    const { report, ...rest } = opts;
+    super(kind, message, rest);
     this.operationId = operationId;
+    this.report = report;
   }
+}
+
+/**
+ * The §6 exit code of an error: the CLI's `exitCodeOfReport` for an operation that ended failed / cancelled (e.g.
+ * `no_data_source` in a failed report → 1, as `customer-finder contacts find` exits), else the kind's.
+ */
+export function exitCodeOf(e: ServiceError): number {
+  return e instanceof OperationError && e.report ? exitCodeOfReport(e.report) : exitCodeOfKind(e.kind);
 }
 
 /** Any thrown value → the §6 error body (kind, message, fields, details, exit code, HTTP status). */
@@ -107,7 +122,7 @@ export function errorBody(e: unknown, opts: { operationId?: string } = {}): Erro
     const body: ErrorBody = {
       kind: e.kind,
       message: e.message || e.kind,
-      exitCode: exitCodeOfKind(e.kind),
+      exitCode: exitCodeOf(e),
       httpStatus: e.httpStatus,
     };
     if (e.fields && e.fields.length > 0) body.fields = e.fields.map((f) => ({ path: f.path, message: f.message }));
@@ -122,6 +137,26 @@ export function errorBody(e: unknown, opts: { operationId?: string } = {}): Erro
   return body;
 }
 
+/**
+ * Review R18: the `untrusted` pointers of an error envelope, into `error`: the message (provider errors, fetched text,
+ * stored values a refusal names), `details` (an operation's progress and report, a refused plan) and the field
+ * messages. `kind`, `exitCode`, `httpStatus`, `operationId` and field paths are the app's own.
+ */
+export function errorUntrusted(body: ErrorBody): string[] {
+  return [
+    "/message",
+    ...(body.details !== undefined ? ["/details"] : []),
+    ...(body.fields !== undefined ? ["/fields/*/message"] : []),
+  ];
+}
+
+/** The pointers (into `data`) of the per-item errors of a §5 batch result (review R18). */
+export const BATCH_ERROR_UNTRUSTED = [
+  "/results/*/error/message",
+  "/results/*/error/details",
+  "/results/*/error/fields/*/message",
+] as const;
+
 /** A tool execution error (§6): `isError: true` with the error envelope in both representations. */
 export function errorResult(
   tool: string,
@@ -129,7 +164,8 @@ export function errorResult(
   redactor: Redactor,
   opts: { operationId?: string } = {},
 ): CallToolResult {
-  return result(tool, { ok: false, error: errorBody(e, opts) }, true, redactor);
+  const error = errorBody(e, opts);
+  return result(tool, { ok: false, error, untrusted: errorUntrusted(error) }, true, redactor);
 }
 
 /** Argument validation (V4, §6 row 1): a zod failure → `validation` (exit 2) with one field entry per issue. */

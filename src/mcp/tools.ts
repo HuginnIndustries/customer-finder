@@ -186,7 +186,7 @@ export const PROSPECT_TEXT = [
   "notes",
 ] as const;
 export const CONTACT_TEXT = ["name", "title", "email", "phone", "notes", "sourceUrl"] as const;
-export const OUTREACH_TEXT = ["recipientName", "recipientEmail", "subject", "body", "notes"] as const;
+export const OUTREACH_TEXT = ["recipientName", "recipientEmail", "subject", "body", "notes", "promptVersion"] as const;
 const SOURCE_TEXT = ["url", "title", "snippet"] as const;
 const RECORD_TEXT = [
   "sourceKey",
@@ -202,8 +202,12 @@ const RECORD_TEXT = [
   "contactName",
   "contactTitle",
   "codes",
+  // review R8: badges quote the import vintage (dataset metadata)
+  "badges/*",
 ] as const;
 export const under = (prefix: string, keys: readonly string[]) => keys.map((k) => `${prefix}/${k}`);
+/** Review R8: a type's catalogue texts (label, coverage note â€” possibly AI-suggested) and the sources' notes. */
+const COVERAGE_UNTRUSTED = ["/label", "/coverageNote", "/notes/*"] as const;
 
 // ---------------------------------------------------------------- app_status
 
@@ -236,7 +240,8 @@ const appStatus = tool({
   annotations: RO_I,
   input: NONE,
   data: AppStatusSchema,
-  untrusted: [],
+  // review R8: the secret store's error text comes from the OS keychain library
+  untrusted: ["/secrets/error"],
   async run(_args, { shell, era }) {
     return shell.read(async (app) => {
       const cfg = app.settings.current();
@@ -513,7 +518,8 @@ const sourcesList = tool({
   annotations: RO_I,
   input: NONE,
   data: z.strictObject({ items: z.array(SourceItemSchema) }),
-  untrusted: [],
+  // review R8: an import's scope (an agent-chosen OSM region path) and vintage (dataset metadata)
+  untrusted: ["/items/*/scopes/*/scope", "/items/*/scopes/*/vintage"],
   async run(_args, { shell }) {
     return shell.read((app) => ({
       data: {
@@ -545,7 +551,7 @@ const coverage = tool({
     types: z.array(z.string().min(1).max(40)).max(50).optional(),
   }),
   data: z.strictObject({ items: z.array(TypeCoverageSchema) }),
-  untrusted: ["/items/*/label"],
+  untrusted: COVERAGE_UNTRUSTED.map((p) => `/items/*${p}`),
   async run(a, { shell }) {
     return shell.read((app) => ({
       data: {
@@ -586,7 +592,8 @@ const usageSummary = tool({
     groupBy: z.enum(["service", "provider", "operation_kind", "day"]).default("provider"),
   }),
   data: z.strictObject({ rows: z.array(UsageRowSchema) }),
-  untrusted: [],
+  // review R8: a group can name a fetched website's host (`fetch:<host>`)
+  untrusted: ["/rows/*/group"],
   async run(a, { shell }) {
     const sinceDate = a.since !== undefined ? new Date(a.since) : null;
     if (sinceDate && Number.isNaN(sinceDate.getTime())) {
@@ -637,7 +644,15 @@ const runsList = tool({
     items: z.array(z.discriminatedUnion("run", [DiscoveryRunSchema, ImportRunSchema])),
     nextCursor: z.string().nullable(),
   }),
-  untrusted: ["/items/*/locationInput", "/items/*/locationQuery", "/items/*/errorMessage", "/items/*/fileName"],
+  untrusted: [
+    "/items/*/locationInput",
+    "/items/*/locationQuery",
+    "/items/*/errorMessage",
+    "/items/*/fileName",
+    // review R8: an import's scope (an agent-chosen region) and vintage (dataset metadata)
+    "/items/*/scope",
+    "/items/*/vintage",
+  ],
   async run(a, { shell }) {
     if (a.kind === "discovery") {
       const before = a.cursor ? decodeCursor(a.cursor, DiscoveryCursor) : null;
@@ -679,7 +694,15 @@ const plan = tool({
   annotations: RO,
   input: PlanInputSchema,
   data: PlanSchema,
-  untrusted: ["/destinations/*/host", "/destinations/*/sends/*", "/coverage/*/label"],
+  untrusted: [
+    "/destinations/*/host",
+    // review R8: a purpose names the region or the source scope the agent chose
+    "/destinations/*/purpose",
+    "/destinations/*/sends/*",
+    ...COVERAGE_UNTRUSTED.map((p) => `/coverage/*${p}`),
+    // review R8: plan warnings can quote a stored address or value
+    "/warnings/*",
+  ],
   async run(a, { shell }) {
     return shell.read((app) => {
       const c = computePlan(app, a, shell.egress);
@@ -723,11 +746,17 @@ const outreachBrief = tool({
       })
       .nullable(),
   }),
-  untrusted: ["/user", "/recipient/name", "/recipient/title", "/recipient/email"],
+  // review R8: the system text embeds catalogue labels (types_list marks them untrusted) and the profile
+  untrusted: ["/system", "/user", "/recipient/name", "/recipient/title", "/recipient/email"],
   async run(a, { shell }) {
     return shell.read((app) => {
       const b = app.outreach.brief(a.prospectId, a.contactId ?? null);
-      return { data: { ...b, promptVersion: "outreach@2" as const } };
+      // review R9: the user text carries the prospect's (possibly OSM- or dataset-derived) values
+      const p = app.store.repos.prospects.get(a.prospectId);
+      return {
+        data: { ...b, promptVersion: "outreach@2" as const },
+        attribution: p ? prospectsAttribution(app, [p]) : [],
+      };
     });
   },
 });
@@ -739,6 +768,8 @@ export const UNKNOWN_OPERATION_MESSAGE = "Unknown or expired operation handle â€
 /** The untrusted parts of an `OperationState` (progress data, report texts, the value). */
 export const OPERATION_UNTRUSTED = [
   "/progress/*/data",
+  // review R8: a step name can carry a query (`search: <query>`)
+  "/report/steps/*/step",
   "/report/steps/*/message",
   "/report/warnings/*",
   "/report/error/message",

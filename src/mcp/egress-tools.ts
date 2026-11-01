@@ -57,6 +57,8 @@ export const CONSENT_KEY = "consent";
 export const DECLINED_MESSAGE = "Declined — nothing was sent";
 export const DECLINED_DOWNLOAD_MESSAGE = "Declined — the download was not started";
 export const NO_ANSWER_MESSAGE = "No answer to the consent question — nothing was sent";
+/** Review R6: the starting call was cancelled before the operation started. */
+export const CANCELLED_BEFORE_START_MESSAGE = "Cancelled before the operation started — nothing was sent";
 /** §7.3 / §16 ruling 1: the refusal for a client without form elicitation in `ask` mode. */
 export const NO_ELICITATION_MESSAGE = "this client cannot ask you — restart with --egress allow, or run the CLI";
 export const FOREIGN_CONSENT_MESSAGE =
@@ -144,6 +146,34 @@ export const NOMINATIM_ATTRIBUTION: Attribution = {
 
 // ---------------------------------------------------------------- the consent message (§7.3)
 
+/**
+ * Characters that could disguise a consent line (review R12): C0 / C1 controls (incl. a newline or tab inside a value),
+ * bidi embeddings / overrides / isolates and marks, zero-width characters, the line and paragraph separators, the
+ * Mongolian vowel separator and the BOM. Written as a visible `\u{…}` escape instead.
+ */
+// built from code points: a regex literal with C0 controls trips the linter (noControlCharactersInRegex)
+const DISGUISING = new RegExp(
+  `[${[
+    [0x00, 0x1f],
+    [0x7f, 0x9f],
+    [0x61c, 0x61c],
+    [0x180e, 0x180e],
+    [0x200b, 0x200f],
+    [0x2028, 0x202e],
+    [0x2060, 0x2064],
+    [0x2066, 0x206f],
+    [0xfeff, 0xfeff],
+  ]
+    .map(([a, b]) => `\\u{${(a as number).toString(16)}}-\\u{${(b as number).toString(16)}}`)
+    .join("")}]`,
+  "gu",
+);
+
+/** One consent line built from stored data, made safe to show a human (review R12); the shell joins lines with \n. */
+export function consentLine(s: string): string {
+  return s.replace(DISGUISING, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}}`);
+}
+
 /** The plan summary the human sees: each host, purpose, request cap and what it receives, plus the plan's warnings. */
 export function consentMessage(
   tool: string,
@@ -170,7 +200,8 @@ export function consentMessage(
   const modeLine = egressWarning(egress, p.destinations.length);
   for (const w of p.warnings) if (w !== modeLine) lines.push(`⚠ ${w}`);
   lines.push(entry.followUp ? "Decline: nothing more is downloaded." : "Decline: nothing is sent.");
-  return lines.join("\n");
+  // review R12: newlines only where the shell puts them; nothing in a line can reorder or hide text
+  return lines.map(consentLine).join("\n");
 }
 
 // ---------------------------------------------------------------- the runner
@@ -251,6 +282,10 @@ async function execute(
   const started = await shell.write(async (app, lease) => {
     // §7.2: recompute and compare before anything is sent; the token is taken (single use) when execution starts
     checkDrift(shell, app, shell.planTokens.peek(token, def.name));
+    // review R6: the starting call was cancelled while the slot opened → nothing starts (the token stays valid)
+    if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
+    // review R10: at most MAX_RUNNING_OPERATIONS running at once in this process → operation_busy, nothing sent
+    shell.operations.admit();
     const entry = shell.planTokens.take(token, def.name);
     const op = await def.start(app, entry.request, entry.followUp !== undefined);
     const unpin = lease.hold();
@@ -277,9 +312,11 @@ async function execute(
       unpin,
     );
   });
-  // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5)
+  // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5); an abort that landed before the
+  // listener was attached is honoured too (review R6: `addEventListener` never fires for an already-aborted signal)
   const onAbort = () => shell.operations.cancel(started.operationId);
   ctx.signal.addEventListener("abort", onAbort, { once: true });
+  if (ctx.signal.aborted) onAbort();
   let state = started;
   try {
     state = (await shell.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.request.progress)) ?? started;

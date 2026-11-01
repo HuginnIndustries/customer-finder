@@ -283,6 +283,15 @@ export interface PlanDestination {
 
 /** The class-1 destination: prospect websites, whose hosts are known only at run time. */
 export const PROSPECT_WEBSITES_HOST = "prospect websites (hosts known at run time)";
+/**
+ * What the prospect websites receive (review R1). Verified: the enrichment fetches only the websites of prospects the
+ * run itself inserts, taken from their source records (OSM extract, datasets, Overpass, NPI — CSV lists have no
+ * catalogue mappings, so they are never a discovery source) or from the search provider's results; no field an MCP
+ * client can edit reaches these URLs.
+ */
+export const PROSPECT_WEBSITES_SENDS =
+  "plain GET requests to the homepages of the prospects this run creates — addresses found during the run (their " +
+  "source records or the search provider's results); no data of yours";
 /** Overpass per run: one `/api/status` preflight + one query with at most 3 attempts (spec-R229, R230). */
 export const OVERPASS_MAX_ATTEMPTS = 3;
 
@@ -298,6 +307,8 @@ export interface DestinationInput {
   searchHost: string | null;
   /** The configured LLM provider's host (`llm.baseUrl` host for openai_compatible), or null. */
   llmHost: string | null;
+  /** `fetch.maxRedirects` (review R1: the plan states the redirect rule of the prospect-website fetches). */
+  maxRedirects?: number;
 }
 
 const USER_AGENT_CONTACT = "a User-Agent with your network.contact";
@@ -385,7 +396,7 @@ export function planDestinations(i: DestinationInput): PlanDestination[] {
       egressClass: 1,
       purpose: "Homepages of new prospects: official site check and calendar feed (through the fetch gate)",
       maxRequests: e.maxFetches,
-      sends: ["plain GET requests (nothing of yours)"],
+      sends: [PROSPECT_WEBSITES_SENDS, ...(i.maxRedirects ? [redirectWarning(i.maxRedirects, null)] : [])],
     });
   }
   return out;
@@ -442,45 +453,98 @@ export function geocodePlan(i: { host: string; text: string }): ActionPlan {
   };
 }
 
+/** Where a prospect's website came from, when an MCP client may have chosen it (A05 §7.4, §11 T3; review R4). */
+export type AgentWebsite = "field" | "row" | null;
+
+/** The stored website as the contact search fetches it (`normaliseWebsite`), or why there is none to fetch. */
+export type PlannedWebsite = { href: string; host: string; hasQuery: boolean } | "invalid" | null;
+
+/** The same-site page rule of the contact search (`contactPageUrls`, spec-R072), as the consent states it. */
+export function contactPagesRule(n: number): string {
+  return (
+    `then up to ${n} same-site page${n === 1 ? "" : "s"} (same scheme, host and port as the homepage after ` +
+    "redirects): its links whose text or address mentions contact, staff, team, directory, about, leadership or " +
+    "people, else guessed paths such as /contact, /team and /about"
+  );
+}
+
+/** The redirect rule of the fetch gate (spec §FetchGate), as plans state it (review R1). */
+export function redirectWarning(maxRedirects: number, host: string | null): string {
+  return (
+    `Redirects are followed (at most ${maxRedirects} per page, each hop re-checked by the fetch gate: public ` +
+    `addresses only) and may lead to other public hosts${host ? ` than ${host}` : ""}`
+  );
+}
+
 /**
- * Find contacts (spec-R072…R074): the prospect's own website through the fetch gate (homepage + up to
+ * Find contacts (spec-R072…R074): the prospect's own website through the fetch gate (the exact stored URL, then up to
  * `budgets.contactPages` same-site pages, class 1), the search provider when the website gives no usable page or
- * there is none (class 3), and one LLM call (class 2). Unconfigured providers are left out (the run is refused
- * before any call, spec-R030 / R112) and named in a warning.
+ * there is none (class 3; the two exact queries), and one LLM call (class 2). Unconfigured providers are left out (the
+ * run is refused before any call, spec-R030 / R112) and named in a warning. Review R1: the website destination shows
+ * the exact URL (scheme, host, path and query) and the same-site page rule; warnings name the redirect rule, a query
+ * string and a website an MCP client chose. A stored website that is not a valid http(s) address stops the run before
+ * anything is sent, so such a plan has no destination.
  */
 export function contactsFindPlan(i: {
-  websiteHost: string | null;
+  website: PlannedWebsite;
   contactPages: number;
+  /** `fetch.maxRedirects`: hops followed per page. */
+  maxRedirects: number;
   searchHost: string | null;
+  /** The two fallback search queries exactly as the run builds them (`contactQueries`). */
+  searchQueries: readonly [string, string];
   llmHost: string | null;
-  /** `field_sources.website = "agent"`: an MCP client set the website (A05 §7.4, §11 T3). */
-  websiteSetByAgent: boolean;
+  /** `field`: `field_sources.website = agent`; `row`: the prospect is `created_via = agent` (incl. an MCP CSV import). */
+  websiteByAgent: AgentWebsite;
 }): ActionPlan {
   const destinations: ActionDestination[] = [];
   const warnings: string[] = [];
-  const pages = i.websiteHost ? 1 + Math.max(0, i.contactPages) : 0;
-  if (i.websiteHost) {
+  if (i.website === "invalid") {
+    warnings.push(
+      "The prospect's stored website is not a valid http(s) address: the run stops before anything is sent " +
+        "(correct it with prospects_update first)",
+    );
+    return { destinations, estimate: ZERO_ESTIMATE, warnings };
+  }
+  const site = i.website;
+  const extra = Math.max(0, i.contactPages);
+  const pages = site ? 1 + extra : 0;
+  if (site) {
     destinations.push({
-      host: i.websiteHost,
+      host: site.host,
       egressClass: 1,
       purpose: "The prospect's own website: the homepage and same-site contact pages (through the fetch gate)",
       maxRequests: pages,
-      sends: ["plain GET requests (nothing of yours)"],
+      sends: [
+        `GET ${site.href}`,
+        ...(extra > 0 ? [contactPagesRule(extra)] : []),
+        "no cookies or credentials; the User-Agent names only customer-finder",
+      ],
     });
+    if (i.maxRedirects > 0) warnings.push(redirectWarning(i.maxRedirects, site.host));
+    if (site.hasQuery) {
+      warnings.push(
+        `The website address carries a query string: it is sent to ${site.host} exactly as stored — make sure it ` +
+          "holds nothing private",
+      );
+    }
   }
   if (i.searchHost) {
     destinations.push({
       host: i.searchHost,
       egressClass: 3,
-      purpose: i.websiteHost
+      purpose: site
         ? "Web search fallback when the website gives no usable page"
         : "Web search for the prospect's contacts (it has no website)",
       maxRequests: CONTACT_SEARCH_QUERIES,
-      sends: ["two search queries built from the organisation name, its location and your contact-query hint"],
+      sends: [
+        `the search queries ${JSON.stringify(i.searchQueries[0])} and ${JSON.stringify(i.searchQueries[1])} ` +
+          "(the organisation name, its location and your contact-query hint)",
+      ],
     });
   } else {
     warnings.push(
-      i.websiteHost
+      site
         ? "No search provider is configured: when the website gives no usable page the run ends with no data source"
         : "The prospect has no website and no search provider is configured: the run will be refused (no data source)",
     );
@@ -500,10 +564,15 @@ export function contactsFindPlan(i: {
   } else {
     warnings.push("No AI provider is configured: the run will be refused before anything is sent");
   }
-  if (i.websiteSetByAgent) {
+  if (site && i.websiteByAgent === "field") {
     warnings.push(
-      "The prospect's website was set by an MCP client (field_sources.website = agent): check its host in the " +
-        "destinations before you consent",
+      "The prospect's website was set by an MCP client (field_sources.website = agent): check the exact address " +
+        "above before you consent",
+    );
+  } else if (site && i.websiteByAgent === "row") {
+    warnings.push(
+      "This prospect was created by an MCP client (created_via = agent: prospects_create or an MCP-run CSV import), " +
+        "so an agent chose its website: check the exact address above before you consent",
     );
   }
   const searchCalls = i.searchHost ? CONTACT_SEARCH_QUERIES : 0;

@@ -170,6 +170,28 @@ export class SqliteStore implements Store {
   }
 }
 
+/**
+ * How many shipped migrations the database file still needs (0 when it is current, unreadable or foreign — the real
+ * open then reports the problem). Opens the file read-only for one PRAGMA; never writes. A05 review R7: a read-only
+ * open of an older schema is upgraded to a write open by the container instead of failing `read_only_pending`.
+ */
+export function pendingMigrationCount(file: string, migrations: readonly Migration[] = loadMigrations()): number {
+  let db: Db;
+  try {
+    db = new Database(file, { readonly: true, fileMustExist: true });
+  } catch {
+    return 0;
+  }
+  try {
+    const { userVersion } = checkIdentity(db, migrations.length);
+    return migrations.filter((m) => m.version > userVersion).length;
+  } catch {
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 /** Opens the database file, sets the PRAGMAs, checks identity and applies pending migrations. */
 export async function openSqlite(
   file: string,

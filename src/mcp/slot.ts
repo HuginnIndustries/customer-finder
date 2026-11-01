@@ -24,6 +24,8 @@ export interface WriteLease {
 export class WriteSlot {
   readonly #open: () => Promise<App>;
   #app: Promise<App> | null = null;
+  /** The open App once its open resolved (review R16: a read-App dry run asks it about running operations). */
+  #live: App | null = null;
   #refs = 0;
   #closing: Promise<void> = Promise.resolve();
   #shutdown = false;
@@ -41,6 +43,11 @@ export class WriteSlot {
   /** Whether a write App is open (or opening) — i.e. whether this process holds the instance lock. */
   get isOpen(): boolean {
     return this.#app !== null;
+  }
+
+  /** The write App while it is open (resolved), else null — never opens one. */
+  get live(): App | null {
+    return this.#live;
   }
 
   /** How many times a write App was opened (tests: sharing means one open for parallel calls). */
@@ -61,9 +68,14 @@ export class WriteSlot {
           this.#opens++;
           const opening = this.#open();
           this.#app = opening;
-          opening.catch(() => {
-            if (this.#app === opening) this.#app = null;
-          });
+          opening.then(
+            (app) => {
+              if (this.#app === opening) this.#live = app;
+            },
+            () => {
+              if (this.#app === opening) this.#app = null;
+            },
+          );
         }
       }
       const app = await (this.#app as Promise<App>);
@@ -110,6 +122,7 @@ export class WriteSlot {
     if (this.#refs > 0 || this.#app === null) return this.#closing;
     const app = this.#app;
     this.#app = null;
+    this.#live = null;
     this.#closing = this.#closing.then(async () => {
       try {
         await (await app).close();
@@ -126,6 +139,7 @@ export class WriteSlot {
     if (this.#app !== null) {
       const app = this.#app;
       this.#app = null;
+      this.#live = null;
       this.#refs = 0;
       this.#closing = this.#closing.then(async () => {
         try {

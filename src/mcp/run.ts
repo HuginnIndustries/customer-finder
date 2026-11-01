@@ -3,7 +3,9 @@
 // - stdout carries the protocol only (§3, §11 T8): the stdio transport writes through a private handle on the real
 //   stdout, and `process.stdout.write` itself is redirected to stderr, so a stray write cannot corrupt the stream;
 // - one start line on stderr (version, data directory, egress mode — no personal data); out-of-band transport errors
-//   are not printed (they may quote client input), fatal errors print one redacted line;
+//   are not printed (they may quote client input); a fatal error (review R14) prints one fixed line naming only the
+//   error's class, closes the shell — operations cancelled, Apps closed, the lock released — within a bounded time and
+//   exits 1;
 // - `serveStdio(factory, {legacy: "serve"})`: 2026-07-28 and 2025-era clients from one factory (V6);
 // - shutdown on stdin EOF, SIGTERM or SIGINT (§3, spec-R159 parity): operations cancelled, Apps closed, the lock
 //   released, exit 0.
@@ -14,6 +16,48 @@ import { EGRESS_MODES, type EgressMode, EXIT_CODES } from "../domain/model/index
 import { createMcpServer } from "./server.js";
 
 export const USAGE = "Usage: customer-finder mcp [--egress ask|allow|off]";
+/** Review R14: how long a fatal error waits for the shell to close before the process exits anyway. */
+export const FATAL_CLOSE_TIMEOUT_MS = 3_000;
+
+/** The one stderr line of a fatal error: the error's class only — a message may carry personal data (§3). */
+export function fatalLine(e: unknown): string {
+  const name = e instanceof Error && /^[A-Za-z][A-Za-z0-9_]{0,60}$/.test(e.name) ? e.name : typeof e;
+  return `customer-finder mcp: fatal error (${name}) — the server stopped`;
+}
+
+/**
+ * Review R14: a fatal error closes the shell before the process exits non-zero — running operations are cancelled,
+ * every App is closed and the instance lock is released (not left for stale takeover). Bounded: a close that hangs
+ * does not keep a broken process alive. Runs once; later fatal errors only wait for the first.
+ */
+export function fatalHandler(
+  close: () => Promise<void>,
+  out: { write(s: string): unknown; exit(code: number): void },
+  timeoutMs = FATAL_CLOSE_TIMEOUT_MS,
+): (e: unknown) => Promise<void> {
+  let running: Promise<void> | null = null;
+  return (e) => {
+    running ??= (async () => {
+      out.write(`${fatalLine(e)}\n`);
+      await new Promise<void>((resolve) => {
+        const t = setTimeout(resolve, timeoutMs);
+        t.unref?.();
+        close().then(
+          () => {
+            clearTimeout(t);
+            resolve();
+          },
+          () => {
+            clearTimeout(t);
+            resolve();
+          },
+        );
+      });
+      out.exit(EXIT_CODES.failed);
+    })();
+    return running;
+  };
+}
 
 /** `--egress` from argv, or a usage-error message. */
 export function parseMcpArgs(argv: readonly string[]): { egress: EgressMode } | { error: string } | { help: true } {
@@ -61,10 +105,12 @@ export async function runMcp(argv: readonly string[]): Promise<number> {
     (process.stderr.write as (...a: unknown[]) => boolean)(chunk, ...rest)) as typeof process.stdout.write;
 
   const handle = createMcpServer({ egress: args.egress });
-  process.on("uncaughtException", (e) => {
-    process.stderr.write(`customer-finder mcp: fatal: ${handle.shell.redactor.redactError(e)}\n`);
-    process.exit(EXIT_CODES.failed);
+  const fatal = fatalHandler(() => handle.close(), {
+    write: (s) => process.stderr.write(s),
+    exit: (code) => process.exit(code),
   });
+  process.on("uncaughtException", (e) => void fatal(e));
+  process.on("unhandledRejection", (e) => void fatal(e));
   process.stderr.write(
     `customer-finder ${handle.shell.version} MCP server (stdio) — data directory ${handle.shell.dataDir}, egress ${args.egress}\n`,
   );

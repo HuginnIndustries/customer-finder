@@ -6,9 +6,10 @@
 // - **single use**: `take()` removes the token when execution starts (after consent — an InputRequired round only
 //   `peek()`s it, so asking the human does not consume it);
 // - **tool binding**: a token minted for `geocode` is unknown to `discover` (§6: `not_found`, "plan again");
-// - **drift check** (`planDrift`): at execution the plan is recomputed; a new host, a larger request cap, a larger
-//   estimate or a changed opt-in / endpoint fingerprint refuses the run with `conflict` "the plan changed — plan again"
-//   before anything is sent.
+// - **drift check** (`planDrift`): at execution the plan is recomputed; a new host, a larger request cap, something new
+//   a host would receive (review R1: e.g. a same-host website URL swap), a larger estimate or a changed fingerprint
+//   (opt-ins, endpoints, `network.contact`, `fetch.maxRedirects`, the contacts_find subject — review R17) refuses the
+//   run with `conflict` "the plan changed — plan again" before anything is sent.
 import { randomBytes } from "node:crypto";
 import { ServiceError } from "../domain/model/index.js";
 import type { Plan, PlanInput, PlannedRequest } from "./plan.js";
@@ -128,15 +129,64 @@ export function planDrift(
   was: { plan: Plan; fingerprint: string },
   now: { plan: Plan; fingerprint: string },
 ): string | null {
-  if (was.fingerprint !== now.fingerprint) return "a source opt-in or a configured endpoint changed";
-  const before = new Map(was.plan.destinations.map((d) => [d.host, d.maxRequests] as const));
+  const before = new Map(was.plan.destinations.map((d) => [d.host, d] as const));
   for (const d of now.plan.destinations) {
-    if (!before.has(d.host)) return `a new destination: ${d.host}`;
-    const cap = before.get(d.host) ?? null;
+    const old = before.get(d.host);
+    if (!old) return `a new destination: ${d.host}`;
+    const cap = old.maxRequests;
     if (cap !== null && (d.maxRequests === null || d.maxRequests > cap)) return `more requests to ${d.host}`;
+    // review R1: what a host receives is part of the consent (a same-host URL swap is drift)
+    const sent = new Set(old.sends ?? []);
+    const added = (d.sends ?? []).find((x) => !sent.has(x));
+    if (added !== undefined) return `${d.host} would receive something else: ${added}`;
   }
   for (const [k, v] of Object.entries(now.plan.estimate) as [keyof Plan["estimate"], number][]) {
     if (v > was.plan.estimate[k]) return `the estimate grew (${k})`;
   }
+  if (was.fingerprint !== now.fingerprint) return fingerprintDrift(was.fingerprint, now.fingerprint);
   return null;
+}
+
+/** Fingerprint sections (`planFingerprint`) and what their change means to the human who consented. */
+const SECTION_DRIFT: Readonly<Record<string, string>> = {
+  contact: "network.contact changed (it is sent in the User-Agent)",
+  redirects: "fetch.maxRedirects changed",
+};
+const SUBJECT_DRIFT: Readonly<Record<string, string>> = {
+  website: "the prospect's website changed",
+  name: "the prospect's name changed (it is sent)",
+  location: "the prospect's location changed (it is sent)",
+  agent: "where the prospect's website came from changed",
+  profile: "the business profile changed (it is sent to the AI provider)",
+};
+const ENDPOINT_DRIFT = "a source opt-in or a configured endpoint changed";
+
+function parseObject(s: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(s);
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Names the first fingerprint section that differs (review R17); an unreadable fingerprint is an endpoint change. */
+function fingerprintDrift(was: string, now: string): string {
+  const a = parseObject(was);
+  const b = parseObject(now);
+  if (!a || !b) return ENDPOINT_DRIFT;
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (same(a[k], b[k])) continue;
+    if (k === "subject") {
+      const sa = (a[k] ?? {}) as Record<string, unknown>;
+      const sb = (b[k] ?? {}) as Record<string, unknown>;
+      for (const f of new Set([...Object.keys(sa), ...Object.keys(sb)])) {
+        if (!same(sa[f], sb[f])) return SUBJECT_DRIFT[f] ?? "what the run sends changed";
+      }
+      return "what the run sends changed";
+    }
+    return SECTION_DRIFT[k] ?? ENDPOINT_DRIFT;
+  }
+  return ENDPOINT_DRIFT;
 }

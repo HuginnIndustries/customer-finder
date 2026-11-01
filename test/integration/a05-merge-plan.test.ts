@@ -313,7 +313,11 @@ describe("A05 §9.5 plan destinations (MS21a)", () => {
         egressClass: 1,
         purpose: expect.stringMatching(/official site/i),
         maxRequests: 4,
-        sends: [expect.stringMatching(/GET/)],
+        // review R1: the URLs are the run's own finds (plain GETs, nothing of the user's) and the redirect rule
+        sends: [
+          expect.stringMatching(/plain GET requests to the homepages of the prospects this run creates/),
+          expect.stringMatching(/Redirects are followed \(at most 5 per page, each hop re-checked by the fetch gate/),
+        ],
       },
     ]);
     // opt-ins: Overpass (public), NPI, and a search provider for the enrichment searches

@@ -5,21 +5,30 @@
 // MS21d (spec-R268): `computePlan` also returns the normalised request the egress tool will run and the fingerprint of
 // the opt-ins and endpoints in force; the `plan` tool stores both behind a plan token (tokens.ts), and the egress
 // tools call `computePlan` again at execution for the drift check.
+// Review R1 / R17: the fingerprint also covers everything else that changes what is sent — `network.contact` (the
+// User-Agent), `fetch.maxRedirects`, and for contacts_find the exact website URL, the prospect's name and location
+// (sent to the search provider and the AI), where the website came from and the business profile (sent to the AI).
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { App } from "../app/container.js";
+import { contactQueries } from "../domain/heuristics/index.js";
 import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { extractUrl } from "../domain/osm/index.js";
 import {
   type ActionDestination,
   type ActionPlan,
+  type AgentWebsite,
   contactsFindPlan,
   datasetImportPlan,
   type Estimate,
   geocodePlan,
   needsConfirmation,
   osmImportPlan,
+  type PlannedWebsite,
+  redirectWarning,
 } from "../domain/planner/index.js";
-import { parseHttpUrl } from "../domain/url/index.js";
+import { normaliseWebsite, parseHttpUrl } from "../domain/url/index.js";
+import type { ProspectRow } from "../ports/store.js";
 import { DatasetsService } from "../services/datasets/index.js";
 import type { DiscoveryRequest } from "../services/discovery/index.js";
 import { providerHosts } from "../services/discovery/index.js";
@@ -84,10 +93,11 @@ function hostOf(url: string): string | null {
 
 /**
  * §7.2 drift check input: every opt-in and configured endpoint that decides where an egress action may send data
- * (provider choices, endpoints, the Overpass / NPI opt-ins and the registry's enabled / opted-in flags). A change
- * between plan and run refuses the run (`conflict`).
+ * (provider choices, endpoints, the Overpass / NPI opt-ins and the registry's enabled / opted-in flags), plus (review
+ * R17) `network.contact` — every User-Agent but the fetch gate's carries it — and `fetch.maxRedirects`. `subject` is the
+ * action-specific part (contacts_find: `contactsSubject`). A JSON object: `planDrift` names the section that changed.
  */
-export function planFingerprint(app: App): string {
+export function planFingerprint(app: App, subject: Record<string, unknown> | null = null): string {
   const c = app.settings.current();
   return JSON.stringify({
     llm: [c.llm.provider, c.llm.baseUrl],
@@ -100,7 +110,42 @@ export function planFingerprint(app: App): string {
       .list()
       .map((s) => [s.id, s.enabled, s.optedIn])
       .sort((a, b) => String(a[0]).localeCompare(String(b[0]))),
+    contact: c.network.contact,
+    redirects: c.fetch.maxRedirects,
+    subject,
   });
+}
+
+/** Review R1 / R4: an MCP client chose the website — it set the field, or it created the prospect row. */
+export function agentWebsite(p: ProspectRow): AgentWebsite {
+  if (p.website === null) return null;
+  if (p.fieldSources.website === "agent") return "field";
+  return p.createdVia === "agent" ? "row" : null;
+}
+
+/** The stored website exactly as the contact search fetches it (`normaliseWebsite`, spec-R072). */
+export function plannedWebsite(website: string | null): PlannedWebsite {
+  if (website === null) return null;
+  const r = normaliseWebsite(website);
+  if (!r.ok) return "invalid";
+  const u = new URL(r.url.href);
+  return { href: r.url.href, host: u.host, hasQuery: u.search !== "" };
+}
+
+/**
+ * Review R1: what a contacts_find run sends besides the config — the exact website URL, the name and location (in the
+ * search queries and the AI prompt), where the website came from, and the business profile (a digest: the AI receives
+ * it). Any change between plan and run is drift.
+ */
+function contactsSubject(app: App, p: ProspectRow, website: PlannedWebsite): Record<string, unknown> {
+  const profile = createHash("sha256").update(JSON.stringify(app.settings.current().business)).digest("hex");
+  return {
+    website: website === null ? null : website === "invalid" ? "invalid" : website.href,
+    name: p.name,
+    location: p.location,
+    agent: agentWebsite(p),
+    profile,
+  };
 }
 
 function assemble(
@@ -160,6 +205,10 @@ export function computePlan(app: App, input: PlanInput, egress: EgressMode): Pla
       };
       const d = app.discovery.plan(request);
       const warnings: string[] = [];
+      // review R1: the prospect websites are found during the run; their fetches follow redirects (re-gated)
+      if (d.destinations.some((x) => x.egressClass === 1) && cfg.fetch.maxRedirects > 0) {
+        warnings.push(redirectWarning(cfg.fetch.maxRedirects, null));
+      }
       if (needsConfirmation(d.estimate, cfg.budgets)) {
         warnings.push(
           `The run may make up to ${d.estimate.total} calls (above budgets.confirmAboveCalls = ${cfg.budgets.confirmAboveCalls}); the consent covers them`,
@@ -174,17 +223,20 @@ export function computePlan(app: App, input: PlanInput, egress: EgressMode): Pla
     case "contacts_find": {
       const p = app.pipeline.getRow(input.prospectId);
       const { searchHost, llmHost } = providerHosts(cfg);
+      const website = plannedWebsite(p.website);
       const plan = contactsFindPlan({
-        websiteHost: p.website ? hostOf(p.website) : null,
+        website,
         contactPages: cfg.budgets.contactPages,
+        maxRedirects: cfg.fetch.maxRedirects,
         searchHost,
+        searchQueries: contactQueries(p.name, p.location ?? "", cfg.business.contactQueryHint),
         llmHost,
-        websiteSetByAgent: p.website !== null && p.fieldSources.website === "agent",
+        websiteByAgent: agentWebsite(p),
       });
       return {
         plan: fromAction("contacts_find", plan, egress),
         request: { action: "contacts_find", prospectId: p.id },
-        fingerprint,
+        fingerprint: planFingerprint(app, contactsSubject(app, p, website)),
       };
     }
     case "datasets_import": {

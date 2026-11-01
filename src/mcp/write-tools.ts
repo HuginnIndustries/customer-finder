@@ -24,7 +24,8 @@ import { PROSPECT_STATUSES, ServiceError } from "../domain/model/index.js";
 import type { ProspectRow } from "../ports/store.js";
 import { type HeaderMapping, validateMapping } from "../services/csv-import/index.js";
 import type { ExportNotice } from "../services/export/index.js";
-import { errorBody } from "./envelope.js";
+import { prospectLock } from "../services/operations/index.js";
+import { BATCH_ERROR_UNTRUSTED, errorBody } from "./envelope.js";
 import { csvImportFile, EXPORT_FILENAME, writeExportFile } from "./files.js";
 import { operationOutcome } from "./operations.js";
 import {
@@ -143,6 +144,9 @@ function someOf<T extends z.ZodObject>(schema: T, keys: readonly string[], what:
 
 const SUMMARY_TEXT = ["name", "location", "website", "mainEmail", "mainPhone"] as const;
 
+/** A batch tool's `untrusted` pointers plus those of its per-item errors (review R18). */
+const withBatchErrors = (ptrs: readonly string[]): string[] => [...ptrs, ...BATCH_ERROR_UNTRUSTED];
+
 // ---------------------------------------------------------------- prospects_set_status
 
 const prospectsSetStatus = tool({
@@ -153,7 +157,7 @@ const prospectsSetStatus = tool({
   cap: { path: "items", max: 100 },
   input: items(z.strictObject({ id: IdSchema, status: z.enum(PROSPECT_STATUSES) }), 100),
   data: batchSchema(z.strictObject({ id: int, status: z.enum(PROSPECT_STATUSES) })),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
@@ -187,7 +191,7 @@ const prospectsCreate = tool({
   cap: { path: "items", max: 50 },
   input: items(CreateItem, 50),
   data: batchSchema(z.strictObject({ prospect: ProspectSummarySchema })),
-  untrusted: under("/results/*/value/prospect", SUMMARY_TEXT),
+  untrusted: withBatchErrors(under("/results/*/value/prospect", SUMMARY_TEXT)),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
@@ -255,7 +259,7 @@ const prospectsUpdate = tool({
   cap: { path: "items", max: 100 },
   input: items(UpdateItem, 100),
   data: batchSchema(z.strictObject({ prospect: ProspectSummarySchema, changed: z.array(z.enum(UPDATE_FIELDS)) })),
-  untrusted: under("/results/*/value/prospect", SUMMARY_TEXT),
+  untrusted: withBatchErrors(under("/results/*/value/prospect", SUMMARY_TEXT)),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
@@ -291,7 +295,7 @@ const notesAppend = tool({
   cap: { path: "items", max: 100 },
   input: items(z.strictObject({ id: IdSchema, text: z.string().min(1).max(5_000) }), 100),
   data: batchSchema(NoteResult),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.items, { each: (app, it) => noteResult(app.pipeline.appendNote(it.id, it.text, "agent")) }),
 });
@@ -305,7 +309,7 @@ const notesReplace = tool({
   cap: { path: "items", max: 50 },
   input: items(z.strictObject({ id: IdSchema, notes: z.string().max(10_000).nullable() }), 50),
   data: batchSchema(NoteResult),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       destructive: true,
@@ -337,7 +341,7 @@ const contactsAdd = tool({
     100,
   ),
   data: batchSchema(ContactRowSchema),
-  untrusted: CONTACT_UNTRUSTED,
+  untrusted: withBatchErrors(CONTACT_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) =>
@@ -386,7 +390,7 @@ const contactsUpdate = tool({
     100,
   ),
   data: batchSchema(ContactRowSchema),
-  untrusted: CONTACT_UNTRUSTED,
+  untrusted: withBatchErrors(CONTACT_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
@@ -410,7 +414,7 @@ const contactsRemove = tool({
   cap: { path: "contactIds", max: 50 },
   input: z.strictObject({ contactIds: ids(50) }),
   data: batchSchema(z.strictObject({ contactId: int, detachedDrafts: int })),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.contactIds, {
       destructive: true,
@@ -465,7 +469,7 @@ const outreachSave = tool({
     50,
   ),
   data: batchSchema(OutreachRowSchema),
-  untrusted: OUTREACH_UNTRUSTED,
+  untrusted: withBatchErrors(OUTREACH_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) =>
@@ -506,7 +510,7 @@ const outreachUpdate = tool({
     50,
   ),
   data: batchSchema(OutreachRowSchema),
-  untrusted: OUTREACH_UNTRUSTED,
+  untrusted: withBatchErrors(OUTREACH_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
@@ -532,7 +536,7 @@ const outreachMark = tool({
   cap: { path: "items", max: 100 },
   input: items(z.strictObject({ outreachId: IdSchema, status: z.enum(MARKS) }), 100),
   data: batchSchema(z.strictObject({ id: int, status: z.enum(MARKS), sentAt: z.string().nullable() })),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
@@ -559,12 +563,25 @@ const prospectsMerge = tool({
     dryRun: z.boolean().default(false),
   }),
   data: batchSchema(MergeReportSchema),
-  untrusted: ["/results/*/value/conflicts/*/kept", "/results/*/value/conflicts/*/dropped"],
+  untrusted: withBatchErrors([
+    "/results/*/value/conflicts/*/kept",
+    "/results/*/value/conflicts/*/dropped",
+    "/results/*/value/warnings/*",
+  ]),
   run: (a, ctx) =>
     batch(ctx, a.items, {
       access: a.dryRun ? "read" : "write",
       destructive: !a.dryRun,
-      each: (app, it) => mergeReport(app.merge.merge(it.keepId, it.mergeId, { dryRun: a.dryRun, editor: "agent" })),
+      each: (app, it) =>
+        mergeReport(
+          app.merge.merge(it.keepId, it.mergeId, {
+            dryRun: a.dryRun,
+            editor: "agent",
+            // review R16: a dry run (read App) is busy exactly when the real merge would be — an operation of this
+            // process on either prospect runs on the write slot's App
+            ...(a.dryRun ? { busy: (id: number) => ctx.shell.slot.live?.ops.isLocked(prospectLock(id)) === true } : {}),
+          }),
+        ),
       attribution: (app, vs) =>
         attributionOf(
           app,
@@ -584,7 +601,7 @@ const prospectsTrash = tool({
   cap: { path: "ids", max: 25 },
   input: z.strictObject({ ids: ids(25) }),
   data: batchSchema(IdResult),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.ids, {
       destructive: true,
@@ -603,7 +620,7 @@ const prospectsRestore = tool({
   cap: { path: "ids", max: 100 },
   input: z.strictObject({ ids: ids(100) }),
   data: batchSchema(IdResult),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.ids, {
       each: (app, id) => {
@@ -624,7 +641,7 @@ const recordsPromote = tool({
   cap: { path: "recordIds", max: 100 },
   input: z.strictObject({ recordIds: ids(100), type: z.string().min(1).max(40).optional() }),
   data: batchSchema(z.strictObject({ recordId: int, prospectId: int })),
-  untrusted: [],
+  untrusted: withBatchErrors([]),
   run: (a, ctx) =>
     batch(ctx, a.recordIds, {
       each: (app, recordId) => ({
@@ -643,6 +660,8 @@ const recordsPromote = tool({
 
 /** The longest id lists a csv_import value carries (the counts are in the report). */
 export const CSV_VALUE_IDS_MAX = 200;
+/** Review R6: the starting call was cancelled before the import started. */
+export const CANCELLED_BEFORE_START_MESSAGE = "Cancelled before the import started — nothing was imported";
 
 function shapeCsvValue(v: unknown): unknown {
   if (v === null || typeof v !== "object") return v;
@@ -705,8 +724,9 @@ const csvImport = tool({
     ...OPERATION_UNTRUSTED.map((p) => `/operation${p}`),
   ],
   async run(a, ctx) {
-    // the CLI's path rules before any App opens (§11 T6): an existing regular file of at most 50 MiB
-    const f = csvImportFile(a.path);
+    // D063 (review R3), before any App opens and before the file is opened: a regular .csv / .tsv / .txt file of
+    // 1 B…50 MiB whose real path has no dot-directory and is not under /proc, /sys, /dev or the data directory
+    const f = csvImportFile(a.path, ctx.shell.dataDir);
     const file = { path: f.path, fileName: f.fileName };
     const resolveMapping = async (app: App) => {
       const preview = await app.csvImport.preview(file, ctx.signal);
@@ -739,6 +759,11 @@ const csvImport = tool({
             onDuplicate: a.onDuplicate,
             matches: matches.map((m) => ({ row: m.row, name: m.name, prospectId: m.prospectId, by: m.by })),
           },
+          // review R9: a match names an existing prospect, whose values may be OSM- or dataset-derived
+          attribution: attributionOf(
+            app,
+            matches.map((m) => m.prospectId),
+          ),
           warnings,
         };
       });
@@ -746,10 +771,16 @@ const csvImport = tool({
     // commit: the write slot, held through the operation (§4); the import runs as the existing csv_import operation
     const started = await ctx.shell.write(async (app, lease) => {
       const { mapping } = await resolveMapping(app);
+      // review R6: cancelled while the slot opened / the file was read → the import never starts
+      if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
+      // review R10: the running-operation cap of this process
+      ctx.shell.operations.admit();
       const start = await app.csvImport.commit({
         ...file,
         mapping,
         onDuplicate: a.onDuplicate,
+        // review R4: rows an MCP-run import creates are agent-created (`created_via`, filled `field_sources`)
+        createdVia: "agent",
         ...(a.type ? { fixedType: a.type } : {}),
         ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
         ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
@@ -773,9 +804,11 @@ const csvImport = tool({
         unpin,
       );
     });
-    // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5)
+    // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5), also when the abort landed
+    // before the listener was attached (review R6)
     const onAbort = () => ctx.shell.operations.cancel(started.operationId);
     ctx.signal.addEventListener("abort", onAbort, { once: true });
+    if (ctx.signal.aborted) onAbort();
     try {
       const state =
         (await ctx.shell.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.request.progress)) ?? started;

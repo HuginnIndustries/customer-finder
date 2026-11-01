@@ -9,6 +9,13 @@ const toStderr = new Console({ stdout: process.stderr, stderr: process.stderr })
 const target = console as unknown as Record<string, unknown>;
 for (const [name, fn] of Object.entries(toStderr)) if (typeof fn === "function") target[name] = fn;
 
-const { runMcp } = await import("./run.js");
-const code = await runMcp(process.argv.slice(2));
+const { fatalLine, runMcp } = await import("./run.js");
+let code: number;
+try {
+  code = await runMcp(process.argv.slice(2));
+} catch (e) {
+  // review R14: runMcp's own handler closes the shell for errors raised while it serves; this is the start-up path
+  process.stderr.write(`${fatalLine(e)}\n`);
+  code = 1;
+}
 process.exit(code);

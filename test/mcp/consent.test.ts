@@ -83,11 +83,12 @@ describe("MS21d T-MCP-14 plan tokens", () => {
     const again = await h.call("geocode", { planToken: token });
     expect(again.error).toMatchObject({ kind: "not_found", exitCode: 1, message: expect.stringMatching(/plan again/) });
     expect(seen).toHaveLength(1);
-    // expiry: valid until 10 minutes have passed, refused at 10 minutes
-    const t2 = await h.planToken(GEOCODE);
+    // expiry: valid until 10 minutes have passed, refused at 10 minutes (another text: an identical one is a hit of
+    // the process-wide Nominatim cache, review R2, and sends nothing)
+    const t2 = await h.planToken({ action: "geocode", text: "Emporia, Kansas" });
     clock.advance(PLAN_TOKEN_TTL_MS - 1);
     expect((await h.call("geocode", { planToken: t2 })).isError).toBe(false);
-    expect(seen).toHaveLength(2);
+    expect(seen).toEqual(["Emporia, KS", "Emporia, Kansas"]);
     const t3 = await h.planToken(GEOCODE);
     clock.advance(PLAN_TOKEN_TTL_MS);
     expect((await h.call("geocode", { planToken: t3 })).error).toMatchObject({ kind: "not_found" });

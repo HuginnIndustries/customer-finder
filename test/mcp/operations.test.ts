@@ -112,9 +112,11 @@ describe("MS21d T-MCP-18 operations", () => {
     // no progressToken: no notification
     await h.call("geocode", { planToken: await h.planToken(GEOCODE), waitMs: 20_000 });
     expect(progressOnWire()).toEqual([]);
-    // with a progressToken (the SDK client sets one for onprogress): the operation's events arrive
+    // with a progressToken (the SDK client sets one for onprogress): the operation's events arrive (another text: an
+    // identical one is served from the process-wide cache before anyone could listen, review R2)
     const seen: { progress: number; message?: string }[] = [];
-    const r = await h.call("geocode", { planToken: await h.planToken(GEOCODE), waitMs: 20_000 }, h.client, {
+    const other = { action: "geocode", text: "Emporia, Kansas" };
+    const r = await h.call("geocode", { planToken: await h.planToken(other), waitMs: 20_000 }, h.client, {
       onprogress: (p) => seen.push(p),
     });
     expect(r.isError).toBe(false);
