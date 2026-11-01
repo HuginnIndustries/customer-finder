@@ -1,6 +1,6 @@
 # Amendment A05 — MCP server shell (`customer-finder mcp`) and the agent gaps
 
-**Status: PROPOSED — design gate, waiting for owner approval. Nothing here is implemented yet.**
+**Status: APPROVED by the owner on 2026-10-31, with the §16 rulings applied (D061). Implementation: MS21a–e.**
 
 This amends `reimplementation-spec.md` (with A01–A04). The big spec file is **not** regenerated; this note is
 authoritative where it differs. Decisions: **D049–D060** (`docs/decisions/DECISIONS.md`). Target protocol: MCP
@@ -40,7 +40,7 @@ Each fact was checked on 2026-10-31. The evidence is listed.
 
 **In v1:**
 - stdio transport.
-- 13 read tools, 19 local write tools and 5 egress tools (§8).
+- 13 read tools, 19 local write tools (incl. `prospects_create`, no `outreach_delete`) and 5 egress tools (§8).
 - The four service gaps with their CLI and HTTP API surfaces (§9–§10).
 - Migration `0003`.
 - Docs: README, privacy, architecture, CHANGELOG.
@@ -346,7 +346,8 @@ The plan is computed as the CLI's `plan` does, so the CLI and web plans gain `de
 | Tool | Ann. | Acc. | Cap / call | Input |
 |---|---|---|---|---|
 | `prospects_set_status` | I | w | 100 | `{items: [{id, status}]}` |
-| `prospects_update` | I | w | 100 | `{items: [{id, fields: {name?, type?, location?, description?, website?, calendarFeedUrl?, mainEmail?, mainPhone?, address?, eventName?, eventDate?, eventDateText?}}]}`. `null` clears. Sets `field_sources[f] = "agent"` (§9.1) |
+| `prospects_create` | — | w | 50 | `{items: [{name, type?, location?, description?, website?, mainEmail?, mainPhone?, address?, notes?, evidenceUrl?}]}`. `PipelineService.create` (provenance `manual`, `created_via "agent"`); a dedupe hit is a per-item `duplicate` with `details.existingId` |
+| `prospects_update` | I | w | 100 | `{items: [{id, fields: {name?, type?, location?, description?, website?, calendarFeedUrl?, mainEmail?, mainPhone?, address?, eventName?, eventDate?, eventDateText?}, evidenceUrl?}]}`. `null` clears. Sets `field_sources[f] = "agent"` (§9.1). `name` overwrites the display name; the source/legal name stays on the record links (D061) |
 | `notes_append` | — | w | 100 | `{items: [{id, text ≤ 5000}]}`. Atomic append, separator `\n\n`. Refused if the result would exceed 10 000 characters |
 | `notes_replace` | D I | w | 50 | `{items: [{id, notes: string\|null}]}` |
 | `contacts_add` | — | w | 100 | `{items: [{prospectId, name, title?, email?, phone?, notes?, sourceUrl?}]}`. `provenance "manual"`, `created_via "agent"`, `verified false`. `sourceUrl` must be a valid http(s) URL |
@@ -356,7 +357,6 @@ The plan is computed as the CLI's `plan` does, so the CLI and web plans gain `de
 | `outreach_save` | — | w | 50 | `{items: [{prospectId, subject?, body?, contactId?, notes?, promptVersion?}]}`. `origin "manual"`, `created_via "agent"`, saved as `drafted` |
 | `outreach_update` | I | w | 50 | `{items: [{outreachId, subject?, body?, notes?}]}` (drafts only for subject and body, SM3) |
 | `outreach_mark` | — | w | 100 | `{items: [{outreachId, status: sent\|replied\|bounced}]}` (SM3). Marking only; nothing is ever sent (D027) |
-| `outreach_delete` | D | w | 50 | `{outreachIds}` (drafts only, SM3) |
 | `prospects_merge` | D | w | 10 | `{items: [{keepId, mergeId}], dryRun?: boolean = false}`. See §9.4 |
 | `prospects_trash` | D | w | 25 | `{ids}`. Reversible |
 | `prospects_restore` | — | w | 100 | `{ids}` |
@@ -414,7 +414,7 @@ progress: {event, data}[] (last 10), report?: OperationReport, value?, followUpP
 
 - Migration **`0003_created_via.sql`** (schema version 3) runs
   `ALTER TABLE contacts ADD COLUMN created_via TEXT NOT NULL DEFAULT 'app' CHECK (created_via IN ('app','agent'))`
-  and the same for `outreach`.
+  and the same for `outreach` and `prospects` (D061: agent-created prospects).
   - `ADD COLUMN`, not a table rebuild: provenance and origin keep their meaning ("where did the value come from") and
     their CHECK lists. `created_via` answers "which shell wrote the row".
   - The pre-migration backup applies as for every migration.
@@ -462,6 +462,13 @@ Tests: T-MRG-01..06.
 `DiscoveryPlan` gains `destinations` (§8.1). The CLI's `plan` prints them and the web plan dialog lists them. This is
 the same data the consent message shows. Test: T-DISC-24.
 
+### 9.6 Evidence URLs — spec-R282 (D061)
+
+`prospects_update` and `prospects_create` take an optional `evidenceUrl` per item (a valid http(s) URL, ≤ 2 000
+characters). It is stored as a `prospect_sources` row: `kind 'page'`, `provider 'agent'`, `title` = the edited field
+names, insert-or-ignore on `(prospect_id, url)`. No migration is needed: `kind` already allows `page`, and `provider`
+is free text. It shows up in `prospects_get` and the exports' `sources` like any other evidence. Test: T-PIPE-11.
+
 ## 10. CLI and HTTP API additions
 
 **CLI** (spec §CLI command surface):
@@ -507,7 +514,7 @@ customer-finder merge <keep-id> <merge-id> [--dry-run] [--yes]          (confirm
 | T1 | Injected instructions read as commands | Every result is wrapped in `<untrusted_data>` with `<` escaped, the fixed header and the `untrusted` paths (§5). Prompt text built by `outreach_brief` uses the existing untrusted-block escaping | T-MCP-09 |
 | T2 | Injection triggers network calls silently | Read and local tools have no egress at all. Egress needs a plan token **and** per-call human consent in `ask` mode, or the operator's launch-time `allow`. Opt-ins, endpoints and secrets are not writable through MCP (D056) | T-MCP-13, -15, -16, -20 |
 | T3 | Exfiltration through egress parameters (a planted website `https://evil/?d=…`, geocode text carrying data) | The consent message shows each host and the exact text sent. `plan` warns on agent-set websites. The fetch gate keeps its public-IP / port / redirect rules. Plans are bound server-side and checked for drift | T-MCP-14, -17 |
-| T4 | Mass destruction by a loop or injection | Purge, restore, removal and undo are not exposed. Trash is reversible. Per-call caps (§8.2) and a per-process rolling cap of 200 destructive items per hour (trash, merge, contacts_remove, notes_replace, outreach_delete) are enforced; past it the call fails `validation` "destructive-change limit reached". `destructiveHint` is set where it applies | T-MCP-19 |
+| T4 | Mass destruction by a loop or injection | Purge, restore, removal and undo are not exposed. Trash is reversible. Per-call caps (§8.2) and a per-process rolling cap of 200 destructive items per hour (trash, merge, contacts_remove, notes_replace) are enforced; past it the call fails `validation` "destructive-change limit reached". `destructiveHint` is set where it applies | T-MCP-19 |
 | T5 | Secret disclosure | No tool reads, sets or lists secret values; `app_status` gives presence only. Redaction runs on every result and error. Keys never appear in arguments | T-MCP-10, -22 |
 | T6 | Filesystem misuse through paths | `export` writes only `<dataDir>/exports/<filename>`: a basename matching `^[A-Za-z0-9._-]{1,100}\.(csv\|json)$`, the directory is created `0700`, no overwrite unless `overwrite: true`, and the `.ATTRIBUTION.txt` is written beside it. `csv_import` reads the given path exactly as the CLI does: regular file, ≤ 50 MiB, parsed as CSV only. It never echoes raw file content beyond the dry-run preview rows | T-MCP-21 |
 | T7 | `requestState` tampering or replay | SDK HMAC codec (`requestState.verify`), TTL 600 s, bound to `{tool, planToken}`. Single use is enforced by consuming the plan token | T-MCP-15 |
@@ -583,6 +590,8 @@ endpoints, a file secret backend in child processes. New IDs:
 | T-MCP-25 | no egress, DB open or keychain access at startup until the first call |
 | T-PIPE-09 | patch email / phone / address; validation; field_sources set to the editor / removed on clear |
 | T-PIPE-10 | note append: atomic, separator, 10 000 refusal, trashed → 409 |
+| T-PIPE-11 | evidence URL stored as a `page` source with provider `agent`; invalid URL refused; idempotent per URL |
+| T-MCP-26 | `prospects_create`: dedupe hit → per-item `duplicate` + `existingId`; `created_via` = agent |
 | T-OUT-10 | outreach add (CLI + MCP) with `created_via`; contact snapshot |
 | T-MRG-01..06 | merge: preconditions; contact dedupe + draft re-pointing; primary rule; sources / records move; field fill + conflicts; notes + loser trashed; dryRun writes nothing; cancel / busy |
 | T-DISC-24 | the plan lists destinations per mode and opt-in |
@@ -613,21 +622,16 @@ endpoints, a file secret backend in child processes. New IDs:
 5. Call `plan` → `geocode`, and confirm the client asks before anything is sent. Check the stub's log, then decline
    once and accept once.
 
-## 16. Open questions for the owner
+## 16. Owner rulings on the open questions (2026-10-31, D061)
 
-1. **Egress default.** Is `ask` the right default given V7? On its default path Hermes works through the legacy shim,
-   but a client that has no elicitation is refused until you choose `--egress allow`.
-2. **Tool count.** There are 37 tools. Should `outreach_delete`, `contacts_update` and `outreach_brief` be dropped to
-   save context, or a `--tools core` profile added?
-3. **Routing through `serve`.** Should MCP writes go through a running `serve` (the roadmap item in §4) so the web app
-   and the agent can both write at once?
-4. **"Public name".** Should an edit overwrite `name` (the legal / source name stays visible through the record
-   links), or should a separate `public_name` column be added?
-5. **Merge and dedupe keys.** Should migration 0003 add an alias table so a merged-away prospect's dedupe key keeps
-   pointing at the keeper after the trash is purged? Deferred is recommended.
-6. **Agent-created prospects.** Should there be a `prospects_create` (provenance `manual`, `created_via agent`) for
-   organisations the agent finds itself? It is not in the brief and is left out.
-7. **Evidence URLs.** Should field edits keep an evidence URL (for example a `prospect_sources` row of kind `page`)?
-   It is left out; the agent can cite in notes.
-8. **Other discovery modes.** Should web-mode and AI-knowledge discovery be exposed later (they use the user's search
-   key and LLM)? They are left out.
+1. **Egress default:** `ask` stays the default. A refusal for a client without elicitation includes the full plan, so
+   the agent can show it to the user.
+2. **Tool count:** drop `outreach_delete`; no `--tools` profile flag. MS21b measures the `tools/list` cost; above
+   ~8 000 tokens, fold `usage_summary`+`runs_list` and `types_list`+`sources_list`.
+3. **Routing through `serve`:** deferred. Ship the per-call lock and the busy message.
+4. **"Public name":** overwrite `name`. The source name stays on the record links; `records_search` finds the
+   prospect by it.
+5. **Merge alias keys:** deferred. Trash retention defaults to never, so a merged loser keeps blocking re-insertion.
+6. **Agent-created prospects:** in, as `prospects_create`, with `created_via` on prospects in migration 0003.
+7. **Evidence URLs:** in (§9.6).
+8. **Web / AI-knowledge discovery modes:** not in v1.
