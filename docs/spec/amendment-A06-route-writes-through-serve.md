@@ -1,0 +1,180 @@
+# Amendment A06 — Route MCP writes through a running `serve`
+
+**Status: PROPOSED — design gate, waiting for owner approval. Nothing here is implemented.**
+Builds on A05 (PR #2). Decisions: **D064–D069**. New rules continue at **spec-R283**. Milestone **MS22**.
+
+## 0. Why
+
+A05 §4 holds the instance lock per write call. While the web app (`serve`) is running, it holds the lock for its whole
+lifetime, so every MCP write, local or egress, fails with `operation_busy`. Reads keep working. You asked for agent writes
+to go through the running server instead, so the web app and an agent can both write at once.
+
+## 1. What changes for the user
+
+- **No change when `serve` is not running.** The MCP process takes the lock per call (A05 §4).
+- **When `serve` is running**, every MCP **write or egress** call runs **inside the `serve` process**, on its App.
+  - The web app sees the change on its next refresh.
+  - **Read tools stay local.** They open the database read-only with no lock, as today.
+- **Consent is unchanged.** The plan, the plan token and the human's Accept still happen in the MCP process, the one
+  talking to the human's client. Only the confirmed execution is forwarded.
+- **CLI writes while `serve` runs** still fail busy. Routing the CLI is out of scope (Q2).
+
+## 2. Mechanism (D064)
+
+**Chosen: a dedicated, token-authenticated agent RPC route on the existing `serve` listener, executing the same tool
+core as the MCP shell.**
+
+| Option | Verdict |
+|---|---|
+| Map MCP tools onto the browser API (`/api/v1/...`, launch token → cookie + CSRF) | Rejected. About 15 tools have no route (batches, `created_via`/editor `agent`, evidence URLs, export to `exports/`, path-based CSV import). We would duplicate every tool's semantics in a second API and copy browser-specific checks into a non-browser client. |
+| A separate IPC listener (unix socket / Windows named pipe) | Rejected for v1. It means a second listener and Windows named-pipe code, for little security gain over the route below (same user, same host). |
+| **`POST /api/v1/agent/call` on the 127.0.0.1 listener with its own per-launch bearer token** | **Chosen.** One listener, one port. The tool semantics are shared code, not re-implemented. |
+
+**The flow:**
+
+```
+agent ──MCP──► customer-finder mcp ─┬─ read tool  → local read-only App (unchanged)
+                                    └─ write/egress tool:
+                                         slot.open() → lock free?  → local write App (A05, unchanged)
+                                                      → held by serve (server.json alive) → POST /api/v1/agent/call
+                                                                                            └─ serve runs the tool core on its App
+```
+
+- **The routing decision is made per call.** It applies when the write slot cannot get the lock **and** the holder's
+  mode is `serve` **and** `server.json` names a live pid with an `agent` block (§3).
+- **If `serve` stops between the decision and the call** (connection refused): one local retry through the write slot,
+  then the normal busy or other error.
+
+## 3. Authentication of the agent route (D065)
+
+1. **A new token.** At launch, `serve` mints a second 256-bit random **agent token**, separate from the browser
+   launch token. It writes it into `server.json` (already `0600`, removed on exit, spec-R158) as
+   `"agent": {"token": "<base64url>", "rpc": 1, "version": "<appVersion>"}`. Only the same OS user can read it.
+2. **The request must be non-browser.** `POST /api/v1/agent/call` accepts a request only when all of these hold:
+   - `Authorization: Bearer <agent token>`, compared in constant time
+   - `X-Customer-Finder-Agent: 1`
+   - **no `Origin` header**
+   - **no `Cookie` header**
+   - `Content-Type: application/json`
+
+   Every other spec-R151…R156 check still applies: the Host allowlist, no CORS (`OPTIONS` → 403), the 1 MiB body cap.
+   - A browser page cannot meet these. A cross-origin `fetch` with an `Authorization` header needs a CORS preflight,
+     which `serve` refuses. Same-origin pages are our own UI, which never sends the header. And a browser always sends
+     `Origin` on a POST.
+   - The session cookie and CSRF token are **not** accepted on this route. The browser token is **not** accepted on
+     any other route.
+3. **Failed attempts** are rate-limited like the launch token (spec-R152, more than 5 per minute → 429). Failures are
+   logged without the presented token.
+4. **Version check.** The body carries `{rpc: 1, version}`. If `rpc` differs, or the app version differs, the call is
+   refused with `config_error`: "customer-finder serve (pid N) runs version X, this MCP server runs Y — restart one of
+   them". There is no silent cross-version execution.
+5. **Equal trust.** The token holder is the same OS user, who could already run the CLI. The route grants nothing the
+   CLI does not.
+
+## 4. Shared tool core — a new ring `agent` (D066)
+
+Today each tool's logic lives in `src/mcp/*`, mixed with SDK code (six files import `@modelcontextprotocol/*`). The
+code moves without behaviour changes:
+
+- **`src/agent/` (new ring `agent`)** holds the SDK-free tool core for all 37 tools: argument and data schemas (zod),
+  the `untrusted` pointers, attribution, caps, the batch runner, plan computation, export and CSV path rules, and
+  `run(access, args, ctx)`.
+  - It may import `app/`, `services/`, `domain/`, `ports/` types and `zod`, plus `node:fs` / `node:path` for the two
+    file tools.
+  - It must not import adapters, the SDK, `cli/`, `server/`, `mcp/` or `web/`.
+  - `access` is an interface (`read(fn)`, `write(fn)`, `hold()`), so the core does not know which process it runs in.
+- **`src/mcp/` (protocol shell)** keeps:
+  - SDK registration and the envelope's text block
+  - MRTR / elicitation consent, plan tokens, the `requestState` codec
+  - the rolling limits, the operation-handle table
+  - **the router (§2)**
+- **`src/server/routes/agent.ts`** executes `{tool, args, …}` against `serve`'s App through the same core. It is the
+  only server file that imports `agent/`.
+- **Ring rules (T-ARCH-01 extended):**
+  - `mcp → agent` and `server/routes/agent.ts → agent` are allowed.
+  - `agent → mcp|server|cli` are forbidden.
+  - `cli ↛ agent`.
+  - The shells still never import each other.
+
+## 5. What is forwarded, and the guarantees kept (D067)
+
+**Body:** `{rpc, version, tool, args, editor: "agent", consent?: {planFingerprint, request, followUp?}, waitMs?}`.
+`args` is already validated and cap-checked by the MCP side. `serve` validates again with the same schemas, and never
+trusts the caller's checks.
+
+| Guarantee (A05) | Where it holds when routed |
+|---|---|
+| Plan token single use, tool binding, expiry | MCP process (unchanged). `serve` never sees plan tokens |
+| Human consent (`ask` mode) | MCP process. The forward happens only after `accept` |
+| **Plan drift check** | **Recomputed in `serve`** on its own config: it recomputes the plan for `consent.request` and compares fingerprints. A mismatch is `conflict` "the plan changed — plan again", and nothing is sent |
+| Rolling destructive cap, call-rate cap | MCP process (per agent). `serve` adds its own per-token cap with the same limits, so a second MCP client cannot double the budget |
+| Redaction | Both sides. `serve` redacts with its redactor before replying; the MCP envelope redacts again |
+| `created_via` / editor `agent` | Set by the core from `editor`. `serve` accepts only `"agent"` on this route |
+| Shared Nominatim/NPI pacing (review R2) | The routed calls use `serve`'s single App, so its adapters pace them. Local calls use the MCP process's shared state. Both run only when they hold or route through the lock, so they cannot run at the same time |
+| Export / CSV path rules (D059/D063) | Enforced by the core, so the same in both processes. Paths are resolved by `serve`, which runs as the same user on the same host |
+
+**Operations.**
+- A routed egress or `csv_import` operation runs in `serve`'s OperationManager, so the web app shows its progress too.
+- The MCP handle table records `{operationId → remote}`. `operation_get` and `operation_cancel` forward to the agent
+  route (`{tool: "operation_get"|"operation_cancel"}`).
+- `waitMs` and progress work as in A05:
+  - `serve` long-polls up to `waitMs`.
+  - Progress events are relayed from the response's `progress` list; there is no SSE on this route.
+- If `serve` exits while an operation runs, its shutdown cancels the operation (spec-R159). The next `operation_get`
+  answers `not_found` with "the server that ran this operation has stopped".
+
+## 6. `serve` start-up while an MCP write is in flight (D068)
+
+The MCP process holds the lock only for a call. Today, `serve` starting at that moment fails with `operation_busy`. A06
+makes `serve` wait up to **10 s** for a lock held in mode `mcp` or `cli`, printing "waiting for … (pid N) to finish"
+and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder is never waited for.
+
+## 7. Threat model additions
+
+| # | Threat | Mitigation | Test |
+|---|---|---|---|
+| A1 | A web page drives the agent route (CSRF or DNS rebinding) | Host allowlist; no CORS; route needs bearer + custom header + **no Origin** + no Cookie; token not in any browser-reachable response | T-RTE-03 |
+| A2 | Another local user reads the token | `server.json` is `0600` inside the `0700` data dir; the token rotates per launch | T-RTE-04 |
+| A3 | A stale `server.json` or a pid-reused process | Live-pid check + version handshake; connection failure → local retry | T-RTE-06 |
+| A4 | Egress without consent through the route | The route does not check consent itself (same trust as the CLI, §3.5). The MCP side forwards an egress call only after its consent gate, and `serve` still runs the drift check. Consent is still enforced end to end for the agent | T-RTE-05 |
+| A5 | Version skew between the MCP install and `serve` | The `rpc` + `version` check refuses | T-RTE-07 |
+| A6 | The token leaks into logs | Neither side logs the token or the headers; redactor registration for the token | T-RTE-04 |
+
+## 8. Tests (offline: a real `serve` over 127.0.0.1 in-process or as a built child, as in test/server)
+
+| ID | What |
+|---|---|
+| T-RTE-01 | `serve` running: every write tool and every egress tool runs in `serve` (rows visible through `serve`'s App / web API); reads stay local (no route request) |
+| T-RTE-02 | `serve` not running: no route request, local write slot (A05 behaviour unchanged) |
+| T-RTE-03 | Route auth: no token / wrong token / `Origin` present / `Cookie` present / missing custom header / browser session cookie / launch token → 401/403. Rate limit → 429. `OPTIONS` → 403 |
+| T-RTE-04 | `server.json` has the agent block, mode `0600`; the token is not in logs, `/api/v1/session` or any other response; the token rotates on restart |
+| T-RTE-05 | Egress via route: stub sees nothing before consent `accept`; the drift check runs in `serve` (change config after the plan → `conflict`, nothing sent); operation handles proxied (`waitMs` timeout → handle → `operation_get` → final); `operation_cancel` forwarded |
+| T-RTE-06 | `serve` stops between calls → the next write falls back to local; stale `server.json` (dead pid) → local |
+| T-RTE-07 | Version / `rpc` mismatch → `config_error` naming both versions; nothing executed |
+| T-RTE-08 | Rolling caps: two MCP processes routing to one `serve` share `serve`'s per-token cap |
+| T-RTE-09 | `serve` start waits for an `mcp` holder (≤ 10 s) and starts; a `serve` holder is not waited for |
+| T-RTE-10 | Contract over stdio: built `dist` MCP + built `serve` child; the T-MCP-23 flow passes with `serve` running, and the rows appear in `GET /api/v1/prospects/:id` |
+| T-ARCH-01 ext. | `agent` ring rules + planted violations; only `server/routes/agent.ts` imports `agent/` |
+| T-REL-03 ext. | privacy.md documents the agent route (local only, token in `server.json`, same-user trust) |
+
+All of A05's T-MCP tests must stay green unchanged after the move to `src/agent` (MS22a is behaviour-preserving).
+
+## 9. Milestones
+
+| MS | Content | Gate |
+|---|---|---|
+| **MS22a** | Move the tool core to `src/agent` (ring + tests). No behaviour change | the full suite unchanged (729 + 4), T-ARCH-01 ext. |
+| **MS22b** | `serve`: agent token, `server.json` block, `/api/v1/agent/call`, auth, version check, per-token caps, operation forwarding endpoint; `serve` start-up wait | T-RTE-03, -04, -07, -08, -09 |
+| **MS22c** | MCP router: holder detection, forward, fallback, operation-handle proxying, consent and drift in the forwarded egress | T-RTE-01, -02, -05, -06, -10 |
+| **MS22d** | Docs (README lock section, privacy, architecture, CHANGELOG), BUILD-LOG, independent review, full OS matrix, smoke (Claude Code with `serve` running) | — |
+
+## 10. Open questions for the owner
+
+1. **Route vs a separate socket.** I recommend the route on the existing listener (§2). The alternative is a separate
+   unix socket / Windows named pipe: more isolation, more code.
+2. **CLI writes.** Should they route through `serve` too (same route, CLI as client)? I recommend not now. The CLI
+   is the human's tool, and the web app is open at the same time.
+3. **Reads while `serve` runs.** Should reads keep using the local read-only App (recommended: no extra hop, works
+   even if the route is broken), or route too for one consistent view?
+4. **Delivery.** Should A06 go on **PR #2's branch**, or on a **stacked branch/PR** on top of it (recommended: PR #2
+   stays reviewable as is, and A06 is reviewed on its own)?
