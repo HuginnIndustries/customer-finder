@@ -3,6 +3,10 @@
 // `Access-Control-*` header); security headers on every response, CSP on HTML, `no-store` on the API; session cookie
 // on the API and `/`; for state-changing requests the CSRF token, `Origin` and `Sec-Fetch-Site` checks and JSON-only
 // bodies (the CSV upload route is the sole exception, spec-R156).
+// A06 §3.2 (D065): the agent route (`POST /api/v1/agent/call`, server/routes/agent) is an exact-path branch after the
+// Host and OPTIONS checks: its own gate (bearer agent token, custom header, no Origin / Cookie, JSON) runs instead of
+// the session / CSRF checks, which never apply to it — and the agent token authenticates nothing else, since every
+// other path only knows the session cookie.
 import type { Context, MiddlewareHandler } from "hono";
 import { parseCookies, SESSION_COOKIE, type Session, type SessionStore } from "./session.js";
 
@@ -26,7 +30,18 @@ export function allowedHosts(port: number): Set<string> {
 const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
 const STATE_CHANGING = (m: string) => m !== "GET" && m !== "HEAD";
 
-export function securityMiddleware(opts: { port: () => number; sessions: SessionStore }): MiddlewareHandler<Env> {
+/** A06 §3.2: the agent route's gate (server/routes/agent), run on its exact path instead of the browser checks. */
+export interface AgentGate {
+  readonly path: string;
+  /** Null when the request may reach the route, else the refusal. */
+  check(c: Context): Response | null;
+}
+
+export function securityMiddleware(opts: {
+  port: () => number;
+  sessions: SessionStore;
+  agent?: AgentGate;
+}): MiddlewareHandler<Env> {
   return async (c, next) => {
     const path = c.req.path;
     const deny = (status: 401 | 403 | 415, kind: string, message: string) =>
@@ -38,6 +53,18 @@ export function securityMiddleware(opts: { port: () => number; sessions: Session
     }
     if (c.req.method === "OPTIONS") {
       await respond(c, () => deny(403, "forbidden", "Cross-origin requests are not allowed"));
+      return;
+    }
+    // A06 §3.2: the agent route — never the session / CSRF path; its gate decides
+    if (opts.agent !== undefined && path === opts.agent.path) {
+      c.set("session", null);
+      const refusal = opts.agent.check(c);
+      if (refusal) {
+        await respond(c, () => refusal);
+        return;
+      }
+      await next();
+      decorate(c);
       return;
     }
     const session = opts.sessions.get(parseCookies(c.req.header("cookie"))[SESSION_COOKIE]);

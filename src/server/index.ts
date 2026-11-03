@@ -1,9 +1,12 @@
 // spec-M34 server — starts the HTTP server on 127.0.0.1 only (spec-R150; there is no host option), with a fresh
 // launch token and session table per start (spec-R152), and stops it (open connections and SSE streams are closed).
+// A06 §3.1 (D065): each start also mints the agent route's own 256-bit token (routes/agent), registers it with the
+// App's redactor and hands it to the caller (main.ts writes it into `server.json`); no route ever returns it.
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import type { App } from "../app/container.js";
 import { createHttpApp } from "./app.js";
+import { AgentEndpoint, mintAgentToken } from "./routes/agent.js";
 import { SessionStore } from "./session.js";
 import { DEFAULT_WEB_ROOT } from "./static.js";
 import { UPLOAD_PRUNE_INTERVAL_MS, UploadRegistry } from "./uploads.js";
@@ -13,13 +16,33 @@ export interface RunningServer {
   origin: string;
   launchUrl: string;
   address: AddressInfo;
+  /** A06 §3.1: the agent route's bearer token of this start (for `server.json` only). */
+  agentToken: string;
+  /** A06: the agent route (its host: operations, per-token limits). */
+  agent: AgentEndpoint;
   close(): Promise<void>;
 }
 
 export async function startServer(
   app: App,
-  opts: { port?: number; webRoot?: string; heartbeatMs?: number; now?: () => number } = {},
+  opts: {
+    port?: number;
+    webRoot?: string;
+    heartbeatMs?: number;
+    now?: () => number;
+    /** Tests only: the app version the agent route answers for (a simulated version skew, T-RTE-07). */
+    agentVersion?: string;
+  } = {},
 ): Promise<RunningServer> {
+  // A06 §3.1: the agent token — per start, redacted everywhere this App writes or answers
+  const agentToken = mintAgentToken();
+  app.redactor.register(agentToken);
+  const agent = new AgentEndpoint({
+    app,
+    token: agentToken,
+    ...(opts.now ? { now: opts.now } : {}),
+    ...(opts.agentVersion !== undefined ? { version: opts.agentVersion } : {}),
+  });
   const sessions = new SessionStore(opts.now ? { now: opts.now } : {});
   const uploads = new UploadRegistry({ dir: app.paths.imports, ...(opts.now ? { now: opts.now } : {}) });
   // A04 F7: a long-running serve expires uploads (spec §Data directory "deleted after commit or 24 h")
@@ -32,6 +55,7 @@ export async function startServer(
     uploads,
     port: () => port,
     webRoot: opts.webRoot ?? DEFAULT_WEB_ROOT,
+    agent,
     ...(opts.heartbeatMs !== undefined ? { heartbeatMs: opts.heartbeatMs } : {}),
   });
   const { server, address } = await new Promise<{ server: ReturnType<typeof serve>; address: AddressInfo }>(
@@ -50,6 +74,8 @@ export async function startServer(
     origin,
     launchUrl: `${origin}/launch?token=${sessions.launchToken}`,
     address,
+    agentToken,
+    agent,
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(pruner);

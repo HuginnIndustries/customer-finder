@@ -26,13 +26,17 @@
 // request carried a `progressToken`; counts and step names only). §7.3 second round: a dataset / OSM import that ends
 // `needs_confirmation` (a HEAD size above `datasets.maxDownloadBytes`) mints a follow-up token for the confirmed re-run
 // — `ask` asks again in the same call (a second consent request with the size), `allow` returns `followUpPlanToken`.
+// A06 §5 (D067): each tool is two phases — PREPARE (`prepareEgress`: the token check and the consent gate, run where
+// the human is asked) and EXECUTE (`executeEgress`: the drift check on the write App, the start, the wait, the second
+// round). A local call runs both; the MCP process with `serve` running forwards the approved execution to `serve`'s
+// agent route (mcp/router), which runs only EXECUTE on its own App with the forwarded consent as its one plan handle.
 import { z } from "zod";
 import type { App } from "../app/container.js";
 import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { OSM_ATTRIBUTION_TEXT, OSM_COPYRIGHT_URL } from "../domain/osm/index.js";
 import type { ProspectRow } from "../ports/store.js";
 import type { OperationResult } from "../services/operations/index.js";
-import type { AgentContext, NeedsConsent } from "./context.js";
+import { type AgentContext, isNeedsConsent, type NeedsConsent } from "./context.js";
 import { OPERATION_UNTRUSTED, operationOutcome, WaitMsSchema } from "./operations.js";
 import {
   computePlan,
@@ -316,7 +320,11 @@ async function execute(
   return { data: operationOutcome(state), attribution: operations.attribution(started.operationId) };
 }
 
+/** The five definitions by tool name (A06: the prepare / execute phases look them up). */
+const EGRESS_DEFS = new Map<string, EgressDef>();
+
 function egressTool(def: EgressDef): ToolSpec {
+  EGRESS_DEFS.set(def.name, def);
   return tool({
     name: def.name,
     title: def.title,
@@ -326,24 +334,83 @@ function egressTool(def: EgressDef): ToolSpec {
     data: stateWith(def.value),
     untrusted: OPERATION_UNTRUSTED,
     async run(a, ctx) {
-      // a consent round's answer (MCP: the seam verified the requestState — HMAC, TTL — before we got here); a
-      // declined, missing or foreign answer throws in the consent layer
-      const accepted = ctx.consent.accepted(def.name, a.planToken);
-      if (accepted !== null) return execute(def, ctx, a, accepted);
-      const entry = ctx.plans.peek(a.planToken, def.name);
-      if (entry.plan.needsConsent && ctx.host.egress === "ask") {
-        // never ask the human about a plan that is already stale
-        await ctx.access.read((app) => checkDrift(ctx, app, entry));
-        if (!ctx.consent.canAsk) {
-          throw new ServiceError("needs_confirmation", NO_ELICITATION_MESSAGE, {
-            details: { plan: planOf(entry), consent: consentMessage(def.name, entry, ctx.host.egress) },
-          });
-        }
-        return needsConsent(def, ctx, a.planToken, a.planToken);
-      }
-      return execute(def, ctx, a, a.planToken);
+      const approved = await prepare(def, ctx, a);
+      if (isNeedsConsent(approved)) return approved;
+      return execute(def, ctx, a, approved.planToken);
     },
   }) as unknown as ToolSpec;
+}
+
+/**
+ * A06 §5 (D067) PREPARE phase — runs where the human is asked (the MCP process): the plan-token check and the consent
+ * gate. Returns the plan handle whose execution is approved, or the consent request. Nothing is sent here.
+ * - a consent round's answer (MCP: the seam verified the requestState — HMAC, TTL — before we got here): accept →
+ *   that handle; a declined, missing or foreign answer throws in the consent layer;
+ * - `ask` with ≥ 1 destination: a local drift check first (never ask the human about a stale plan), then the consent
+ *   request — or `needs_confirmation` when the host cannot ask;
+ * - `allow`, or a zero-destination plan: the valid token is the approval.
+ */
+async function prepare(
+  def: EgressDef,
+  ctx: AgentContext,
+  a: EgressArgs,
+): Promise<{ planToken: string } | NeedsConsent> {
+  const accepted = ctx.consent.accepted(def.name, a.planToken);
+  if (accepted !== null) return { planToken: accepted };
+  const entry = ctx.plans.peek(a.planToken, def.name);
+  if (entry.plan.needsConsent && ctx.host.egress === "ask") {
+    // never ask the human about a plan that is already stale
+    await ctx.access.read((app) => checkDrift(ctx, app, entry));
+    if (!ctx.consent.canAsk) {
+      throw new ServiceError("needs_confirmation", NO_ELICITATION_MESSAGE, {
+        details: { plan: planOf(entry), consent: consentMessage(def.name, entry, ctx.host.egress) },
+      });
+    }
+    return needsConsent(def, ctx, a.planToken, a.planToken);
+  }
+  return { planToken: a.planToken };
+}
+
+function defOf(tool: string): EgressDef {
+  const def = EGRESS_DEFS.get(tool);
+  if (!def) throw new ServiceError("internal", `Not an egress tool: ${tool}`);
+  return def;
+}
+
+/** Whether `tool` is one of the five §8.3 egress tools. */
+export function isEgressTool(tool: string): boolean {
+  return EGRESS_DEFS.has(tool);
+}
+
+/** The egress tool's own arguments (`{planToken, waitMs}`), as its schema parses them. */
+export type EgressCallArgs = EgressArgs;
+
+/** A06 §5 PREPARE phase of `tool` (see `prepare`): the approved plan handle, or the consent request. */
+export function prepareEgress(
+  tool: string,
+  args: EgressArgs,
+  ctx: AgentContext,
+): Promise<{ planToken: string } | NeedsConsent> {
+  return prepare(defOf(tool), ctx, args);
+}
+
+/**
+ * A06 §5 EXECUTE phase of `tool` for the approved plan handle `planToken` (A05 behaviour): the drift check on the write
+ * access's App, the operation start, the wait and the §7.3 second round. The MCP process runs it for a local call;
+ * `serve` runs only this phase, for a forwarded consent seeded as its one plan handle.
+ */
+export function executeEgress(
+  tool: string,
+  args: EgressArgs,
+  planToken: string,
+  ctx: AgentContext,
+): Promise<ToolOutput<z.output<typeof OperationStateSchema>> | NeedsConsent> {
+  return execute(defOf(tool), ctx, args, planToken);
+}
+
+/** §7.3: the consent request for the plan behind `token` (the second round of an oversized download). */
+export function egressConsentRequest(tool: string, ctx: AgentContext, token: string, callToken: string): NeedsConsent {
+  return needsConsent(defOf(tool), ctx, token, callToken);
 }
 
 // ---------------------------------------------------------------- the five tools (§8.3)

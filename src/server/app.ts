@@ -1,10 +1,12 @@
 // spec-M34 server/app — the Hono application: the port-H3 security middleware first (security.ts), `/launch`, the UI
 // shell, the JSON API routes (A01 included) and the error envelope of spec-R157 (`{"error":{kind,message,fields?,
-// operationId?}}`, redacted, never a stack trace).
+// operationId?}}`, redacted, never a stack trace). A06: the agent route (routes/agent) when an `agent` endpoint is
+// given (its gate runs in the security middleware).
 import { Hono } from "hono";
 import type { App } from "../app/container.js";
 import { isServiceError } from "../domain/model/index.js";
 import { HttpError } from "./body.js";
+import { type AgentEndpoint, agentRoutes } from "./routes/agent.js";
 import { catalogueRoutes } from "./routes/catalogue.js";
 import type { RouteDeps } from "./routes/common.js";
 import { discoveryRoutes } from "./routes/discovery.js";
@@ -25,12 +27,14 @@ export interface HttpAppOptions {
   heartbeatMs?: number;
   /** The upload registry (default: a new one over `imports/`). */
   uploads?: UploadRegistry;
+  /** A06: the agent route (`POST /api/v1/agent/call`) and its gate. */
+  agent?: AgentEndpoint;
 }
 
 export function createHttpApp(o: HttpAppOptions): Hono<Env> {
   const { app, sessions } = o;
   const h = new Hono<Env>();
-  h.use("*", securityMiddleware({ port: o.port, sessions }));
+  h.use("*", securityMiddleware({ port: o.port, sessions, ...(o.agent ? { agent: o.agent } : {}) }));
 
   h.get("/launch", (c) => {
     const r = sessions.launch(c.req.query("token"));
@@ -54,6 +58,7 @@ export function createHttpApp(o: HttpAppOptions): Hono<Env> {
   discoveryRoutes(h, deps);
   pipelineRoutes(h, deps);
   operationRoutes(h, deps, o.heartbeatMs);
+  if (o.agent) agentRoutes(h, o.agent);
 
   h.notFound((c) =>
     c.req.path.startsWith("/api/") ? c.json(errorBody("not_found", "Not found"), 404) : c.text("Not found", 404),

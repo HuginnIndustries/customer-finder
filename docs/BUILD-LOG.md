@@ -2770,3 +2770,191 @@ from their new home): `test/mcp/consent.test.ts`, `envelope.test.ts`, `lock.test
 - `AgentContext.now` is carried for the host's clock but not read by any tool today.
 - `app_status` reports the MCP connection's `protocolEra` through `AgentHost.era`; reads stay local (D069), so serve
   never runs it.
+
+## MS22b — (A06) serve agent route
+
+Spec: [`docs/spec/amendment-A06-route-writes-through-serve.md`](spec/amendment-A06-route-writes-through-serve.md) §2,
+§3, §5, §6, §7, §8 (T-RTE-03, -04, -07, -08 serve half, -09), §10 (D064, D065, D067, D068, D070). Branch
+`feat/mcp-route-serve`. No new dependency; no ring rule changed (`src/server/routes/agent.ts` is the `AGENT_ROUTE`
+MS22a reserved; the other server files reach the core only through it).
+
+**What was built**
+
+- **Agent token (D065, §3.1).** `startServer` mints a second per-launch secret, `randomBytes(32).toString("base64url")`
+  (43 characters), separate from the launch token (`mintAgentToken`, `src/server/routes/agent.ts`); it is registered
+  with the App's redactor at once and returned to the caller only (`RunningServer.agentToken`, never by a route).
+  `src/server/main.ts` writes `server.json` through the new `src/app/server-info.ts` (`writeServerInfo`: temp file
+  0600 + rename, as before; `readServerInfo` for the MCP side; `removeServerInfo` on exit):
+  `{"pid", "port", "launchUrl", "startedAt", "agent": {"token", "rpc": 1, "version": "<appVersion>"}}`.
+- **The gate (§3.2, §3.3).** `securityMiddleware` gained an exact-path branch for `POST /api/v1/agent/call`, after the
+  Host allowlist and `OPTIONS → 403` and before anything of the browser path: the session is set to null and the route's
+  own gate (`AgentEndpoint.check`) decides; the session cookie / CSRF checks never run there, and the agent token is
+  checked nowhere else (every other path still needs the session cookie). The gate, in order:
+  1. method `POST` (else 403);
+  2. no `Origin`, no `Cookie`, no `Sec-Fetch-Site` / `-Mode` / `-Dest` header (403 "Browser requests are not accepted
+     on the agent route");
+  3. `X-Customer-Finder-Agent: 1` (403);
+  4. `Authorization: Bearer <token>` (scheme case-insensitive), compared in constant time — SHA-256 of both sides, then
+     `timingSafeEqual` (401 "Missing or wrong agent token");
+  5. `Content-Type: application/json` (415, not counted as a failed attempt).
+  Failures 1–4 count in a rolling minute; past 5, further failures get 429 `rate_limited`, while the right token with
+  the right headers always passes (A04 F6 parity). Each failure logs `agent.refused {reason, status}` — the header
+  name or `token`, never a presented value. The 1 MiB body cap is `readJson`'s (413).
+- **The route** (`agentRoutes`): `readJson` → `handshake` (rpc / version, below) → the strict `AgentCallSchema`
+  (422 `validation` with field paths) → `AgentRpcHost.call(body, c.req.raw.signal)` → `200` JSON. A call-level refusal
+  is the server's standard error body via `app.onError`; a tool outcome is the A05 envelope inside the 200 answer.
+- **The host (`src/agent/rpc-host.ts`, SDK- and HTTP-free).** One per serve (= per agent token):
+  - access: serve's single App for `read` and `write`; `hold()` is a no-op (serve holds the lock for its lifetime);
+    `liveWriteApp` = that App (merge dry-run busy check, R16);
+  - routable tools: the 19 write tools, the 5 egress tools and `operation_get`; every other read tool (including
+    `plan` and `app_status`) is refused with 422 `validation` `fields[0].path = "tool"` (D069);
+  - serve validates again: the §8.2 cap (`overCap`), then the tool's zod schema (`argumentError`) — both as envelope
+    errors; `editor` must be `"agent"` (schema);
+  - limits: one `RollingLimits` (600 calls / min, 200 destructive items / h) for the token — `admitCall` for every
+    routed call, the core's batches reserve destructive items in it;
+  - operations: one `OperationTable` (the SDK-free table, moved to `src/agent/operation-table.ts`) over serve's
+    OperationManager — the web app sees the operations, `GET /api/v1/operations/:id` and SSE work for them;
+  - egress: EXECUTE phase only (`executeEgress`, below), with the forwarded consent as the call's single plan handle
+    (`RoutedPlans`: `peek` / `take` / `discard` of that one entry, `spent` when taken or discarded); the plan's
+    `request` is recomputed on serve's config (`computePlan`) when seeded, and the core's drift check recomputes again
+    on the write App and compares with the plan and fingerprint the MCP process forwarded — a forged or stale one is
+    `conflict` "The plan changed — plan again (…). Nothing was sent."; the host mode is `allow` (serve never asks);
+  - §7.3 follow-up: the core mints a follow-up handle at settle (`plans.issue`); the host records `{tool, request,
+    planFingerprint, message}` under it (≤ 64), removes `followUpPlanToken` from the returned data and answers the
+    descriptor as `followUp`;
+  - `ctx.signal` = the HTTP request's abort signal (@hono/node-server aborts it when the client's connection closes
+    before the answer): a cancelled MCP call cancels the call in serve, and an operation it started (the core's
+    existing "cancel on abort");
+  - progress: every event the waits saw (last 100) goes into the answer;
+  - redaction: the envelope, progress and follow-up are `redactDeep`'d with serve's redactor;
+  - log: `agent.call {tool, ok, kind, ms}` per call — never arguments, never the token.
+- **Shared SDK-free pieces moved to `src/agent`** (so serve can use them; behaviour unchanged): `RollingLimits`
+  (`src/mcp/limits.ts` → `src/agent/limits.ts`; `src/mcp/limits.ts` now re-exports the constants and declares
+  `McpLimits extends RollingLimits`) and the operation table (`src/mcp/operations.ts` →
+  `src/agent/operation-table.ts`, with an optional busy message; `src/mcp/operations.ts` re-exports it). The egress
+  core is split into `prepareEgress` (token check + consent gate) and `executeEgress` (drift check on the write App,
+  start, wait, second round) — `run` = prepare then execute, so a local call behaves exactly as before.
+- **Start-up wait (D068, `src/server/startup.ts`).** `openWithStartupWait(open, {timeoutMs 10 000, intervalMs 250, now,
+  sleep, write})`: an `operation_busy` whose `details.mode` is `mcp` or `cli` is retried every 250 ms for up to 10 s,
+  with ONE stderr line `waiting for customer-finder <mode> (pid N) to finish…`; a `serve` holder, an unknown mode or
+  any other error is thrown at once; after 10 s the last busy error is the answer (exit 4, as before). `main.ts`
+  wraps its `createApp` in it.
+
+**Wire format** (`src/agent/rpc.ts`)
+
+```
+POST /api/v1/agent/call HTTP/1.1
+Host: 127.0.0.1:<port>
+Authorization: Bearer <server.json agent.token>
+X-Customer-Finder-Agent: 1
+Content-Type: application/json
+(no Origin, no Cookie, no Sec-Fetch-*)
+
+{"rpc": 1, "version": "1.0.0-rc.1", "tool": "notes_append",
+ "args": {"items": [{"id": 3, "text": "…"}]}, "editor": "agent"}
+
+{"rpc": 1, "version": "1.0.0-rc.1", "tool": "geocode", "args": {}, "editor": "agent", "waitMs": 25000,
+ "consent": {"request": {"action": "geocode", "text": "Emporia, KS"},
+             "plan": {"action": "geocode", "planToken": null, "expiresAt": null, "needsConsent": true,
+                      "destinations": [...], "estimate": {...}, "warnings": [...]},
+             "planFingerprint": "{\"llm\":…}", "followUp": true /* only for the confirmed re-run */}}
+```
+
+```
+200 {"rpc": 1,
+     "envelope": {"ok": true, "data": …, "untrusted": […], "attribution": […], "warnings": […]}
+               | {"ok": false, "error": {kind, message, fields?, details?, exitCode, httpStatus, operationId?},
+                  "untrusted": […]},
+     "progress": [{"seq", "at", "event", "data"?}, …],                 // ≤ 100, the events the call's wait saw
+     "operation"?: {"operationId", "kind", "status", "started"},        // started by this call, or looked at
+     "followUp"?: {"tool", "request", "planFingerprint", "message"},    // §7.3: the MCP process mints the token
+     "planSpent"?: true | false}                                       // egress: did serve use the consent?
+4xx {"error": {"kind", "message", "fields"?, "details"?}}              // the call itself was refused, nothing ran
+```
+
+Call-level refusals: 401 / 403 / 415 / 429 (gate), 413 (body cap), 422 `config_error` (handshake), 422 `validation`
+(schema, a non-routable tool, `consent` missing on an egress tool or present on another, `waitMs` at the top level of a
+non-egress call, non-empty `args` on an egress call, a consent for another tool).
+
+**Tests** (`test/server/agent-route.test.ts` in-process, `test/server/agent-process.test.ts` built dist; the kit
+`test/testkit/serve.ts` starts a real serve in-process and writes `server.json` as main.ts does)
+
+- **T-RTE-03** auth matrix — no token, wrong token, `Basic`, the launch token as bearer, `Origin` (own and foreign),
+  `Cookie`, `Sec-Fetch-Site`, missing / wrong custom header, the browser session cookie + CSRF (with and without the
+  token), `GET` → 401 / 403 with the standard error body and no `Access-Control-*` header; `text/plain` → 415; a CORS
+  preflight → 403 without CORS headers; nothing ran (prospect count, no `agent.call` line); the agent token on
+  `/api/v1/prospects`, `/api/v1/session`, `/`, `POST /api/v1/prospects` and `/api/v1/agent/call/` → 401; the right
+  credentials → 200 and the prospect is `createdVia: "agent"` in `GET /api/v1/prospects/:id`.
+  Rate limit: 5 × 401, then 429 (also for an Origin failure), the right token still 200, after 60 s 401 again; the
+  `agent.refused` lines carry statuses only.
+- **T-RTE-04** in-process: the token is 43 base64url characters, redacted by the App's redactor, absent from `/`,
+  `/api/v1/session`, `/api/v1/config`, `/api/v1/prospects`, `/api/v1/sources`, 404s, the launch refusal, the route's
+  200 / 401 / 422 answers (a prospect an agent named after the token is answered as `***`) and every log file (which
+  has `agent.call` and `agent.refused` lines but no `Authorization` / `Bearer`). Process: `server.json` has
+  `agent {token, rpc: 1, version: <package.json version>}`, mode 0600; the route accepts it; the token is in no stdout /
+  stderr / log / response; SIGTERM → exit 0, file removed; a restart mints another token, the old one gets 401, mode
+  0600 again, removed again.
+- **T-RTE-07** (route): `version` "0.0.1-other" → 422 `config_error` "customer-finder serve (pid N) runs version
+  1.0.0-rc.1, this MCP server runs 0.0.1-other — restart one of them"; `rpc: 2` (with a body of another shape) →
+  `config_error` naming both versions and both protocols; nothing ran.
+- Body rules: `prospects_list`, `plan`, `app_status`, `secret_set`, an unknown tool → 422 `tool`; `geocode` without
+  consent → 422 `consent`; top-level `waitMs` on a write tool → 422; `editor: "manual"` and an unknown key → 422;
+  `items: []` and 51 items → envelope `validation` (serve's own schema and cap); 1.1 MB → 413.
+- Egress execute phase on the route: a forged `planFingerprint` → `conflict` "The plan changed — plan again …
+  Nothing was sent.", `planSpent: true`; a plan naming another host → `conflict`; zero Nominatim dispatches; the
+  honest consent runs exactly one `/search` request, the operation is serve's (`app.ops.get`), `started: true`; a
+  consent for another tool → 422.
+- **T-RTE-09** unit (injected `now` / `sleep` / `write`): an `mcp` holder busy three times → one line, three 250 ms
+  sleeps, then the App; a `cli` holder that stays → busy after exactly 10 s, 41 attempts, one line; `serve`, an
+  unknown mode and a non-busy error → thrown at once, no line, no sleep. Process: a live foreign pid in
+  `instance.lock` as `mcp` → serve prints exactly `waiting for customer-finder mcp (pid N) to finish…`, starts once
+  the lock file is gone (≥ 1 s later), takes the lock as `serve`, exits 0 on SIGTERM; a live `serve` holder → exit 4
+  within 5 s, no waiting line, the A05 busy message.
+- T-RTE-08's serve half (one `RollingLimits` per token, shared by MCP clients) runs from the MCP side in MS22c.
+
+**Interpretations**
+
+1. *Consent on the wire.* §5 lists `consent {planFingerprint, request, followUp?}`. The drift check (`planDrift`)
+   compares the recomputed plan's destinations, request caps, what each host receives and the estimate with the plan
+   the human consented to — the fingerprint alone does not cover those — so the consent also carries `plan` (the plan
+   the human saw, `planToken` / `expiresAt` null). `request` is the `plan` tool's argument object (`PlanInput`),
+   which serve recomputes; serve never runs a request the MCP side computed. `followUp` is the boolean `true`.
+2. *Egress `args`.* The egress tools' own arguments are `{planToken, waitMs}` and plan tokens never leave the MCP
+   process, so an egress call carries `args: {}` and `waitMs` at the top level (§5 lists a top-level `waitMs?`).
+   Tools whose own schema has `waitMs` (`csv_import`, `operation_get`) keep it in `args`; a top-level one is refused.
+3. *Refusals vs. tool errors.* Anything that refuses the call itself (gate, body cap, handshake, schema, routing
+   rules) is an HTTP error with the standard error body — nothing ran. Everything a tool decides is a 200 with the A05
+   envelope, so the MCP process can return it as the tool result unchanged. The version refusal is 422 (the
+   `config_error` kind's HTTP status).
+4. *Gate hardening beyond §3.2.* `Sec-Fetch-*` headers are refused like `Origin` (only browsers send them) and any
+   method but POST is refused at the gate. Every gate failure (403s included) counts toward the 5 / minute limit;
+   since the right credentials always pass, a local page that burns the budget cannot lock the agent out.
+5. *Serve's egress mode.* serve runs the execute phase with host mode `allow`: the forwarded consent is the
+   confirmation, and serve can never ask. That mode only shapes plan warnings (not compared by the drift check) and
+   the second-round branch, which in serve becomes the follow-up descriptor.
+6. *Follow-up descriptor.* `{tool, request, planFingerprint, message}` (§ task text: "request, fingerprint, summary"):
+   the consent summary is not sent — the MCP process builds the A05 consent text itself (`consentMessage`) from the
+   plan it forwarded and serve's size `message`, which is the text A05 shows.
+7. *`planSpent`.* serve reports whether the seeded consent was taken (an operation started) or discarded (drift), so
+   the MCP side can keep the plan token valid when serve refused before using it — A05's "the token stays valid"
+   cases (cancelled before start, the running-operation cap, a prospect gone at execution).
+8. *Per-token = per serve launch.* One agent token per launch, so the host's `RollingLimits` is the per-token cap.
+9. *Start-up wait modes.* Only `mcp` and `cli` are waited for; a lock with an unknown mode (e.g. an older build's
+   unreadable file reported as `unknown`) is not.
+10. *Shutdown.* Unchanged order (operations cancelled, server closed, App closed — lock released — then `server.json`
+    removed); the agent operations are serve's OperationManager operations, so `app.ops.cancelAll()` cancels them.
+
+**Files.** New: `src/agent/{rpc,rpc-host}.ts`, `src/agent/limits.ts` and `src/agent/operation-table.ts` (git renames
+of the MCP files), `src/app/server-info.ts`, `src/server/routes/agent.ts`, `src/server/startup.ts`,
+`test/testkit/serve.ts`, `test/server/{agent-route,agent-process}.test.ts`. Changed: `src/agent/egress-tools.ts`
+(prepare / execute), `src/mcp/{limits,operations}.ts` (re-export shims), `src/server/{app,index,main,security}.ts`.
+No existing test changed.
+
+**Mutation check** (scratch harness, each file restored by content and its SHA-256 verified; 25 mutants over MS22b and
+MS22c, all killed — the MS22b ones): `Origin` not refused, token compare bypassed, custom header not checked, failure
+limit off, the security branch removed, the version check dropped, read tools routable, serve trusting the caller's
+plan and fingerprint (`plan` / `fingerprint` = serve's recompute), egress without consent, `editor` any string, the
+token not registered with the redactor, `WAITED_MODES` empty, no agent block in `server.json` — each failed a named
+T-RTE test (agent-route, agent-process).
+
+**Verification** — see the end of MS22c (both milestones were verified on the same tree).
