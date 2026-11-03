@@ -2649,3 +2649,12 @@ backend timing; Hermes with `protocol: stateless` (known to raise on `InputRequi
 
 Run 41357960409 (workflow_dispatch @897e73b): all 9 jobs green — `check` on ubuntu / macos / windows × Node 22.19.0 and
 24.21.0, `install-check` on ubuntu / macos / windows (the MCP stdio step in both eras included).
+
+## Fix — sources-mode estimate without a search provider (owner-approved follow-up, PR #2 open question 1)
+
+`SourcesService.plan` passed `searchConfigured: cfg.search.provider !== null` to the planner, but an unset provider is
+stored as `"none"` (config default), so every sources-mode plan counted `budgets.enrichmentLookups` enrichment searches
+even with no search provider. The run itself was right (it enriches only when `settings.search()` is ready), and the
+plan destinations were right (they already compared with `"none"`); only `estimate.maxEnrichmentSearches`, the
+estimate total and therefore the `budgets.confirmAboveCalls` threshold were inflated. Now `!== "none"`.
+T-DISC-25 (test/integration/a05-merge-plan.test.ts): RED on the old line (`expected 4 to be +0`), GREEN with the fix.

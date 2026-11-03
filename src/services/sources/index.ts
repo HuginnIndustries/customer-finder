@@ -372,7 +372,7 @@ export class SourcesService {
       area,
       ...(req.types && req.types.length > 0 ? { selected: req.types } : {}),
       budgets,
-      searchConfigured: cfg.search.provider !== null,
+      searchConfigured: cfg.search.provider !== "none",
     });
     return { plan: { ...plan, coverage: plan.coverage.map((c) => this.#annotate(c)) }, area };
   }

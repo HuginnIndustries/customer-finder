@@ -352,6 +352,21 @@ describe("A05 §9.5 plan destinations (MS21a)", () => {
     });
   });
 
+  it('T-DISC-25 sources mode without a search provider estimates no enrichment searches (provider "none" is not configured)', async () => {
+    const t = await services();
+    seedRecords(t.store);
+    t.settings.update((c) => {
+      c.budgets.enrichmentLookups = 4;
+    });
+    expect(t.settings.current().search.provider).toBe("none");
+    const p = t.discovery.plan({ ...EMPORIA, types: ["school"] });
+    expect(p.estimate.maxEnrichmentSearches).toBe(0);
+    expect(p.destinations.map((d) => d.host)).not.toContain("google.serper.dev");
+    // with a provider the same plan counts them again
+    await configureProviders(t, { llm: false, profile: false });
+    expect(t.discovery.plan({ ...EMPORIA, types: ["school"] }).estimate.maxEnrichmentSearches).toBe(4);
+  });
+
   it("T-DISC-24 web and AI-knowledge modes: search provider + LLM provider (+ websites); openai_compatible by base URL host", async () => {
     const t = await services();
     await configureProviders(t);
