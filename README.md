@@ -127,7 +127,9 @@ lasts 10 minutes. The `--egress` option decides who approves each egress call:
 length of each write call. While `customer-finder serve` runs, the agent's write and egress tools run inside the web
 app's process instead, over its local `127.0.0.1` listener, so you and the agent can both write and the web app shows
 the agent's changes on its next refresh. Read tools always run locally, and consent still happens in your client
-(details: [`docs/privacy.md`](docs/privacy.md#the-local-agent-route-while-serve-runs)).
+(details: [`docs/privacy.md`](docs/privacy.md#the-local-agent-route-while-serve-runs)). Before each routed call, a
+handshake checks that the listener really is `serve` (it must prove it holds the token from `server.json`), so a file
+left behind by a crashed `serve` never sends your data to another program.
 
 - CLI write commands still fail as busy (exit code 4, naming the holder) while `serve` runs, and an agent write fails
   as busy while a CLI write is running.

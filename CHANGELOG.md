@@ -58,6 +58,10 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Routed agent calls (A06 review S3, S7): a valid call larger than 1 MiB, e.g. 25 long outreach drafts, no longer
+  fails with an internal error while `serve` runs; a call too large for the route is a validation error asking to
+  split the batch. An MCP write made while `serve` is still starting (lock taken, `server.json` not written yet) waits
+  up to 2 s for it instead of failing as busy.
 - An edited field no longer keeps its old source: a value you replaced is no longer counted as OpenStreetMap data, so
   exports stop claiming ODbL for it and "exclude OSM values" no longer blanks it.
 - MCP review fixes (A05 §17):
@@ -76,8 +80,18 @@ versions follow [Semantic Versioning](https://semver.org/).
 - Agent route (A06): a separate per-launch 256-bit agent token in `server.json` (`0600`, removed on exit), never
   logged and registered with the redactor. The route needs that bearer token (constant-time compare) plus
   `X-Customer-Finder-Agent: 1` and a JSON body, and refuses any request with `Origin`, `Cookie` or `Sec-Fetch-*`
-  headers. The Host allowlist, no-CORS and the 1 MiB body cap apply; more than 5 failures a minute get 429. The browser
-  session does not work on the route, and the agent token works on no other route. Same-user trust, equal to the CLI.
+  headers. The Host allowlist and no-CORS apply, with the route's own body cap (24 MiB, derived from the tools' limits
+  so every call that works locally also works routed; the browser routes keep 1 MiB); more than 5 failures a minute
+  get 429, and failures are logged at most once per kind and minute plus a count of the rest. The browser session does
+  not work on the route, and the agent token works on no other route. Same-user trust, equal to the CLI.
+- Agent route review fixes (A06 review S1–S9, D071–D075):
+  - The MCP server makes `serve` prove it holds the agent token (a hello handshake bound to its pid and port) before
+    it sends the token or any tool argument, and checks the signature on every answer. A program that took over the
+    port of a crashed `serve` gets neither; the call then runs locally and reports the lock as busy.
+  - The untrusted-data pointers of a routed answer can only be added to by `serve`, never removed.
+  - A routed egress call's plan token is given back only when nothing was sent or `serve`'s signed answer says it did
+    not use it; a server error keeps it spent. `serve`'s per-token rate limit now says so explicitly.
+  - The MCP server redacts the agent token it read from `server.json`.
 - `serve` validates every routed call again, recomputes the plan on its own settings (a changed plan is refused and
   nothing is sent), applies its own per-token rolling caps, and redacts before replying. The MCP server dials only
   `127.0.0.1`.

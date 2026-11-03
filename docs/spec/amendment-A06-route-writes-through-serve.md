@@ -1,8 +1,9 @@
 # Amendment A06 — Route MCP writes through a running `serve`
 
-**Status: IMPLEMENTED (MS22a–c), independent review pending.** Approved by the owner on 2026-11-01, with the §10
-recommendations (D070). Implementation: MS22a–c; docs: MS22d. Implementation notes: §11.
-Builds on A05 (PR #2). Decisions: **D064–D069**. New rules continue at **spec-R283**. Milestone **MS22**.
+**Status: IMPLEMENTED (MS22a–c); independent review done (FIX-SOON), its findings S1–S9 fixed (D071–D075).**
+Approved by the owner on 2026-11-01, with the §10 recommendations (D070). Implementation: MS22a–c; docs: MS22d;
+review fixes: §11 "Review fixes". Implementation notes: §11.
+Builds on A05 (PR #2). Decisions: **D064–D069**, review rulings **D071–D075**. New rules continue at **spec-R283**. Milestone **MS22**.
 
 ## 0. Why
 
@@ -58,14 +59,23 @@ agent ──MCP──► customer-finder mcp ─┬─ read tool  → local read
    - **no `Cookie` header**
    - `Content-Type: application/json`
 
-   Every other spec-R151…R156 check still applies: the Host allowlist, no CORS (`OPTIONS` → 403), the 1 MiB body cap.
+   Every other spec-R151…R156 check still applies: the Host allowlist, no CORS (`OPTIONS` → 403), a body cap — the
+   route's own, derived from the tools' argument caps (24 MiB, D072; the browser routes keep 1 MiB).
    - A browser page cannot meet these. A cross-origin `fetch` with an `Authorization` header needs a CORS preflight,
      which `serve` refuses. Same-origin pages are our own UI, which never sends the header. And a browser always sends
      `Origin` on a POST.
    - The session cookie and CSRF token are **not** accepted on this route. The browser token is **not** accepted on
      any other route.
 3. **Failed attempts** are rate-limited like the launch token (spec-R152, more than 5 per minute → 429). Failures are
-   logged without the presented token.
+   logged without the presented token, at most one line per refusal class and minute plus a suppressed-count summary
+   (D074; the launch limiter does not log failures at all).
+3a. **`serve` proves itself first** (D071, review S1). Before every call the MCP process sends
+   `POST /api/v1/agent/hello` `{rpc, nonce}` without a token; `serve` answers with
+   `proof = HMAC-SHA256(agentToken, "cf-agent-hello\n" + nonce + "\n" + pid + "\n" + port)`, which the MCP process
+   checks against its own copy of the token and `server.json`'s pid and port before it sends the call on the same
+   connection. Every answer of a call is signed over the call's nonce and the body's SHA-256
+   (`X-Customer-Finder-Signature`) and checked before parsing. A listener that cannot prove the token gets neither
+   the token nor the arguments.
 4. **Version check.** The body carries `{rpc: 1, version}`. If `rpc` differs, or the app version differs, the call is
    refused with `config_error`: "customer-finder serve (pid N) runs version X, this MCP server runs Y — restart one of
    them". There is no silent cross-version execution.
@@ -81,7 +91,8 @@ code moves without behaviour changes:
   the `untrusted` pointers, attribution, caps, the batch runner, plan computation, export and CSV path rules, and
   `run(access, args, ctx)`.
   - It may import `app/`, `services/`, `domain/`, `ports/` types and `zod`, plus `node:fs` / `node:path` for the two
-    file tools.
+    file tools and `node:crypto` (the plan fingerprint and the D071 hello proof / answer signature; clarified in
+    D071, as `AGENT_BUILTINS` in test/arch/rings.ts always allowed).
   - It must not import adapters, the SDK, `cli/`, `server/`, `mcp/` or `web/`.
   - `access` is an interface (`read(fn)`, `write(fn)`, `hold()`), so the core does not know which process it runs in.
 - **`src/mcp/` (protocol shell)** keeps:
@@ -136,7 +147,7 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 |---|---|---|---|
 | A1 | A web page drives the agent route (CSRF or DNS rebinding) | Host allowlist; no CORS; route needs bearer + custom header + **no Origin** + no Cookie; token not in any browser-reachable response | T-RTE-03 |
 | A2 | Another local user reads the token | `server.json` is `0600` inside the `0700` data dir; the token rotates per launch | T-RTE-04 |
-| A3 | A stale `server.json` or a pid-reused process | Live-pid check + version handshake; connection failure → local retry | T-RTE-06 |
+| A3 | A stale `server.json` or a pid-reused process (another program now on the old port) | The D071 hello: the listener must prove the agent token for `server.json`'s pid and port before anything else is sent (no token, no arguments otherwise); every answer is signed and checked; failure → `server.json` treated as stale (local write slot: busy while the lock is held), one stderr line; connection failure → local retry. The live-pid check and the version check alone did not cover pid reuse (review S1) | T-RTE-06, review S1 tests (`test/mcp/route-review.test.ts`) |
 | A4 | Egress without consent through the route | The route does not check consent itself (same trust as the CLI, §3.5). The MCP side forwards an egress call only after its consent gate, and `serve` still runs the drift check. Consent is still enforced end to end for the agent | T-RTE-05 |
 | A5 | Version skew between the MCP install and `serve` | The `rpc` + `version` check refuses | T-RTE-07 |
 | A6 | The token leaks into logs | Neither side logs the token or the headers; redactor registration for the token | T-RTE-04 |
@@ -156,7 +167,8 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 | T-RTE-09 | `serve` start waits for an `mcp` holder (≤ 10 s) and starts; a `serve` holder is not waited for |
 | T-RTE-10 | Contract over stdio: built `dist` MCP + built `serve` child; the T-MCP-23 flow passes with `serve` running, and the rows appear in `GET /api/v1/prospects/:id` |
 | T-ARCH-01 ext. | `agent` ring rules + planted violations; only `server/routes/agent.ts` imports `agent/` |
-| T-REL-03 ext. | privacy.md documents the agent route (local only, token in `server.json`, same-user trust) |
+| T-REL-03 ext. | privacy.md documents the agent route (local only, token in `server.json` `0600`, same-user trust, the D071 handshake) — `test/release.test.ts` (added with the review fixes) |
+| Review S1–S9 | `test/mcp/route-review.test.ts`, `test/server/agent-route-review.test.ts`, `test/server/agent-body-cap.test.ts` (impostor, signatures, planSpent, body-cap parity, refusal-log bound, redaction, start-up poll, path variants, consent ordering, declined second round) |
 
 All of A05's T-MCP tests must stay green unchanged after the move to `src/agent` (MS22a is behaviour-preserving).
 
@@ -189,11 +201,13 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
 2. **Egress `args` are `{}`.** An egress tool's own arguments are `{planToken, waitMs}`, and plan tokens never leave
    the MCP process. A routed egress call therefore carries `args: {}` and a top-level `waitMs` (§5). Tools whose own
    schema has `waitMs` (`csv_import`, `operation_get`) keep it in `args`, and a top-level one is refused there.
-3. **`planSpent`.** serve's answer to an egress call says whether it used the forwarded consent (an operation started,
-   or the drift check discarded it). The MCP process takes the plan token before forwarding (single use) and puts it
-   back only when serve provably did not use it: no connection, a call-level refusal (e.g. the version check), or
-   `planSpent: false` (serve refused before anything started, e.g. the prospect is gone there). These are A05's
-   "the token stays valid" cases.
+3. **`planSpent`.** serve's answer says whether it used the forwarded consent (an operation started, or the drift
+   check discarded it). The MCP process takes the plan token before forwarding (single use) and puts it back only
+   when (D073, review S2 / S5) nothing was sent — no connection, or the D071 hello failed — or when serve's
+   signature-verified answer says `planSpent: false`. Every serve refusal before execution says so explicitly (the
+   per-token call-rate cap included, and the HTTP refusals such as the version check); a 5xx, an unsigned or an
+   ambiguous answer keeps the token spent. These are A05's "the token stays valid" cases. (The first build restored
+   on any non-200 answer and dropped `planSpent` on the call-rate refusal; the review found both.)
 4. **The §7.3 follow-up is sent without summary text.** serve answers a follow-up as `{tool, request,
    planFingerprint, message}`. The MCP process builds A05's consent text itself (`consentMessage`) from the plan it
    forwarded and serve's size `message`, and mints its own follow-up plan token from that plan, once per handle. The
@@ -206,7 +220,8 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
    `node:http` keeps the change to one file, `src/mcp/agent-client.ts`, which dials only `127.0.0.1`; T-MCP-02's
    static check has exactly that one exception, and no ring rule changed.
 7. **The local fallback applies only before the connection.** §2's "one local retry" applies only when the TCP
-   connection was never established (serve gone, `ECONNREFUSED`). A failure after connecting is an `internal` error
+   connection was never established (serve gone, `ECONNREFUSED`) — or, since D071, when the hello failed (only the
+   hello was sent). A failure after connecting is an `internal` error
    naming serve's pid, never a local re-run, because the call may have run in serve. After a local busy (serve took
    the lock after the router looked) the router looks again and forwards; that forward is the call's single retry.
 8. **`operation_cancel` is routed like a write.** It is a write tool (A05), so with serve running it is forwarded
@@ -222,17 +237,36 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
 Also decided in the build:
 
 - **Refusals and tool errors.** Anything that refuses the call itself (gate, body cap, handshake, schema, routing
-  rules) is an HTTP error with the standard error body, and nothing ran. Everything a tool decides is a `200` with
+  rules) is an HTTP error with the standard error body (plus `planSpent: false` once authenticated, D073), and
+  nothing ran. Everything a tool decides is a `200` with
   the A05 envelope, which the MCP process returns unchanged (redacted again). The version refusal is `422`
   `config_error`; the MCP side refuses an `agent` block of another `rpc` before sending anything.
 - **Per token = per launch.** serve mints one agent token per launch, so its one `RollingLimits` is the per-token
   cap of §5.
 - **Shutdown** keeps spec-R159's order; routed operations are serve's operations, so its `cancelAll` cancels them.
 
+### Review fixes (S1–S9, D071–D075)
+
+The independent review (`~/.hermes/cache/scratch/a06-review.md`, verdict FIX-SOON) found one major and four minor
+gaps; all are fixed, each with a regression test that fails on the reviewed tree (BUILD-LOG "A06 review fixes"):
+
+1. **S1 — authenticity of `serve`** (D071): the hello + signed answers of §3.3a; the forwarded `untrusted` pointers
+   are the union with the tool's own, so a peer can only add to them. No verification is cached.
+2. **S2 / S5 — plan-token custody** (D073): §11.3 above.
+3. **S3 — body cap** (D072): the route's own 24 MiB cap, derived from the argument caps (the largest legal call is
+   18 318 563 bytes of `outreach_save` arguments with worst-case escaping); the MCP client refuses a larger body
+   before sending (`validation`), a 413 is `validation` too; the client's answer cap is 32 MiB.
+4. **S4 — refusal log** (D074): §3.3.
+5. **S6** — the MCP process registers the agent token with its redactor. **S7** — after a busy by `serve` without
+   a written `server.json`, the router looks every 100 ms for up to 2 s (D075).
+6. **S8 / S9** — documentation corrected (this file, privacy.md, README, architecture.md, BUILD-LOG); the missing
+   negative tests and the T-REL-03 extension added.
+
 Residual risks (accepted, by design or for v1):
 
 - The route trusts any local process that can read `server.json` (`0600` in the `0700` data directory), as D065
-  intends.
+  intends. Such a process could also answer the hello (it knows the token); that is the same-user trust of §3.5.
+- One hello per routed call (one extra loopback request); deliberately not cached (D071).
 - A forward that fails after connecting may or may not have run in serve; the error names serve's pid.
 - Progress from serve arrives in one batch with each answer (no streaming), at the end of each `waitMs` window.
 - An MCP process keeps at most 200 remote handles; an evicted one answers `not_found` like an unknown one.

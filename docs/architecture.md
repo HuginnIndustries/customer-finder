@@ -74,7 +74,8 @@ While `serve` runs, `mcp/` sends its write and egress calls to `server/` over HT
   find a running `serve` without importing the server.
 - **agent** (`src/agent/*`, A06 D066) is the SDK-free tool core of the 37 agent tools. It sits between app / services
   and the shells that run it. It may import app, services, domain and ports (types only), among packages only zod,
-  and among built-ins only `node:fs`, `node:path` (the two file tools) and `node:crypto` (the plan fingerprint); no
+  and among built-ins only `node:fs`, `node:path` (the two file tools) and `node:crypto` (the plan fingerprint, the
+  D071 hello proof and answer signature); no
   dynamic module loading. It never imports adapters, the MCP SDK, cli, server, mcp or web. Two shells run it: mcp,
   and in the server **only `src/server/routes/agent.ts`** (the agent route), the one server file allowed to import
   it. No other server file imports it, and the CLI never does (T-ARCH-01 has a planted violation per rule). It runs
@@ -166,20 +167,34 @@ agent ─stdio─► mcp/server.ts (call-rate cap, batch cap, zod) ─► mcp/ro
                  └─ write / egress tool
                       ├─ no live `serve` holder, or server.json without its pid + `agent` block
                       │     └─► local write slot (A05: lock mode `mcp` per call)
-                      │         busy because `serve` took the lock meanwhile → look again and forward
+                      │         busy because `serve` took the lock meanwhile → look again (≤ 2 s for its
+                      │         server.json, D075) and forward
                       └─ a live `serve` holds the lock and server.json names its pid with an `agent` block
                             ├─ egress: prepareEgress HERE (plan token, consent round, local drift check)
-                            └─► mcp/agent-client ── POST /api/v1/agent/call, 127.0.0.1 ──► serve
+                            └─► mcp/agent-client ── 127.0.0.1, one keep-alive connection ──► serve
+                                  │   POST /api/v1/agent/hello {rpc, nonce} (no token) → proof checked (D071)
+                                  │   POST /api/v1/agent/call (same connection) → signed answer checked
                                   │   security.ts (agent gate) → routes/agent.ts → agent/rpc-host.ts:
                                   │   handshake, re-validation, drift check, the tool core on serve's App
-                                  └─ never connected (serve just stopped) → one local retry through the slot
+                                  └─ never connected (serve just stopped), or the hello failed (a stale
+                                     server.json: nothing but the hello sent) → one local retry through the slot
 ```
 
 - **Gate** (`security.ts`, an exact-path branch after the Host allowlist and `OPTIONS` → 403): POST only; no
   `Origin`, `Cookie` or `Sec-Fetch-*`; `X-Customer-Finder-Agent: 1`; `Authorization: Bearer <agent token>` compared
-  in constant time; `Content-Type: application/json`; the 1 MiB body cap. The browser session and CSRF checks never
-  run there, and the agent token is accepted on no other path. More than 5 failures a minute → 429 (the right
-  credentials still pass).
+  in constant time; a nonce in `X-Customer-Finder-Nonce`; `Content-Type: application/json`; the route's own body cap
+  of 24 MiB, derived from the tools' argument caps so every call that is valid locally is accepted (D072; the browser
+  routes keep 1 MiB). The browser session and CSRF checks never run there, and the agent token is accepted on no
+  other path. More than 5 failures a minute → 429 (the right credentials still pass); failures are logged at most
+  once per kind and minute, plus a count of the rest (D074).
+- **Authenticity of `serve`** (D071): before each call the client sends `POST /api/v1/agent/hello` with a random
+  nonce and no token; `serve` answers `proof = HMAC-SHA256(token, "cf-agent-hello\n" nonce "\n" pid "\n" port)`,
+  and the client checks it (constant time) and that pid and port are `server.json`'s before it writes the call on
+  the same connection. Every answer of an authenticated call carries `X-Customer-Finder-Signature =
+  HMAC-SHA256(token, "cf-agent-resp\n" nonce "\n" sha256hex(body))`, checked before parsing (failure: `internal`
+  naming the port, no fallback). A listener that cannot prove the token (a stale `server.json` whose port another
+  program took) gets neither the token nor the arguments; the router treats `server.json` as stale (local slot, one
+  stderr line). The forwarded `untrusted` pointers are unioned with the tool's own.
 - **Token** (D065): 256 random bits per `serve` launch, separate from the browser launch token, written into
   `server.json` as `agent {token, rpc, version}` (`0600`, removed on exit) and registered with the redactor.
 - **Handshake:** the body carries `{rpc, version}`; another protocol or app version is `config_error` naming both
@@ -188,16 +203,17 @@ agent ─stdio─► mcp/server.ts (call-rate cap, batch cap, zod) ─► mcp/ro
 - **Consent stays in the MCP process** (D067). Plan tokens and the human's answer never leave it; the router takes
   the plan token, then forwards `consent {request, plan, planFingerprint, followUp?}` with `args: {}`. `serve`
   re-validates, recomputes the plan on its own config and runs the drift check (`conflict`, nothing sent), and runs
-  the execute phase in `allow` mode. The token is put back when `serve` provably did not use it (no connection, a
-  call-level refusal, `planSpent: false`).
+  the execute phase in `allow` mode. The token is put back only when nothing was sent (no connection, a failed
+  hello) or when `serve`'s signed answer says `planSpent: false` (every refusal before execution says so, D073); a
+  5xx, an unsigned or a cut-off answer keeps it spent.
 - **Operations** a routed call starts run in `serve`'s OperationManager, so the web app shows them; the MCP table
   keeps them as remote handles, and `operation_get` / `operation_cancel` are forwarded (progress comes back in the
   answer, no SSE). A handle whose `serve` is gone answers `not_found` ("the server that ran this operation has
   stopped").
 - **Limits:** the MCP process counts the call and reserves destructive items in its own caps first; `serve` applies
   its own per-token caps with the same limits, so two MCP clients cannot double the budget.
-- **Failures:** a forward that never connected is retried once locally; a failure after connecting is an `internal`
-  error naming `serve`'s pid, never a local re-run (the call may have run there).
+- **Failures:** a forward that never connected (or whose hello failed) is retried once locally; a failure after the
+  call was sent is an `internal` error naming `serve`'s pid, never a local re-run (the call may have run there).
 
 The wire format is in [`docs/BUILD-LOG.md`](BUILD-LOG.md) (MS22b); the design and its interpretations are in A06 §2–§6
 and §11.
@@ -264,7 +280,8 @@ lazily on the first call.
   request with `Origin`, `Cookie` or `Sec-Fetch-*`; the browser credentials do not work there and the agent token works
   nowhere else. Trust equals the CLI: whoever can read `server.json` is the same OS user. It exposes only the write
   and egress tools (plus `operation_get` of routed operations); `serve` re-validates, re-plans and redacts, and keeps
-  its own per-token caps.
+  its own per-token caps. The MCP side sends nothing but a nonce until `serve` has proved the token (the hello,
+  D071), and trusts only signed answers.
 - **Supply chain:** exact pins and a committed lockfile. pnpm 12's default 24 h release-age window is respected
   with no override. Every dependency lifecycle script is reviewed and denied (`allowBuilds`). No native build runs
   at install time: better-sqlite3 and @napi-rs/keyring ship prebuilt binaries.

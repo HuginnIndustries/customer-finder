@@ -2937,7 +2937,9 @@ non-egress call, non-empty `args` on an egress call, a consent for another tool)
    plan it forwarded and serve's size `message`, which is the text A05 shows.
 7. *`planSpent`.* serve reports whether the seeded consent was taken (an operation started) or discarded (drift), so
    the MCP side can keep the plan token valid when serve refused before using it — A05's "the token stays valid"
-   cases (cancelled before start, the running-operation cap, a prospect gone at execution).
+   cases (cancelled before start, the running-operation cap, a prospect gone at execution). *[Review S2 / S5, D073:
+   the per-token call-rate refusal of an egress call dropped `planSpent`; every answer now carries it, and the MCP
+   side restores only on a signed `planSpent: false` or when nothing was sent — "A06 review fixes (S1–S9)".]*
 8. *Per-token = per serve launch.* One agent token per launch, so the host's `RollingLimits` is the per-token cap.
 9. *Start-up wait modes.* Only `mcp` and `cli` are waited for; a lock with an unknown mode (e.g. an older build's
    unreadable file reported as `unknown`) is not.
@@ -2992,7 +2994,9 @@ so the shell imports no adapter.
 - **`src/mcp/agent-client.ts`** — the only `src/mcp` module with a network import: `node:http` to `127.0.0.1:<port>`
   (an agent of its own, `agent: false`), headers exactly `Host`, `Authorization: Bearer`, `X-Customer-Finder-Agent: 1`,
   `Content-Type: application/json`, `Content-Length`; the answer is capped at 16 MiB and validated against the wire
-  schema; a non-200 answer → `CallRefusedError` (a `ServiceError` of the body's kind — nothing ran); the MCP call's
+  schema; a non-200 answer → `CallRefusedError` (a `ServiceError` of the body's kind — nothing ran *[review S5,
+  D073: only a signed 4xx is a refusal now; a 5xx is `internal` and keeps an egress plan spent; D071 adds the hello
+  before and the signature check after every call]*); the MCP call's
   abort signal destroys the request (→ `cancelled`), which serve sees as its request's abort.
 - **Egress split** (A06 §5, `src/agent/egress-tools.ts` since MS22b): the router runs `prepareEgress` here, always —
   the plan-token check (`not_found` / wrong tool), the local drift check, the consent gate (`ask` → the MRTR round of
@@ -3001,7 +3005,8 @@ so the shell imports no adapter.
   `waitMs`. Plan tokens and the human's answer never leave this process. The token is put back
   (`PlanTokenStore.restore`, new) when serve did not use it: no connection (and then the one local retry), a call-level
   refusal (`CallRefusedError`, e.g. a version skew), or `planSpent: false` (serve refused before starting anything —
-  e.g. the prospect is gone there); an expired entry stays gone.
+  e.g. the prospect is gone there); an expired entry stays gone. *[Review S5, D073: no longer on any call-level
+  refusal — only without a connection / after a failed hello, or on a signed `planSpent: false`.]*
 - **§7.3 follow-up over the route.** When serve answers `followUp {tool, request, planFingerprint, message}`, the router
   mints this process's own follow-up plan token from the plan record it forwarded (kept on the remote handle;
   `{...record, followUp: {message}}`, minted once per handle) and then does what A05 §7.3 says: `ask` + a client that
@@ -3091,6 +3096,7 @@ only `127.0.0.1` (two `host:` occurrences: `"127.0.0.1"` and `` `127.0.0.1:${tar
    that (serve crashed mid-call, malformed answer) is an `internal` error, because the call may have run in serve.
 4. *Consent fields and plan-token custody* — as in MS22b interpretations 1, 2, 7: the forwarded `consent` carries the
    plan the human saw; the token is taken before the forward and restored when serve provably did not use it.
+   *[Corrected by D073 (review S5): a 5xx answer was restored too.]*
 5. *Follow-up token minting.* The follow-up token is minted from the plan record this process forwarded (not from
    serve's `request`), bound to the same tool, once per handle; serve's re-run recomputes the plan and drift-checks it
    as for any routed egress call.
@@ -3141,7 +3147,8 @@ changed, and `docs/decisions/DECISIONS.md` is unchanged (D064–D070 stand as ap
 - `docs/privacy.md`, MCP section: the "No network listener" bullet names the one connection of the MCP server's own
   (a running `serve` on `127.0.0.1`); new subsection "The local agent route (while `serve` runs)" — local only and no
   new egress (an egress request leaves from `serve` instead, to the planned hosts only); the per-launch 256-bit token
-  in `server.json` (`0600`, in the `0700` directory, removed on exit, a crash leftover ignored), never logged or
+  in `server.json` (`0600`, in the `0700` directory, removed on exit, a crash leftover ignored *[wrong as built — review S1: a leftover whose pid was
+  reused was trusted; fixed by D071, and privacy.md now describes the handshake]*), never logged or
   returned; why browsers cannot use the route; same-user trust equal to the CLI; consent still in the MCP client and
   `serve` re-checks the plan; the version refusal; what `serve` logs. "Turning things off" notes that the route
   exists only while `serve` runs. It is a `###` subsection, so T-REL-03's MCP-section slice still includes it.
@@ -3165,7 +3172,8 @@ changed, and `docs/decisions/DECISIONS.md` is unchanged (D064–D070 stand as ap
 **T-REL-03.** Its existing assertions (the egress classes and hosts; A05 ext.: the MCP section and the README's
 agent setup, including `customer-finder serve`, every tool name and the privacy anchor) pass unchanged. A06 §8 also
 lists a **T-REL-03 ext.** (privacy.md documents the agent route: local only, token in `server.json`, same-user
-trust). No such assertion exists in `test/release.test.ts` yet, and this docs-only milestone does not add one. The
+trust). No such assertion exists in `test/release.test.ts` yet, and this docs-only milestone does not add one.
+*[Added with the review fixes (S9): T-REL-03 (A06 ext.).]* The
 new subsection contains the phrases such a check would look for (`127.0.0.1`, `server.json`, `0600`, "Same-user
 trust", "no new egress").
 
@@ -3178,3 +3186,161 @@ trust", "no new egress").
   smoke test: Claude Code with `serve` running (a write visible in the web app, a consented egress call, `serve`
   stopped mid-session → local writes).
 - The T-REL-03 ext. assertion (above), if the review wants it as a test.
+
+## A06 review fixes (S1–S9)
+
+Review: `~/.hermes/cache/scratch/a06-review.md` (code at 4b91427, docs at 580a5af; verdict FIX-SOON), probes in
+`~/.hermes/cache/scratch/a06-review/`. Rulings: D071–D075 (`docs/decisions/DECISIONS.md`). Branch
+`feat/mcp-route-serve`, base 580a5af. No new dependency; rings unchanged (the agent ring already allowed
+`node:crypto`; `src/mcp/agent-client.ts` keeps its single `node:http` import and exactly two `host:` entries, so
+T-MCP-02 is unchanged).
+
+**RED evidence method.** Every new or changed test file was copied into a scratch worktree of 580a5af
+(`<scratch>/cf-a06-red-wt`, `node_modules` linked; removed afterwards) and run there: 25 of the 64 tests in
+the eight touched test files fail on 580a5af, each on an assertion (quoted below); the tests that only pin behaviour the review found
+correct pass on both trees and are proven by mutation instead (marked *characterization*). The tests make their own
+nonces and recompute both D071 HMACs from the spec text with `node:crypto`, so none of them depends on a symbol that
+580a5af lacks.
+
+**S1 (major) — the MCP process authenticates `serve` before anything leaves it (D071).**
+- *Fix.* `serve`: `POST /api/v1/agent/hello` (`src/server/routes/agent.ts`; the security middleware runs the agent
+  gate on both exact paths, `AgentGate.paths`) — no bearer check, every other gate check, a malformed body counts as a
+  failed attempt; answer `{rpc, pid, port, version, proof}` (`agent/rpc` `helloProof`). The call path now also
+  requires `X-Customer-Finder-Nonce`; `AgentEndpoint.seal` signs every answer of a call that passed the bearer check
+  (200, 4xx refusal, 5xx from `onError`) with `X-Customer-Finder-Signature` (`responseSignature`).
+  MCP (`src/mcp/agent-client.ts`, rewritten as `HttpAgentClient`): per call one `http.Agent({keepAlive, maxSockets:
+  1})`; the hello (`{rpc, nonce}`, no Authorization) must return a proof that verifies (`macMatches`, constant time)
+  for `server.json`'s pid and port; the call is written only when its request holds the verified socket (otherwise it
+  is destroyed unsent → `UnverifiedServeError`); the answer's signature is checked before parsing (failure →
+  `internal` naming the port, no fallback). Router: `UnverifiedServeError` = nothing sent → `server.json` treated as
+  stale (local write slot → the honest busy error; egress: token restored, local attempt) plus one stderr line per
+  listener (`customer-finder mcp: not routing to 127.0.0.1:<port> (server.json names serve pid N): <reason> — treating
+  server.json as stale`, never the token); `operation_get` / `operation_cancel` of a remote handle → `not_found`
+  "has stopped". `withOwnUntrusted`: the forwarded `untrusted` = serve's ∪ the tool's own. No verification cache
+  (D071). Process start time in the lock: not done (the handshake is the control).
+- *Tests.* `test/mcp/route-review.test.ts`: "an impostor on a stale server.json's port gets only the hello …" (four
+  impostors: a plain HTTP server, garbage, a forged hello, a proof under another token; plus an egress call: the
+  impostor's received bytes contain one `POST /api/v1/agent/hello` with `{rpc, nonce}` only — no `authorization`, no
+  token, no note text, no `/api/v1/agent/call`, no consent; the tool error is `operation_busy {pid: 4242, mode:
+  serve}`; the plan token stays valid; 5 stderr lines, none with the token, none repeated); "a valid proof for another
+  pid or port … is refused"; "the call goes out only on the connection the hello verified" (a listener that sends
+  `Connection: close` after a valid hello gets no call); "a peer that passes the hello but answers unsigned or wrongly
+  signed → internal naming the port, no local fallback; a forged planSpent:false does not restore the plan"; "the
+  forwarded untrusted pointers are the union …". `test/server/agent-route-review.test.ts`: "the hello: no token;
+  proof = HMAC(…) …; a malformed hello is a failed attempt" (Origin, Cookie, each Sec-Fetch-*, no custom header,
+  text/plain, GET, foreign Host → refused; 5 malformed → 429; a valid hello still answers); "every answer of an
+  authenticated call is signed over its nonce and body — 200 and refusals; no nonce → 400; unauthenticated refusals
+  are unsigned". `test/server/agent-process.test.ts` T-RTE-04: the built `serve` child answers the hello for its own
+  pid and port, and `httpAgentClient` completes a call against it.
+- *RED on 580a5af.* impostor: `a plain HTTP server: expected { kind: 'internal', … } to match object { kind:
+  'operation_busy' }` (the old client posted the call — bearer token and note — to the impostor); other pid: `{"pid":
+  9999}: expected { kind: 'internal' … } to match … 'operation_busy'`; verified connection: same; unsigned: `none:
+  expected {} to match object { kind: 'internal', exitCode: 1 }` (the forged 200 was accepted); union: `expected []
+  to deeply equal ArrayContaining{…}`; hello route: `expected 401 to be 200`; signatures: `expected false to be true`;
+  child process: `expected 401 to be 200`.
+
+**S2 — `planSpent` on serve's call-rate refusal (D073).**
+- *Fix.* `AgentRpcHost.call` sets `planSpent = plans?.spent ?? false` on every answer (the cap runs before the
+  consent is seeded); the route's pre-execution refusals (body cap, JSON, handshake, schema, `host.admit` routing
+  rules, 415) answer `{error, planSpent: false}` (`AgentEndpoint.refusal`).
+- *Tests.* route-review "S2 serve's per-token call-rate cap refuses a routed egress call before anything ran → the
+  plan token stays valid (allow and ask)"; agent-route-review "serve's per-token call-rate cap refusing an egress call
+  → planSpent false on the wire"; T-RTE-07 (changed) expects `planSpent: false` on the version refusal.
+- *RED.* MCP: `ServiceError: Unknown, used or expired plan token — plan again` at the `peek`; route: `expected
+  undefined to be false`; T-RTE-07: `expected { error: { … } } to deeply equal { error: …, planSpent: false }`.
+
+**S3 — body cap parity (D072).** Derived cap **24 MiB = 25 165 824 bytes**: the largest legal call is
+`outreach_save` with 18 318 563 bytes of arguments (50 × subject 1 000 + body 50 000 + notes 10 000 + promptVersion 40
+characters, each a 6-byte escape; ids 24 bytes), < 1 KiB of wire fields, +30 %, next MiB.
+- *Fix.* `AGENT_BODY_LIMIT` (`agent/rpc`), `readJson(c, schema, limit)`; the MCP client refuses a larger body before
+  sending (`validation`, `tooLargeMessage`), maps a signed 413 to `validation` (exit 2, "split it into smaller
+  batches"); its answer cap is 32 MiB (`MAX_RESPONSE_BYTES`; the largest answers echo 50 drafts).
+- *Tests.* `test/server/agent-body-cap.test.ts` (walks the JSON Schema of every routable tool's input: no unbounded
+  field, largest = `["outreach_save", 18318563]`, cap ≥ 1.3× and ≤ 2× it; the largest call built for real with
+  `\u0001` passes the tool and call schemas and fits); route-review "outreach_save 25 × 50 000-character bodies
+  (escapes, multibyte) succeeds locally and routed, with the same stored text" (quotes, backslashes, newline, tab,
+  U+0001, é, 中, 😀), "a signed 413 … is a validation error (exit 2)", "a call body over the cap is refused by the
+  client before anything is sent" (0 connections); agent-route-review "a body above the browser routes' 1 MiB passes
+  the agent route …; above AGENT_BODY_LIMIT → 413, signed, planSpent false" (and a browser route still 413s at 1.1 MB).
+- *RED.* parity: routed `internal … refused the agent call (HTTP 413 payload_too_large: Body larger than 1048576
+  bytes)`; 413: `expected { kind: 'internal' … } to match object { kind: 'validation', exitCode: 2 }`; pre-check:
+  `expected ServiceError … to match object { kind: 'validation' }` (the old client sent the 25 MiB); cap: `expected
+  undefined to be 25165824`; route: `expected 413 to be 200`.
+
+**S4 — refusal log bound (D074).**
+- *Fix.* `RefusalLog`: one `agent.refused {reason, status}` per refusal class (the reason; `rate_limited` for 429s)
+  per minute; `agent.refused.suppressed {class, count}` at the next refusal after the window or on `serve` stop
+  (`startServer().close()` flushes).
+- *Tests.* agent-route-review "300 refused requests → one agent.refused line per refusal class, then one summary line
+  each; a valid call still works and is logged" (403 ×5 / 429 ×295 → 2 lines; after the window `[origin, 4]`,
+  `[rate_limited, 294]`; the stop flush). T-RTE-03 limit test (changed, below).
+- *RED.* `expected [ [ 'origin', 403 ], …(299) ] to deeply equal [ Array(2) ]`; T-RTE-03: `expected [ [ 'token',
+  401 ], …(7) ] to deeply equal [ [ 'token', 401 ], …(2) ]`.
+
+**S5 — no restore after a 5xx (D073).**
+- *Fix.* client: only a signed 4xx is `CallRefusedError` (carrying `planSpent`); a 5xx (or other non-200) is
+  `internal` "… it may have run". Router: restore only on `unsent(e)` or `CallRefusedError && planSpent === false`,
+  or a 200 with `planSpent: false`.
+- *Test.* route-review "S5 a signed 5xx keeps the plan token spent; a signed 4xx restores it only with
+  planSpent:false" (500, 500 claiming `planSpent: false`, 422 with / without it).
+- *RED.* `500 internal: expected [Function] to throw an error` (the token was valid again).
+
+**S6 — the MCP process redacts the agent token.** *Fix:* `Router.target()` registers `server.json`'s token with
+`shell.redactor`. *Test:* route-review "an error that echoes the token reaches the agent redacted" (`bad call for
+***`). *RED:* `expected 'customer-finder notes_append: error —…' not to contain 'RRRR…sEcReT…'`.
+
+**S7 — no spurious busy while `serve` starts (D075).** *Fix:* `Router.#targetAfterBusy`: after a busy by `serve`,
+while `server.json` is missing or names another pid, look every 100 ms for up to 2 s (`RouterOptions` `sleep`,
+`serveWaitMs`, `serveWaitStepMs`, `log`), then route; a `server.json` naming the holder without an agent block is
+final. *Test:* route-review "the router looks every 100 ms for up to 2 s and then routes; without server.json: the
+busy error after 20 looks; an older serve's server.json: busy at once" (lock under pid 4242, never this process —
+review S9.9). *RED:* `{"ok":false,"error":{"kind":"operation_busy",…}}: expected true to be false`.
+
+**S8 — docs.** D071–D075 appended (D066 untouched; its `node:crypto` clarification is in D071 and A06 §4). A06:
+status, §3 (body cap, failures logging, new 3a hello), §4, §7 A3 row, §8 rows, §11.3 / §11.7, "Review fixes" and
+residual risks. `docs/privacy.md`: the crash-leftover sentence replaced by the handshake bullet, the failure-log and
+size notes. README: one handshake sentence. `docs/architecture.md`: flow diagram, gate (cap, nonce), authenticity,
+custody, failures, ring note. This log: superseding notes on MS22b interpretation 7, MS22c (client bullet, egress
+split, interpretation 4), MS22d (privacy summary, T-REL-03). `src/mcp/agent-client.ts` header rewritten. CHANGELOG
+`[Unreleased]`: Security (route bullet, review fixes) and Fixed (S3, S7).
+
+**S9 / T-REL-03 ext.**
+- path variants (agent-route-review, from P1): 18 rows over both agent paths, agent vs browser credentials — the 6
+  variants that normalise to `/api/v1/agent/call` run only through the agent gate (browser credentials 403), the 8
+  others fall to the browser rules (agent credentials 401, browser 404); likewise for the hello. *RED* only for the
+  hello rows (`agent /api/v1/agent/hello?x=1: expected 401 to be 200`); the call rows are *characterization*.
+- Sec-Fetch-Mode / Sec-Fetch-Dest rows in the T-RTE-03 matrix: *characterization*.
+- nothing forwarded before the consent accept (route-review "ask: nothing is forwarded …"): *characterization*
+  (pins `router.forwarded`, `agentCalls()` and the Nominatim spy at elicitation time).
+- the declined §7.3 second round (route-review): `cancelled` "Declined — the download was not started", HEAD 1, GET
+  0, one `osm_import` in serve, `planTokens.size` 0 — *characterization*.
+- T-REL-03 (A06 ext.) in `test/release.test.ts`: the privacy subsection names `127.0.0.1`, the route, "no new
+  egress", `server.json`, `0600`, `0700`, same-user trust, the handshake (`POST /api/v1/agent/hello`, "signed",
+  "neither the token nor"), no "a file left behind by a crash is ignored"; README's agent section says "handshake".
+  *RED:* `handshake: expected '…' to contain 'handshake'`.
+
+**Changed existing tests (intended).** `test/server/agent-route.test.ts`: the header helper sends a nonce (D071);
+T-RTE-03 matrix +2 rows; T-RTE-03 limit test asserts the D074 lines and summaries instead of one line per failure;
+T-RTE-07 expects `planSpent: false`; the body test's 1.1 MB call now reaches the tool (`items.0.name` validation)
+instead of a 413. `test/server/agent-process.test.ts`: nonce in `agentCall`; T-RTE-04 adds the hello and client
+checks. `test/mcp/route.test.ts` ("busy → look again → forward"): the in-process serve answers as pid 4242 (new
+`pid` option of `test/testkit/serve.ts`), the pid its `server.json` names. `test/mcp/lock.test.ts` T-MCP-06: the
+router gets an instant `sleep` (its foreign `serve` holder never writes `server.json`, so D075 would wait 2 s per
+blocked call). No assertion was removed.
+
+**Mutation check** (`~/.hermes/cache/scratch/a06-fix/mutate.py`, anchors asserted, every file restored by content and
+its SHA-256 verified): 23 mutants, 23 killed — hello proof unchecked; hello pid/port unchecked (killed by the stderr
+reason: the proof alone would also refuse, being bound to `server.json`'s pid and port); signature unchecked; call
+not bound to the verified socket; token sent on the hello; 5xx as a refusal; 413 not `validation`; no size
+pre-check; restore on any refusal; no union; no redactor registration; no `server.json` wait; waiting on an older
+serve's file; unverified listener not stale; `planSpent` only with consent; 1 MiB cap on the route; refusals without
+`planSpent`; refusal log unthrottled; answers unsealed; agent paths by prefix; egress forwarded before consent; a
+declined round keeps its token; a malformed hello not counted.
+
+**Verification** (this tree): `pnpm check` — `biome check .` clean (285 files), both `tsc --noEmit` clean,
+`vitest run` **785 passed + 4 skipped** (71 files; 580a5af: 762 + 4). `pnpm build` ok. `node scripts/install-check.mjs`
+PASS (packed tarball, no lifecycle scripts, `--version`, MCP over both eras with 37 tools, serve launch + session).
+
+**Left open / residual.** A same-user process that reads `server.json` can still answer the hello (same-user trust,
+D065). One hello per routed call (an extra loopback round trip; not measured). The full OS matrix (CI) and the
+Claude Code smoke with `serve` running are still open from MS22d.

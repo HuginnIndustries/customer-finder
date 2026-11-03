@@ -166,14 +166,21 @@ write at the same time. Read tools keep running in the MCP server.
   leaves from the `serve` process instead of the MCP process.
 - **A per-launch token that only you can read.** Each `serve` start mints a random 256-bit agent token, separate from
   the browser launch link, and writes it into `server.json` in your data directory (mode `0600`, inside the `0700`
-  directory). The file is removed when `serve` exits, and the next start mints a new token. A file left behind by a
-  crash is ignored: the MCP server routes only to a live `serve` that holds the data directory's lock. The token is
-  never logged, never shown in the web UI and never returned by a route, and `serve` redacts it like a key.
+  directory). The file is removed when `serve` exits, and the next start mints a new token. The token is never
+  logged, never shown in the web UI and never returned by a route, and `serve` and the MCP server redact it like a
+  key.
+- **`serve` proves itself before anything is sent.** Before each call, the MCP server runs a handshake
+  (`POST /api/v1/agent/hello`, carrying only a random challenge): `serve` must answer with a keyed hash of the
+  challenge, its pid and its port that only the holder of the token can compute. Every answer to a call is signed
+  the same way, and the MCP server checks the signature before it reads the answer. So if `serve` crashed and left
+  `server.json` behind, and another program now uses that port, that program receives neither the token nor your
+  data: the MCP server treats the file as stale, runs the call itself (which reports the lock as busy while it
+  still looks held) and prints one line about it on its stderr.
 - **Browsers cannot use it.** The route accepts only requests with that token as a bearer token, a custom header
   and a JSON body, and with no `Origin`, `Cookie` or `Sec-Fetch-*` header. A web page always sends `Origin` on a
   POST, and `serve` refuses CORS preflights. The browser session does not work on this route, and the agent token
   works on no other route. Failed attempts are rate-limited (more than 5 a minute get 429) and logged without the
-  token.
+  token, at most one line per kind of failure a minute plus a count of the rest.
 - **Same-user trust, equal to the CLI.** Any program running as your OS user can read `server.json`, so it can do
   through the route what it could already do by running `customer-finder` itself. The route grants nothing more:
   it runs only the agent's write and egress tools (and looks up the operations they started), with the same caps,
@@ -186,6 +193,8 @@ write at the same time. Read tools keep running in the MCP server.
   nothing runs.
 - **Logs.** `serve` logs one line per routed call in your data directory (the tool, its outcome and duration),
   never the arguments or the token. Results are redacted by `serve` and again by the MCP server.
+- **Size.** A routed call may be as large as the largest call the tools accept (the route's limit is 24 MiB, derived
+  from the tools' own limits); the browser routes keep their 1 MiB limit.
 
 ## What is never sent
 
