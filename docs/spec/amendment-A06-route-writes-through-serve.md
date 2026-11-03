@@ -188,6 +188,9 @@ All of A05's T-MCP tests must stay green unchanged after the move to `src/agent`
 3. Reads stay on the local read-only App.
 4. A06 goes on the stacked branch `feat/mcp-route-serve` with its own PR on top of PR #2.
 
+5. (D076, owner delegated to the orchestrator) No flag on `serve` for the agent route (same-user trust stays);
+   progress for routed operations stays batched per `waitMs` window in v1; CLI writes stay unrouted.
+
 ## 11. Implementation notes (MS22a–c)
 
 The build follows §2–§8. Where the text left room, these readings were taken; the detail, the wire format and the tests
