@@ -920,6 +920,30 @@ const operationCancel = tool({
   },
 });
 
+// ---------------------------------------------------------------- destructive items (§11 T4)
+
+/**
+ * A06 §5 (D067): how many items of a call count against the rolling destructive cap — what the tool's batch reserves
+ * (trash, merge without `dryRun`, contacts_remove, notes_replace; every other tool 0). The MCP process reserves them
+ * in its own limits before it forwards a call to `serve` (whose core then reserves them in its per-token limits).
+ */
+export function destructiveItems(tool: string, args: unknown): number {
+  const a = (args ?? {}) as Record<string, unknown>;
+  const len = (k: string) => (Array.isArray(a[k]) ? (a[k] as unknown[]).length : 0);
+  switch (tool) {
+    case "notes_replace":
+      return len("items");
+    case "contacts_remove":
+      return len("contactIds");
+    case "prospects_merge":
+      return a.dryRun === true ? 0 : len("items");
+    case "prospects_trash":
+      return len("ids");
+    default:
+      return 0;
+  }
+}
+
 // ---------------------------------------------------------------- the catalogue
 
 /** §8.2, in `tools/list` order (after the read tools). */

@@ -2879,7 +2879,7 @@ non-egress call, non-empty `args` on an egress call, a consent for another tool)
 **Tests** (`test/server/agent-route.test.ts` in-process, `test/server/agent-process.test.ts` built dist; the kit
 `test/testkit/serve.ts` starts a real serve in-process and writes `server.json` as main.ts does)
 
-- **T-RTE-03** auth matrix — no token, wrong token, `Basic`, the launch token as bearer, `Origin` (own and foreign),
+- **T-RTE-03** auth matrix — no token, wrong token, a non-`Bearer` scheme, the launch token as bearer, `Origin` (own and foreign),
   `Cookie`, `Sec-Fetch-Site`, missing / wrong custom header, the browser session cookie + CSRF (with and without the
   token), `GET` → 401 / 403 with the standard error body and no `Access-Control-*` header; `text/plain` → 415; a CORS
   preflight → 403 without CORS headers; nothing ran (prospect count, no `agent.call` line); the agent token on
@@ -2957,4 +2957,170 @@ plan and fingerprint (`plan` / `fingerprint` = serve's recompute), egress withou
 token not registered with the redactor, `WAITED_MODES` empty, no agent block in `server.json` — each failed a named
 T-RTE test (agent-route, agent-process).
 
-**Verification** — see the end of MS22c (both milestones were verified on the same tree).
+**Verification** (the MS22b commit alone, in a scratch worktree): `biome check .` clean (278 files), both `tsc
+--noEmit` clean, `vitest run` **742 passed + 4 skipped** (66 files; MS22a: 731 + 4). The full gate is at the end of
+MS22c.
+
+## MS22c — (A06) MCP router
+
+Spec: A06 §2, §4, §5, §6, §8 (T-RTE-01, -02, -05, -06, -07 MCP half, -08, -10), §10 (D064, D066, D067, D069). Branch
+`feat/mcp-route-serve`. No new dependency. Rings unchanged: `src/mcp` reaches `src/agent` and `src/app` (allowed since
+MS22a); the lock file is read through `app/lock` (`instanceLockHolder`) and `server.json` through `app/server-info`,
+so the shell imports no adapter.
+
+**What was built**
+
+- **`src/mcp/router.ts` (`Router`, one per shell, `shell.router`).** `server.ts` now calls `shell.router.run(spec,
+  rawArgs, parsedArgs, ctx)` after its existing checks (call-rate cap, batch cap, schema); a forwarded call's envelope
+  goes through `envelopeResult` (mcp/envelope: the same structuredContent / text block, redacted again by this
+  process) and the same output-schema check as a local one.
+  - *Target* (`target()`): the instance lock is held by a live pid in mode `serve` AND `server.json` names that pid
+    with an `agent` block → `{pid, port, token, version}`; an agent block with another `rpc` → `config_error`
+    "customer-finder serve (pid N) runs version X (agent protocol R), this MCP server runs Y (agent protocol 1) —
+    restart one of them" (nothing runs). Anything else (no lock, a non-serve holder, no or stale `server.json`, a pid
+    mismatch, no agent block) → run locally, i.e. A05 unchanged (a serve holder without a usable agent block is the
+    A05 `operation_busy`).
+  - *Reads* (D069): every read tool runs on the local read-only App, no route request — except `operation_get` of a
+    remote handle (below).
+  - *Writes*: forwarded with `args` as the client sent them (a relative `csv_import` path made absolute first, so serve
+    opens the same file). Locally, when the write slot fails `operation_busy` with holder mode `serve` (serve took the
+    lock after the router looked), the router looks again and forwards.
+  - *Fallback* (§2): a forward whose TCP connection was never established (`NotConnectedError`, e.g.
+    `ECONNREFUSED`) is retried ONCE locally through the write slot; if that local attempt is itself the second try (busy →
+    forward → no connection), the busy error is the answer. A failure after connecting is an `internal` error naming
+    serve's pid (no answer in time: `timeout`) — never a local re-run (the call may have run in serve).
+- **`src/mcp/agent-client.ts`** — the only `src/mcp` module with a network import: `node:http` to `127.0.0.1:<port>`
+  (an agent of its own, `agent: false`), headers exactly `Host`, `Authorization: Bearer`, `X-Customer-Finder-Agent: 1`,
+  `Content-Type: application/json`, `Content-Length`; the answer is capped at 16 MiB and validated against the wire
+  schema; a non-200 answer → `CallRefusedError` (a `ServiceError` of the body's kind — nothing ran); the MCP call's
+  abort signal destroys the request (→ `cancelled`), which serve sees as its request's abort.
+- **Egress split** (A06 §5, `src/agent/egress-tools.ts` since MS22b): the router runs `prepareEgress` here, always —
+  the plan-token check (`not_found` / wrong tool), the local drift check, the consent gate (`ask` → the MRTR round of
+  A05 unchanged; a client that cannot ask → `NO_ELICITATION_MESSAGE`; `allow` skips) — then, when routed, takes the
+  token (single use) and forwards `consent {request, plan, planFingerprint, followUp?}` with `args: {}` and the call's
+  `waitMs`. Plan tokens and the human's answer never leave this process. The token is put back
+  (`PlanTokenStore.restore`, new) when serve did not use it: no connection (and then the one local retry), a call-level
+  refusal (`CallRefusedError`, e.g. a version skew), or `planSpent: false` (serve refused before starting anything —
+  e.g. the prospect is gone there); an expired entry stays gone.
+- **§7.3 follow-up over the route.** When serve answers `followUp {tool, request, planFingerprint, message}`, the router
+  mints this process's own follow-up plan token from the plan record it forwarded (kept on the remote handle;
+  `{...record, followUp: {message}}`, minted once per handle) and then does what A05 §7.3 says: `ask` + a client that
+  can ask → `egressConsentRequest` (the second consent round in the same call, A05's text); otherwise
+  `followUpPlanToken` in the result (also on a later `operation_get` of that handle — the same token). The confirmed
+  re-run is forwarded with `consent.followUp: true`; serve's drift check and the follow-up skip of the size guard are
+  the core's.
+- **Remote operation handles** (`src/mcp/operations.ts`): the MCP `OperationTable` extends the agent one with
+  `recordRemote` / `remote` (`{operationId, kind, target, record?, followUpToken?}`, ≤ `MAX_REMOTE` 200, oldest
+  dropped). A routed call that started an operation (`operation.started`) records it. `operation_get` /
+  `operation_cancel` of a remote id are forwarded to the serve that ran it (serve long-polls ≤ `waitMs`; the progress
+  events serve saw are relayed through the call's `progress` sink → `notifications/progress` when the request has a
+  `progressToken`); if that serve is gone (no target, another pid, or another agent token = a restart) or the
+  connection fails → `not_found` "Unknown operation handle: the server that ran this operation has stopped".
+  `operation_cancel` of an unknown id is routed like a write (serve's table is shared by its MCP clients);
+  `operation_get` of an unknown id stays local (`not_found`). Cancelling the MCP call that started a routed operation
+  aborts the HTTP request; serve's request signal cancels the operation (the core's cancel-on-abort).
+- **Limits** (D067): this process's call-rate cap counts every call at entry (as in A05); a forwarded destructive call
+  first reserves its items in this process's cap (`destructiveItems`, new export of agent/write-tools: what the tool's
+  batch would reserve) — a refusal sends nothing — and keeps only the items that succeeded; serve then applies its
+  per-token caps (MS22b).
+
+**Tests** (`test/mcp/route.test.ts`: an in-process MCP shell over the SDK's in-memory pair and a real serve
+in-process on the same data dir, `test/testkit/serve.ts`; `test/mcp/route-contract.test.ts`: built dist children)
+
+- **T-RTE-01** — the 19-tool write sequence (`everyWriteCall`) with serve running: every call ok, serve's `agent.call`
+  log is exactly that sequence (= the 19 write tools), `router.forwarded` the same, the MCP write slot opened 0 times,
+  the lock stays serve's; `GET /api/v1/prospects/:id` (serve's web API) shows the agent's prospect, contact and draft
+  as `createdVia: "agent"` and the appended note; the CSV import is serve's operation and a remote handle here; the
+  export file landed in the data dir. All 13 read tools (incl. `plan` and an unknown `operation_get`): zero route
+  requests, slot 0 opens, `app_status` reports the lock held by `serve`. All 5 egress tools in `allow` mode: each
+  operation exists in serve's OperationManager, is a remote handle here and not a local one; one Nominatim dispatch.
+- **T-RTE-02** — no serve: the write slot opens per call, nothing forwarded; a stale `server.json` (dead pid, closed
+  port, no lock) changes nothing; a live `serve` holder whose `server.json` names another pid or has no agent block →
+  the A05 `operation_busy` (`details {pid, mode: "serve"}`), nothing forwarded.
+- **T-RTE-05** — `ask`: one elicitation, asked while the Nominatim spy had 0 requests, then exactly one `/search` in
+  serve; the token is spent (`not_found` on reuse); slot 0 opens. Declined → `cancelled` "Declined — nothing was
+  sent", nothing forwarded, nothing dispatched. Drift: `allow` + serve's endpoint changed after the plan → `conflict`
+  "The plan changed — plan again … Nothing was sent." from serve (`agent.call ok:false kind:conflict`), zero
+  dispatches, token spent; `ask` + serve's `network.contact` changed while the human was asked → `conflict` naming
+  `network.contact`, zero dispatches. `planSpent: false` (prospect purged in serve after `contacts_find` was planned)
+  → `not_found`, no operation in serve, the token still valid here. `waitMs: 0` → a running handle (remote);
+  `operation_get` (forwarded, `waitMs` 20 s) → `succeeded` with attribution, the `done` progress event relayed to
+  `onprogress`. `operation_cancel` forwarded → `cancelled` in serve; aborting the MCP call that started a geocode →
+  the call rejects and serve's host shows both operations `cancelled`. §7.3 (a HEAD of 2 000 000 bytes over a
+  1 000 000 limit, MockFileHost on the spy): `ask` → two elicitations (the second with A05's size text), HEAD ×2,
+  GET ×1, `succeeded`, two `osm_import` calls in serve; `allow` → `needs_confirmation` with a `followUpPlanToken`
+  minted here (the same on a forwarded `operation_get`), refused by another tool, accepted once by `osm_import` →
+  `succeeded`, GET ×1, then spent.
+- **T-RTE-06** — serve stopped between calls (`server.json` removed) → the next write runs locally (slot 1 open), the
+  routed remote handle → `not_found` with the "has stopped" message (get and cancel), both notes present; a serve
+  holder alive at decision time but gone when the slot opens (connection refused) → one local retry succeeds; a holder
+  that stays alive with a dead port → the busy error after the one retry, and for egress the plan token is put back
+  (`peek` still works) with zero dispatches; the lock free when the router looked, then serve took it (slot busy) →
+  looks again and forwards (serve wrote the note).
+- **T-RTE-07** (MCP half) — an agent block with `rpc: 2` / version 2.0.0 → `config_error` exit 3 with both versions
+  and protocols, nothing forwarded, slot 0, nothing written; a serve answering for app version `9.9.9-skew` → its
+  `config_error` is the tool error for a write and for `geocode` (the plan token stays valid), nothing ran in serve,
+  zero dispatches.
+- **T-RTE-08** — two MCP processes (two shells, one data dir) routing to one serve: 3 × 50 `notes_replace` items from
+  the first and 50 from the second fill serve's per-token 200; the second's next 50 → `validation` with
+  `DESTRUCTIVE_MESSAGE` and `details.limit` 200 from serve, although that process has used only 50 of its own cap
+  (its refused reservation was given back: 50, the first's 150, serve's host 200); a third process whose own cap is
+  nearly spent is refused locally, nothing forwarded.
+- **T-RTE-10** (`route-contract.test.ts`) — the built `serve --no-open` child and the built stdio MCP child (SDK
+  client pinned to 2026-07-28, form elicitation) on one temp data dir with the file secret backend and a 127.0.0.1
+  Nominatim stub: `prospects_list` local; `contacts_add`, `outreach_save` in serve; `plan` (local) shows the stub's
+  host; `geocode` → the consent asked with 0 stub requests, then exactly one stub request with the configured contact
+  in its User-Agent, `succeeded`; serve's log is exactly `contacts_add, outreach_save, geocode`; a declined second
+  geocode sends and forwards nothing; serve's `GET /api/v1/prospects/:id` shows the contact and draft
+  `createdVia: "agent"`; SIGTERM serve (exit 0) → the next `notes_append` runs locally and `prospects_get` reads it;
+  the MCP child's stderr is its one start line and holds no token.
+
+**Changed existing test (an intended A06 change).** T-MCP-02 (`test/mcp/egress.test.ts`, "src/mcp imports no network
+module") now allows exactly one exception — `node:http` in `src/mcp/agent-client.ts` — and asserts that file dials
+only `127.0.0.1` (two `host:` occurrences: `"127.0.0.1"` and `` `127.0.0.1:${target.port}` ``; no `https`, no
+`fetch`). Every other assertion of the test is unchanged; no other existing test changed.
+
+**Interpretations**
+
+1. *undici vs. node:http.* The MCP ring may not import undici (the adapter's dependency); `node:http` keeps the
+   change to one file and one T-MCP-02 exception, no ring rule change.
+2. *Which reads route.* Only `operation_get` of a handle this process recorded as remote; the plain read path never
+   reads `server.json`. `operation_cancel` is a write tool (A05) and so is routed for unknown handles too — a cancel
+   of another MCP client's routed operation works while serve runs.
+3. *Fallback scope.* "Retry once locally" applies only when the connection was never established; any failure after
+   that (serve crashed mid-call, malformed answer) is an `internal` error, because the call may have run in serve.
+4. *Consent fields and plan-token custody* — as in MS22b interpretations 1, 2, 7: the forwarded `consent` carries the
+   plan the human saw; the token is taken before the forward and restored when serve provably did not use it.
+5. *Follow-up token minting.* The follow-up token is minted from the plan record this process forwarded (not from
+   serve's `request`), bound to the same tool, once per handle; serve's re-run recomputes the plan and drift-checks it
+   as for any routed egress call.
+6. *Busy→forward and limits.* After a local busy → forward, the forward is the call's single retry (no second local
+   attempt). The MCP-side destructive reservation is settled with the forwarded batch's `succeeded`.
+7. *Version skew* is reported, never worked around: a block with another `rpc` is refused before any request; a same-
+   `rpc` serve of another app version refuses at its handshake and that `config_error` is returned unchanged.
+
+**Files.** New: `src/mcp/{router,agent-client}.ts`, `test/mcp/{route,route-contract}.test.ts`. Changed:
+`src/mcp/{server,shell,operations,tokens,envelope}.ts`, `src/agent/write-tools.ts` (`destructiveItems`),
+`test/mcp/egress.test.ts` (T-MCP-02, above), this log.
+
+**Mutation check** (25 mutants over MS22b + MS22c, each file restored and its SHA-256 verified, all killed — the
+MS22c ones): reads forwarded, no MCP-side destructive reservation, no restore on `planSpent: false` / on a refused
+call, no pid match with `server.json`, no local retry, no look-again after busy, no second consent round, remote
+operations not forwarded, the client sending an `Origin` header, the plan token not taken before forwarding — each
+failed a named T-RTE test in `test/mcp/route.test.ts`.
+
+**Verification** (this tree): `pnpm check` — `biome check .` clean (282 files), both `tsc --noEmit` clean,
+`vitest run` **762 passed + 4 skipped** (68 files; MS22b: 742 + 4; MS22a: 731 + 4). `pnpm build` ok (`dist/agent/
+{rpc,rpc-host}.js`, `dist/mcp/{router,agent-client}.js`, `dist/server/routes/agent.js`). `node scripts/install-check.mjs`
+PASS (packed tarball, no lifecycle scripts, `--version`, MCP over both eras with 37 tools, serve launch + session).
+
+**Left for MS22d / residual risks**
+
+- MS22d (A06 §9 table: README lock section, privacy, architecture, CHANGELOG, independent review, OS matrix,
+  smoke with Claude Code) is not part of this work.
+- The route trusts any local process that can read `server.json` (0600 in the 0700 data dir) — by design (D065).
+- A forward that fails after connecting returns `internal` without retrying; the call may or may not have run in
+  serve (the user sees serve's pid in the message).
+- Progress from serve is relayed in one batch with the answer (no streaming), so long waits see their progress at the
+  end of each `waitMs` window.
+- Remote handles are capped at 200 per MCP process; an evicted handle answers `not_found` like an unknown one.

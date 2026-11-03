@@ -24,6 +24,8 @@
 //   through the shared write slot, before any read App opens — parallel first calls never contend with this process's
 //   own lock, and a read on an older schema works.
 // - **Shutdown** (§3, spec-R159 parity): running operations cancelled, every App closed, the lock released.
+// - **Routing** (A06, D064 / D069): `router` (router.ts) decides per call whether a write or egress call runs here or
+//   in a running `serve` (its agent route); reads always run here.
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { createRequestStateCodec, type RequestStateCodec } from "@modelcontextprotocol/server";
@@ -42,6 +44,7 @@ import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { Redactor } from "../domain/redact/index.js";
 import { McpLimits } from "./limits.js";
 import { OperationTable } from "./operations.js";
+import { Router } from "./router.js";
 import { SHUTTING_DOWN_MESSAGE, type WriteLease, WriteSlot } from "./slot.js";
 import { PlanTokenStore } from "./tokens.js";
 
@@ -84,6 +87,8 @@ export class McpShell implements AgentAccess {
   readonly operations: OperationTable;
   /** Review R2: the adapter state every App of this process shares. */
   readonly shared: AppShared = createAppShared();
+  /** A06: where each write / egress call runs (here, or in a running `serve`). */
+  readonly router: Router;
   readonly #reads = new Set<App>();
   #closed = false;
   /** Review R7: the database exists at the current schema (checked once; a write open also proves it). */
@@ -99,6 +104,7 @@ export class McpShell implements AgentAccess {
     this.limits = new McpLimits(now);
     this.operations = new OperationTable(now);
     this.planTokens = new PlanTokenStore(now);
+    this.router = new Router(this);
     // a per-process 256-bit key: a consent answer verifies only in the process (and within the 600 s) that asked
     this.consent = createRequestStateCodec<ConsentState>({
       key: randomBytes(32),

@@ -6,7 +6,9 @@
 //   written as `\u003c` — valid JSON that parses to the identical object, and no fetched text can close the block
 //   (§11 T1, T-MCP-09);
 // - the redaction choke point (spec-R265): every string of `structuredContent` (keys included) and the final text go
-//   through the redactor, for successes and errors alike (T-MCP-10).
+//   through the redactor, for successes and errors alike (T-MCP-10);
+// - A06: a call routed to `serve` comes back as a ready envelope (redacted there); `envelopeResult` wraps it the same
+//   way, through this process's redactor again.
 import type { CallToolResult } from "@modelcontextprotocol/server";
 import { errorEnvelope, type OkPayload, okEnvelope, redactDeep } from "../agent/envelope.js";
 import type { Redactor } from "../domain/redact/index.js";
@@ -45,4 +47,9 @@ export function errorResult(
   opts: { operationId?: string } = {},
 ): CallToolResult {
   return result(tool, errorEnvelope(e, opts), true, redactor);
+}
+
+/** A06 §5: an envelope built by `serve` for a routed call (redacted there), wrapped and redacted again here. */
+export function envelopeResult(tool: string, envelope: Record<string, unknown>, redactor: Redactor): CallToolResult {
+  return result(tool, envelope, envelope.ok !== true, redactor);
 }

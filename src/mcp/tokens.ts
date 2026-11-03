@@ -7,7 +7,8 @@
 //   `peek()`s it, so asking the human does not consume it);
 // - **tool binding**: a token minted for `geocode` is unknown to `discover` (§6: `not_found`, "plan again").
 // The store is the MCP process's `AgentPlans` (A06 D066); what a token binds (`PlanRecord`) and the drift check
-// (`planDrift`) are the tool core's (agent/plan).
+// (`planDrift`) are the tool core's (agent/plan). Plan tokens never leave this process (A06 §5): a routed egress call
+// forwards the approved plan, not its token.
 import { randomBytes } from "node:crypto";
 import {
   type AgentPlans,
@@ -86,6 +87,16 @@ export class PlanTokenStore implements AgentPlans {
   /** Drops a token (declined consent, a drifted plan). Idempotent. */
   discard(token: string): void {
     this.#entries.delete(token);
+  }
+
+  /**
+   * A06 §2 / §5: puts a taken entry back under its own token — the router took it before forwarding the execution to
+   * `serve`, and `serve` did not use it (it was not reachable, or refused before starting anything), so the token
+   * stays valid exactly as for a local call. An entry that expired meanwhile stays gone.
+   */
+  restore(entry: PlanTokenEntry): void {
+    if (entry.expiresAt <= this.#now()) return;
+    this.#entries.set(entry.token, entry);
   }
 
   #prune(): void {

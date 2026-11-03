@@ -86,9 +86,11 @@ describe("MS21b MCP: no network on the read side", () => {
     expect(opened).toEqual([]);
   });
 
-  it("T-MCP-02 (static) src/mcp imports no network module; stdio is the only transport", () => {
+  it("T-MCP-02 (static) src/mcp imports no network module (A06: node:http in agent-client.ts only, to 127.0.0.1); stdio is the only transport", () => {
     const dir = path.join(ROOT, "src/mcp");
     const NETWORK = /^(node:)?(net|http|https|http2|dgram|tls|dns)(\/|$)/;
+    // A06 (D064): the router's client of serve's agent route — node:http, to the loopback listener only
+    const ROUTE_CLIENT = "agent-client.ts";
     const files = readdirSync(dir).filter((f) => f.endsWith(".ts"));
     expect(files).toEqual(
       expect.arrayContaining(["main.ts", "run.ts", "server.ts", "shell.ts", "slot.ts", "envelope.ts", "tools.ts"]),
@@ -98,6 +100,7 @@ describe("MS21b MCP: no network on the read side", () => {
       const src = readFileSync(path.join(dir, f), "utf8");
       for (const i of extractImports(src)) {
         seen.add(i.specifier);
+        if (f === ROUTE_CLIENT && i.specifier === "node:http") continue;
         expect(NETWORK.test(i.specifier), `${f}: ${i.specifier}`).toBe(false);
         // the SDK's HTTP transports are not used (stdio only, §3)
         expect(i.specifier, f).not.toMatch(/@modelcontextprotocol\/server\/(streamable|sse|http|express|hono)/i);
@@ -105,6 +108,13 @@ describe("MS21b MCP: no network on the read side", () => {
       expect(src, f).not.toMatch(/createMcpHandler|StreamableHTTP|SSEServerTransport/);
     }
     expect(seen).toContain("@modelcontextprotocol/server/stdio");
+    // the route client dials 127.0.0.1 and nothing else (no host from outside the file)
+    const client = readFileSync(path.join(dir, ROUTE_CLIENT), "utf8");
+    const hosts = [...client.matchAll(/\bhost: ([^,\n]+)/g)].map((m) => m[1]);
+    expect(hosts).toHaveLength(2);
+    expect(hosts[0]).toBe('"127.0.0.1"');
+    expect(hosts[1]).toMatch(/^`127\.0\.0\.1:\$\{target\.port\}`$/);
+    expect(client).not.toMatch(/https|globalThis\.fetch|\bfetch\(/);
   });
 
   it("T-MCP-13 every read tool under a disallow-all dispatcher and a resolver spy: zero egress", async () => {

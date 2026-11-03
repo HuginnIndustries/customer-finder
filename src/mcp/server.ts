@@ -18,7 +18,10 @@
 //   `requestState` with the shell's HMAC codec (`ServerOptions.requestState.verify`: tampered / expired → JSON-RPC
 //   -32602); the client's form elicitation capability is read per request on 2026-07-28 (the `_meta` envelope) and
 //   from `initialize` on 2025-era connections — the same views the SDK's own capability gate uses;
-//   `notifications/progress` only for a request with a `progressToken`.
+//   `notifications/progress` only for a request with a `progressToken`;
+// - (A06) after the checks above (this process's call-rate cap, the batch cap, the schema) the shell's router runs the
+//   call — locally, or forwarded to a running `serve` (mcp/router); a forwarded call's envelope is wrapped like a
+//   local one and checked against the same output schema.
 import {
   type CallToolResult,
   CLIENT_CAPABILITIES_META_KEY,
@@ -37,7 +40,8 @@ import type { AppTestHooks } from "../app/container.js";
 import type { EgressMode } from "../domain/model/index.js";
 import type { ProgressEvent } from "../services/operations/index.js";
 import { consentRound } from "./consent.js";
-import { errorResult, okResult } from "./envelope.js";
+import { envelopeResult, errorResult, okResult } from "./envelope.js";
+import { isForwarded } from "./router.js";
 import { listedInput, listedOutput } from "./schemas.js";
 import { McpShell } from "./shell.js";
 import { agentContext, type RequestContext } from "./tools.js";
@@ -137,22 +141,27 @@ function register(server: McpServer, spec: ToolSpec, shell: McpShell, era: "mode
       if (!parsed.success) return errorResult(spec.name, argumentError(spec.name, parsed.error), shell.redactor);
       let res: CallToolResult;
       try {
-        const out = await spec.run(
+        // A06: the router runs the call here or forwards it to a running serve
+        const out = await shell.router.run(
+          spec,
+          args ?? {},
           parsed.data as z.output<typeof spec.input>,
           agentContext(shell, era, ctx.mcpReq.signal, requestContext(server, ctx, era)),
         );
         // MS21d: a consent request goes out as an MRTR round (the consent elicitation), the SDK's InputRequiredResult
         if (isNeedsConsent(out)) return await consentRound(shell, out.needsConsent);
-        res = okResult(
-          spec.name,
-          {
-            data: out.data,
-            untrusted: out.untrusted ?? spec.untrusted,
-            ...(out.attribution ? { attribution: out.attribution } : {}),
-            ...(out.warnings ? { warnings: out.warnings } : {}),
-          },
-          shell.redactor,
-        );
+        if (isForwarded(out)) res = envelopeResult(spec.name, out.forwarded, shell.redactor);
+        else
+          res = okResult(
+            spec.name,
+            {
+              data: out.data,
+              untrusted: out.untrusted ?? spec.untrusted,
+              ...(out.attribution ? { attribution: out.attribution } : {}),
+              ...(out.warnings ? { warnings: out.warnings } : {}),
+            },
+            shell.redactor,
+          );
       } catch (e) {
         return errorResult(spec.name, e, shell.redactor);
       }
