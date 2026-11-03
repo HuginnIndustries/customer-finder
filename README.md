@@ -112,10 +112,10 @@ attribution and redaction. The server talks to the agent over stdio only (no net
 clients and 2025-era (`initialize`) clients. Every result comes back marked as untrusted data, and rows the agent
 writes show "Added by an agent" in the web UI.
 
-**Network requests need a plan and your consent.** Read and local-write tools never touch the network. Five egress
-tools (`geocode`, `discover`, `contacts_find`, `datasets_import`, `osm_import`) run only with a token from the `plan`
-tool. A plan lists every host, what that host receives and the request cap, and its token is single-use and lasts 10
-minutes. The `--egress` option decides who approves each egress call:
+**Network requests need a plan and your consent.** Read and local-write tools never send anything off your machine.
+Five egress tools (`geocode`, `discover`, `contacts_find`, `datasets_import`, `osm_import`) run only with a token from
+the `plan` tool. A plan lists every host, what that host receives and the request cap, and its token is single-use and
+lasts 10 minutes. The `--egress` option decides who approves each egress call:
 
 | `--egress` | Egress calls |
 |---|---|
@@ -123,9 +123,17 @@ minutes. The `--egress` option decides who approves each egress call:
 | `allow` | You consent in advance when you configure the server: a valid plan token is enough, and your client's own tool approval is the only prompt |
 | `off` | The egress tools are not offered; `plan` still works |
 
-**One writer at a time.** The server takes the data-directory lock only for the length of each write call. While
-`customer-finder serve` or a CLI write command holds the lock, write tools are refused as busy (exit code 4, naming
-the holder). Read tools keep working. Stop the web app when you want the agent to write.
+**Next to the web app.** When the web app is not running, the MCP server takes the data-directory lock only for the
+length of each write call. While `customer-finder serve` runs, the agent's write and egress tools run inside the web
+app's process instead, over its local `127.0.0.1` listener, so you and the agent can both write and the web app shows
+the agent's changes on its next refresh. Read tools always run locally, and consent still happens in your client
+(details: [`docs/privacy.md`](docs/privacy.md#the-local-agent-route-while-serve-runs)).
+
+- CLI write commands still fail as busy (exit code 4, naming the holder) while `serve` runs, and an agent write fails
+  as busy while a CLI write is running.
+- If you start `serve` while an agent or CLI write is in flight, it waits up to 10 s for that write to finish.
+- The MCP server and `serve` must be the same version. Otherwise write tools fail with an error naming both versions:
+  restart one of them.
 
 **Claude Code:**
 

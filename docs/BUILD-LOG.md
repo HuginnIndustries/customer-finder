@@ -3124,3 +3124,57 @@ PASS (packed tarball, no lifecycle scripts, `--version`, MCP over both eras with
 - Progress from serve is relayed in one batch with the answer (no streaming), so long waits see their progress at the
   end of each `waitMs` window.
 - Remote handles are capped at 200 per MCP process; an evicted handle answers `not_found` like an unknown one.
+
+## MS22d — (A06) docs
+
+Spec: A06 §1, §9 (MS22d row), §11 (new). Branch `feat/mcp-route-serve`. Docs only: no file under `src/` or `test/`
+changed, and `docs/decisions/DECISIONS.md` is unchanged (D064–D070 stand as approved).
+
+**What changed**
+
+- `README.md`, "Use it from an AI agent (MCP)": the "One writer at a time" paragraph is replaced by "Next to the web
+  app": without `serve` the lock is taken per write call; with `serve` running, write and egress tools run in `serve`
+  over its `127.0.0.1` listener while reads stay local and consent stays in the client; CLI writes still fail busy
+  while `serve` runs (and an agent write fails busy during a CLI write); `serve` waits ≤ 10 s at start for an MCP / CLI
+  write in flight; MCP and `serve` must be the same version (an error naming both). "Read and local-write tools never
+  touch the network" became "never send anything off your machine" (they now reach `serve` on loopback).
+- `docs/privacy.md`, MCP section: the "No network listener" bullet names the one connection of the MCP server's own
+  (a running `serve` on `127.0.0.1`); new subsection "The local agent route (while `serve` runs)" — local only and no
+  new egress (an egress request leaves from `serve` instead, to the planned hosts only); the per-launch 256-bit token
+  in `server.json` (`0600`, in the `0700` directory, removed on exit, a crash leftover ignored), never logged or
+  returned; why browsers cannot use the route; same-user trust equal to the CLI; consent still in the MCP client and
+  `serve` re-checks the plan; the version refusal; what `serve` logs. "Turning things off" notes that the route
+  exists only while `serve` runs. It is a `###` subsection, so T-REL-03's MCP-section slice still includes it.
+- `docs/architecture.md`: a note under the overview diagram; the rings (`src/app/server-info.ts`; the agent ring's
+  two hosts and its new files `limits.ts`, `operation-table.ts`, `rpc.ts`, `rpc-host.ts`; mcp's `router.ts` and
+  `agent-client.ts`, its one `node:http` import; a new **server** bullet for the `src/server/routes/agent.ts`
+  exception); the lock section (the `serve` start-up wait, no MCP lock while `serve` runs, a row for routed tools —
+  `export` and the dry runs included — and CLI writes not routed); a new section "The agent route (A06)" with the
+  router flow diagram, gate, token, handshake, consent custody, operations, limits and failures; the agent-egress
+  flow; a security-boundaries bullet for the route; `server.json`'s agent block in the data directory list.
+- `CHANGELOG.md` `[Unreleased]` (heading now names both branches): Added (agent writes while the web app runs),
+  Changed (no busy for MCP writes while `serve` runs, the start-up wait, the version rule, the `server.json` agent
+  block, the `src/agent` move), Security (the route's token and gate, serve's re-validation, re-plan, per-token caps
+  and redaction).
+- A06 spec: Status → IMPLEMENTED (MS22a–c), independent review pending; new §11 "Implementation notes" with the ten
+  build readings (the consent carries the plan; egress `args: {}`; `planSpent`; the follow-up without summary text;
+  the extra `Sec-Fetch-*` / method hardening; the `node:http` client; the local fallback only before the connection;
+  `operation_cancel` routing; serve executes in `allow` mode; the start-up wait covers `mcp` / `cli` only), three
+  further decisions (refusal vs. tool error, per token = per launch, shutdown) and the residual risks.
+
+**T-REL-03.** Its existing assertions (the egress classes and hosts; A05 ext.: the MCP section and the README's
+agent setup, including `customer-finder serve`, every tool name and the privacy anchor) pass unchanged. A06 §8 also
+lists a **T-REL-03 ext.** (privacy.md documents the agent route: local only, token in `server.json`, same-user
+trust). No such assertion exists in `test/release.test.ts` yet, and this docs-only milestone does not add one. The
+new subsection contains the phrases such a check would look for (`127.0.0.1`, `server.json`, `0600`, "Same-user
+trust", "no new egress").
+
+**Verification** (this tree): `pnpm check` — `biome check .` clean (282 files; Biome does not check `docs/`), both
+`tsc --noEmit` clean, `vitest run` **762 passed + 4 skipped** (68 files; unchanged from MS22c).
+
+**Left for A06**
+
+- The independent code review (running in parallel with this milestone), the full OS matrix (CI), and the client
+  smoke test: Claude Code with `serve` running (a write visible in the web app, a consented egress call, `serve`
+  stopped mid-session → local writes).
+- The T-REL-03 ext. assertion (above), if the review wants it as a test.

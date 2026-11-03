@@ -3,7 +3,7 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — branch `feat/mcp-server` (amendment A05)
+## [Unreleased] — branches `feat/mcp-server` (amendment A05) and `feat/mcp-route-serve` (amendment A06)
 
 ### Added
 
@@ -14,6 +14,13 @@ versions follow [Semantic Versioning](https://semver.org/).
     single-use plan token from `plan` and, by default, your consent through the client (form elicitation).
   - Per-call caps and rolling limits on destructive changes; the instance lock is taken per write call only.
   - Secrets, settings, opt-ins, purges, backup / restore and import undo are not exposed.
+- **Agent writes while the web app runs** (A06): with `customer-finder serve` running, the MCP server's write and
+  egress tools run inside `serve` through a local agent route (`POST /api/v1/agent/call` on its `127.0.0.1`
+  listener), so the web app and an agent can write at the same time.
+  - The web app shows the agent's changes on its next refresh, and routed imports and other operations in its
+    progress views; `operation_get` / `operation_cancel` follow them through the route.
+  - Read tools stay on the MCP server's local read-only database connection.
+  - Plans, plan tokens and your consent stay in the MCP server; `serve` re-checks the plan before anything is sent.
 - **Field edits** of a prospect's e-mail, phone and address (with name, location, website, description and the
   rest): CLI `edit`, `PATCH /api/v1/prospects/:id`, and an edit form in the web UI with field errors.
 - **Note append:** CLI `note <id> --append`, `POST /api/v1/prospects/:id/notes/append`, "Append a note" in the web
@@ -39,6 +46,15 @@ versions follow [Semantic Versioning](https://semver.org/).
   "opened read-only". This was already done for a missing database.
 - Merge keeps a duplicate contact's notes, appended to the kept contact, and keeps its verified flag when the verified
   e-mail or phone is the one that remains. Each such fold is listed in the merge report.
+- While `serve` runs, MCP write and egress tools no longer fail as busy: they are routed to `serve` (A06). CLI write
+  commands still fail as busy while `serve` runs.
+- `serve` waits up to 10 s at start for an MCP or CLI write in flight ("waiting for customer-finder mcp (pid N) to
+  finish…") instead of failing busy at once. A running `serve` is never waited for.
+- The MCP server and `serve` must run the same version; otherwise routed calls fail with a configuration error
+  naming both versions ("restart one of them").
+- `server.json` gains an `agent` block (`token`, `rpc`, `version`).
+- Internal: the SDK-free tool core moved from `src/mcp` to a new ring `src/agent`, shared by the MCP server and the
+  agent route (no behaviour change).
 
 ### Fixed
 
@@ -54,6 +70,17 @@ versions follow [Semantic Versioning](https://semver.org/).
   - Export overwrites reset the file mode and remove a stale attribution file.
   - A fatal error releases the lock.
   - Error results are marked untrusted.
+
+### Security
+
+- Agent route (A06): a separate per-launch 256-bit agent token in `server.json` (`0600`, removed on exit), never
+  logged and registered with the redactor. The route needs that bearer token (constant-time compare) plus
+  `X-Customer-Finder-Agent: 1` and a JSON body, and refuses any request with `Origin`, `Cookie` or `Sec-Fetch-*`
+  headers. The Host allowlist, no-CORS and the 1 MiB body cap apply; more than 5 failures a minute get 429. The browser
+  session does not work on the route, and the agent token works on no other route. Same-user trust, equal to the CLI.
+- `serve` validates every routed call again, recomputes the plan on its own settings (a changed plan is refused and
+  nothing is sent), applies its own per-token rolling caps, and redacts before replying. The MCP server dials only
+  `127.0.0.1`.
 
 ## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
 

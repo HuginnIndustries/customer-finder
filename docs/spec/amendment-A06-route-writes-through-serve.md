@@ -1,6 +1,7 @@
 # Amendment A06 — Route MCP writes through a running `serve`
 
-**Status: APPROVED by the owner on 2026-11-01, with the §10 recommendations (D070). Implementation: MS22a–d.**
+**Status: IMPLEMENTED (MS22a–c), independent review pending.** Approved by the owner on 2026-11-01, with the §10
+recommendations (D070). Implementation: MS22a–c; docs: MS22d. Implementation notes: §11.
 Builds on A05 (PR #2). Decisions: **D064–D069**. New rules continue at **spec-R283**. Milestone **MS22**.
 
 ## 0. Why
@@ -174,3 +175,64 @@ All of A05's T-MCP tests must stay green unchanged after the move to `src/agent`
 2. CLI writes are not routed.
 3. Reads stay on the local read-only App.
 4. A06 goes on the stacked branch `feat/mcp-route-serve` with its own PR on top of PR #2.
+
+## 11. Implementation notes (MS22a–c)
+
+The build follows §2–§8. Where the text left room, these readings were taken; the detail, the wire format and the tests
+are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
+
+1. **The consent carries the plan.** §5 lists `consent {planFingerprint, request, followUp?}`. The drift check
+   compares the recomputed plan's destinations, request caps, what each host receives and the estimate with the plan
+   the human accepted, and the fingerprint alone does not cover those. So the consent also carries `plan` (the plan
+   the human saw, with `planToken` / `expiresAt` null). `request` is the `plan` tool's argument object, which serve
+   recomputes on its own config; serve never runs a request the MCP side computed. `followUp` is the boolean `true`.
+2. **Egress `args` are `{}`.** An egress tool's own arguments are `{planToken, waitMs}`, and plan tokens never leave
+   the MCP process. A routed egress call therefore carries `args: {}` and a top-level `waitMs` (§5). Tools whose own
+   schema has `waitMs` (`csv_import`, `operation_get`) keep it in `args`, and a top-level one is refused there.
+3. **`planSpent`.** serve's answer to an egress call says whether it used the forwarded consent (an operation started,
+   or the drift check discarded it). The MCP process takes the plan token before forwarding (single use) and puts it
+   back only when serve provably did not use it: no connection, a call-level refusal (e.g. the version check), or
+   `planSpent: false` (serve refused before anything started, e.g. the prospect is gone there). These are A05's
+   "the token stays valid" cases.
+4. **The §7.3 follow-up is sent without summary text.** serve answers a follow-up as `{tool, request,
+   planFingerprint, message}`. The MCP process builds A05's consent text itself (`consentMessage`) from the plan it
+   forwarded and serve's size `message`, and mints its own follow-up plan token from that plan, once per handle. The
+   confirmed re-run is forwarded with `followUp: true`, and serve drift-checks it like any routed egress call.
+5. **Gate hardening beyond §3.2.** `Sec-Fetch-Site` / `-Mode` / `-Dest` are refused like `Origin` (only browsers send
+   them), and any method but `POST` is refused at the gate. Every gate failure (403s included, not the 415 for a
+   wrong content type) counts toward the 5-a-minute limit. The right credentials always pass, so a local page that
+   burns the budget cannot lock the agent out.
+6. **The MCP side's client is `node:http`.** The mcp ring may not import undici (the fetch gate's dependency).
+   `node:http` keeps the change to one file, `src/mcp/agent-client.ts`, which dials only `127.0.0.1`; T-MCP-02's
+   static check has exactly that one exception, and no ring rule changed.
+7. **The local fallback applies only before the connection.** §2's "one local retry" applies only when the TCP
+   connection was never established (serve gone, `ECONNREFUSED`). A failure after connecting is an `internal` error
+   naming serve's pid, never a local re-run, because the call may have run in serve. After a local busy (serve took
+   the lock after the router looked) the router looks again and forwards; that forward is the call's single retry.
+8. **`operation_cancel` is routed like a write.** It is a write tool (A05), so with serve running it is forwarded
+   for unknown handles too: serve's operation table is shared by all its MCP clients. `operation_get` of an unknown
+   id stays local (`not_found`); only a handle this process recorded as remote (at most 200) is forwarded.
+9. **serve executes in `allow` mode.** The forwarded consent is the confirmation, and serve can never ask. The mode
+   only shapes plan warnings (not compared by the drift check) and the §7.3 second-round branch, which in serve
+   becomes the follow-up descriptor.
+10. **The start-up wait covers `mcp` and `cli` only.** A `serve` holder, a lock of unknown mode (e.g. an older
+    build's unreadable file) and any other error are not waited for. The wait prints one stderr line and, after 10 s,
+    the last busy error is the answer (exit 4, as before).
+
+Also decided in the build:
+
+- **Refusals and tool errors.** Anything that refuses the call itself (gate, body cap, handshake, schema, routing
+  rules) is an HTTP error with the standard error body, and nothing ran. Everything a tool decides is a `200` with
+  the A05 envelope, which the MCP process returns unchanged (redacted again). The version refusal is `422`
+  `config_error`; the MCP side refuses an `agent` block of another `rpc` before sending anything.
+- **Per token = per launch.** serve mints one agent token per launch, so its one `RollingLimits` is the per-token
+  cap of §5.
+- **Shutdown** keeps spec-R159's order; routed operations are serve's operations, so its `cancelAll` cancels them.
+
+Residual risks (accepted, by design or for v1):
+
+- The route trusts any local process that can read `server.json` (`0600` in the `0700` data directory), as D065
+  intends.
+- A forward that fails after connecting may or may not have run in serve; the error names serve's pid.
+- Progress from serve arrives in one batch with each answer (no streaming), at the end of each `waitMs` window.
+- An MCP process keeps at most 200 remote handles; an evicted one answers `not_found` like an unknown one.
