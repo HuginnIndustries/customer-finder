@@ -3344,3 +3344,24 @@ PASS (packed tarball, no lifecycle scripts, `--version`, MCP over both eras with
 **Left open / residual.** A same-user process that reads `server.json` can still answer the hello (same-user trust,
 D065). One hello per routed call (an extra loopback round trip; not measured). The full OS matrix (CI) and the
 Claude Code smoke with `serve` running are still open from MS22d.
+
+## MS22 — A06 client smoke with `serve` running, and CI matrix
+
+Temp `CUSTOMER_FINDER_HOME` (`~/.hermes/cache/scratch/cf-smoke/home`, file secret backend, Nominatim endpoint = a
+loopback stub on 127.0.0.1:47811 that logs every request). Built `dist` @46c9c26. `customer-finder serve --no-open`
+running: `server.json` and `instance.lock` both mode 600, `server.json` carries the `agent` block (`rpc: 1`,
+`version: 1.0.0-rc.1`). `~/.local/share/customer-finder` untouched (DB mtime 2026-10-30).
+
+| Client | Result |
+|---|---|
+| Claude Code 2.1.316, `claude -p --mcp-config … --strict-mcp-config` | `prospects_list` (local read) ok; `contacts_add`, `outreach_save` (a draft the model wrote), `notes_append` ok **while serve held the lock** — serve's log has `agent.call` lines for exactly these three tools; the web API (`GET /api/v1/prospects/3` with a browser session) shows the contact, the draft and the note, `createdVia: agent`. `plan(geocode)` ok; `geocode` → `cancelled` "Declined — nothing was sent" (non-interactive), no `agent.call geocode`, stub log empty |
+| Claude Code 2.1.316, interactive (PTY) | the consent dialog ("customer-finder wants to run geocode. Accept to allow it to send: the location text "Emporia, KS" and a User-Agent with your network.contact → 127.0.0.1:47811 … Decline: nothing is sent.") shown by the MCP process; stub empty before Accept; after Accept serve logged `agent.call geocode ok 22 ms` and the stub saw exactly one request `/search?q=Emporia%2C+KS&format=jsonv2&addressdetails=1&limit=5`; candidates returned with the ODbL attribution |
+
+The agent token occurs 0 times in serve's log. On stop, serve removed `server.json` and `instance.lock`.
+
+**CI.** Run 41568475387 (workflow_dispatch @46c9c26): all 9 jobs green — `check` on ubuntu / macos / windows × Node
+22.19.0 and 24.21.0, `install-check` on ubuntu / macos / windows.
+
+**Not exercised:** Hermes against a running serve (the routing is client-independent; Hermes was smoke-tested against
+the A05 local path); the cost of the per-call hello round trip was not measured; a serve crash mid-call (covered by
+tests only: no local retry after a connection, `internal` naming serve's pid).
