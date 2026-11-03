@@ -1,6 +1,6 @@
 # Amendment A06 — Route MCP writes through a running `serve`
 
-**Status: PROPOSED — design gate, waiting for owner approval. Nothing here is implemented.**
+**Status: APPROVED by the owner on 2026-11-01, with the §10 recommendations (D070). Implementation: MS22a–d.**
 Builds on A05 (PR #2). Decisions: **D064–D069**. New rules continue at **spec-R283**. Milestone **MS22**.
 
 ## 0. Why
@@ -168,13 +168,9 @@ All of A05's T-MCP tests must stay green unchanged after the move to `src/agent`
 | **MS22c** | MCP router: holder detection, forward, fallback, operation-handle proxying, consent and drift in the forwarded egress | T-RTE-01, -02, -05, -06, -10 |
 | **MS22d** | Docs (README lock section, privacy, architecture, CHANGELOG), BUILD-LOG, independent review, full OS matrix, smoke (Claude Code with `serve` running) | — |
 
-## 10. Open questions for the owner
+## 10. Owner rulings (2026-11-01, D070)
 
-1. **Route vs a separate socket.** I recommend the route on the existing listener (§2). The alternative is a separate
-   unix socket / Windows named pipe: more isolation, more code.
-2. **CLI writes.** Should they route through `serve` too (same route, CLI as client)? I recommend not now. The CLI
-   is the human's tool, and the web app is open at the same time.
-3. **Reads while `serve` runs.** Should reads keep using the local read-only App (recommended: no extra hop, works
-   even if the route is broken), or route too for one consistent view?
-4. **Delivery.** Should A06 go on **PR #2's branch**, or on a **stacked branch/PR** on top of it (recommended: PR #2
-   stays reviewable as is, and A06 is reviewed on its own)?
+1. A route on the existing listener, not a separate socket.
+2. CLI writes are not routed.
+3. Reads stay on the local read-only App.
+4. A06 goes on the stacked branch `feat/mcp-route-serve` with its own PR on top of PR #2.
