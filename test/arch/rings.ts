@@ -87,6 +87,11 @@ const SERVICE_BANNED_BUILTINS = new Set([
 const SERVER_PACKAGES = new Set(["hono", "@hono/node-server", "zod"]);
 /** A05 spec-M51: the MCP shell's packages — the SDK server (and its subpaths, e.g. `/stdio`) and zod (D050). */
 export const MCP_PACKAGES = new Set(["@modelcontextprotocol/server", "zod"]);
+/** A06 D066: the tool core's packages (zod only, never the SDK) and built-ins (file tools, plan fingerprint). */
+export const AGENT_PACKAGES = new Set(["zod"]);
+export const AGENT_BUILTINS = new Set(["fs", "path", "crypto"]);
+/** A06 D066: the one server file that may import the tool core (the agent RPC route, MS22b). */
+export const AGENT_ROUTE = "src/server/routes/agent.ts";
 const WEB_PACKAGES = new Set(["preact", "preact/hooks"]);
 
 const BUILTINS = new Set(builtinModules);
@@ -153,7 +158,7 @@ export function extractImports(source: string): ImportRef[] {
 
 /**
  * Module-loading forms the static check cannot follow (review A02 F5): `createRequire`, any `require(` and a
- * dynamic `import(` whose specifier is not a plain literal. Forbidden in domain, ports and services.
+ * dynamic `import(` whose specifier is not a plain literal. Forbidden in domain, ports, services and (A06 D066) agent.
  */
 export function loaderHazards(source: string): string[] {
   const code = stripComments(source);
@@ -176,6 +181,7 @@ type Ring =
   | { ring: "cli" }
   | { ring: "server" }
   | { ring: "mcp" }
+  | { ring: "agent" }
   | { ring: "web" }
   | { ring: "other" };
 
@@ -202,6 +208,8 @@ export function ringOf(file: string): Ring {
       return { ring: "server" };
     case "mcp":
       return { ring: "mcp" };
+    case "agent":
+      return { ring: "agent" };
     default:
       return { ring: "other" };
   }
@@ -224,7 +232,7 @@ export function checkRings(files: readonly SourceFile[]): Violation[] {
   const violations: Violation[] = [];
   for (const f of files) {
     const from = ringOf(f.path);
-    if (from.ring === "domain" || from.ring === "ports" || from.ring === "services") {
+    if (from.ring === "domain" || from.ring === "ports" || from.ring === "services" || from.ring === "agent") {
       for (const h of loaderHazards(f.source))
         violations.push({ file: f.path, specifier: h, rule: `${from.ring} must not load modules dynamically (${h})` });
     }
@@ -234,7 +242,7 @@ export function checkRings(files: readonly SourceFile[]): Violation[] {
       if (relative) {
         const target = path.posix.normalize(path.posix.join(path.posix.dirname(f.path), ref.specifier));
         const to = ringOf(target.replace(/\.js$/, ".ts"));
-        checkRelative(from, to, target, ref, v);
+        checkRelative(f.path, from, to, target, ref, v);
       } else {
         checkPackage(from, ref.specifier, v);
       }
@@ -243,7 +251,14 @@ export function checkRings(files: readonly SourceFile[]): Violation[] {
   return violations;
 }
 
-function checkRelative(from: Ring, to: Ring, target: string, ref: ImportRef, v: (rule: string) => void): void {
+function checkRelative(
+  file: string,
+  from: Ring,
+  to: Ring,
+  target: string,
+  ref: ImportRef,
+  v: (rule: string) => void,
+): void {
   switch (from.ring) {
     case "domain":
       if (to.ring !== "domain") v(`domain may import only domain (got ${to.ring})`);
@@ -275,11 +290,16 @@ function checkRelative(from: Ring, to: Ring, target: string, ref: ImportRef, v: 
     case "app":
       if (to.ring === "cli" || to.ring === "server" || to.ring === "mcp" || to.ring === "web")
         v(`app must not import shells (${to.ring})`);
+      // A06 D066: the tool core sits above app
+      else if (to.ring === "agent") v("app must not import agent");
       return;
     case "cli":
     case "server":
       if (to.ring === "adapters") v(`${from.ring} must not import adapters (only app constructs them)`);
-      else if (
+      // A06 D066: of the shells below mcp, only the agent route of the server runs the tool core; the CLI never does
+      else if (to.ring === "agent") {
+        if (file !== AGENT_ROUTE) v(`${from.ring} must not import agent (only ${AGENT_ROUTE} may)`);
+      } else if (
         to.ring === "web" ||
         to.ring === "mcp" ||
         (to.ring === "cli" && from.ring === "server") ||
@@ -288,13 +308,30 @@ function checkRelative(from: Ring, to: Ring, target: string, ref: ImportRef, v: 
         v(`${from.ring} must not import ${to.ring}`);
       return;
     case "mcp":
-      // A05 spec-M51: app, services, domain and ports (types only); never adapters or another shell
-      if (to.ring === "mcp" || to.ring === "app" || to.ring === "services" || to.ring === "domain") return;
+      // A05 spec-M51: app, services, domain and ports (types only); never adapters or another shell. A06 D066: and the
+      // tool core (agent)
+      if (
+        to.ring === "mcp" ||
+        to.ring === "agent" ||
+        to.ring === "app" ||
+        to.ring === "services" ||
+        to.ring === "domain"
+      )
+        return;
       if (to.ring === "ports") {
         if (!ref.typeOnly) v("mcp may import ports types only (use `import type`)");
         return;
       }
       v(`mcp must not import ${to.ring}`);
+      return;
+    case "agent":
+      // A06 D066: the SDK-free tool core — app, services, domain and ports (types only); never adapters or a shell
+      if (to.ring === "agent" || to.ring === "app" || to.ring === "services" || to.ring === "domain") return;
+      if (to.ring === "ports") {
+        if (!ref.typeOnly) v("agent may import ports types only (use `import type`)");
+        return;
+      }
+      v(`agent must not import ${to.ring}`);
       return;
     case "web":
       if (to.ring === "web") return;
@@ -344,6 +381,12 @@ function checkPackage(from: Ring, spec: string, v: (rule: string) => void): void
       return;
     case "mcp":
       if (!builtin && !MCP_PACKAGES.has(pkg)) v(`mcp may not import ${pkg}`);
+      return;
+    case "agent":
+      if (builtin) {
+        if (!AGENT_BUILTINS.has(builtinName(spec)))
+          v(`agent may import only node:fs, node:path and node:crypto among built-ins (got ${spec})`);
+      } else if (!AGENT_PACKAGES.has(pkg)) v(`agent may not import ${pkg}`);
       return;
     case "web":
       if (builtin) v("web has no node:* import");
