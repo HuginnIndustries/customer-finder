@@ -3,10 +3,11 @@
 // `Access-Control-*` header); security headers on every response, CSP on HTML, `no-store` on the API; session cookie
 // on the API and `/`; for state-changing requests the CSRF token, `Origin` and `Sec-Fetch-Site` checks and JSON-only
 // bodies (the CSV upload route is the sole exception, spec-R156).
-// A06 §3.2 (D065): the agent route (`POST /api/v1/agent/call`, server/routes/agent) is an exact-path branch after the
-// Host and OPTIONS checks: its own gate (bearer agent token, custom header, no Origin / Cookie, JSON) runs instead of
-// the session / CSRF checks, which never apply to it — and the agent token authenticates nothing else, since every
-// other path only knows the session cookie.
+// A06 §3.2 (D065): the agent route (`POST /api/v1/agent/call` and, D071, `POST /api/v1/agent/hello`,
+// server/routes/agent) is an exact-path branch after the Host and OPTIONS checks: its own gate (bearer agent token —
+// not on the hello —, custom header, no Origin / Cookie / Sec-Fetch-*, JSON) runs instead of the session / CSRF
+// checks, which never apply to it — and the agent token authenticates nothing else, since every other path only knows
+// the session cookie. D071: the answer of an authenticated call is signed with the agent token before it leaves.
 import type { Context, MiddlewareHandler } from "hono";
 import { parseCookies, SESSION_COOKIE, type Session, type SessionStore } from "./session.js";
 
@@ -30,11 +31,14 @@ export function allowedHosts(port: number): Set<string> {
 const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
 const STATE_CHANGING = (m: string) => m !== "GET" && m !== "HEAD";
 
-/** A06 §3.2: the agent route's gate (server/routes/agent), run on its exact path instead of the browser checks. */
+/** A06 §3.2: the agent route's gate (server/routes/agent), run on its exact paths instead of the browser checks. */
 export interface AgentGate {
-  readonly path: string;
+  /** The exact paths of the agent route (`/api/v1/agent/call`, `/api/v1/agent/hello`, D071). */
+  readonly paths: readonly string[];
   /** Null when the request may reach the route, else the refusal. */
   check(c: Context): Response | null;
+  /** D071: signs the answer of an authenticated call (`X-Customer-Finder-Signature`); a no-op for anything else. */
+  seal(c: Context): Promise<void>;
 }
 
 export function securityMiddleware(opts: {
@@ -56,14 +60,13 @@ export function securityMiddleware(opts: {
       return;
     }
     // A06 §3.2: the agent route — never the session / CSRF path; its gate decides
-    if (opts.agent !== undefined && path === opts.agent.path) {
+    if (opts.agent?.paths.includes(path)) {
       c.set("session", null);
       const refusal = opts.agent.check(c);
-      if (refusal) {
-        await respond(c, () => refusal);
-        return;
-      }
-      await next();
+      if (refusal) c.res = refusal;
+      else await next();
+      // D071: the answer of an authenticated call is signed (its refusals and server errors included)
+      await opts.agent.seal(c);
       decorate(c);
       return;
     }

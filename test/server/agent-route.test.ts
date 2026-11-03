@@ -6,6 +6,7 @@
 // rules (routable tools only, consent exactly for egress tools, serve re-validates arguments and caps, the drift check
 // runs on serve's own config and never trusts a forged fingerprint) and T-RTE-09 (the start-up wait, unit half with
 // injected timing). No public network: the container's MockAgent refuses every dispatch.
+import { randomBytes } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -18,6 +19,9 @@ import { CliHarness } from "../testkit/cli.js";
 import { McpHarness, stubNominatim } from "../testkit/mcp.js";
 import { type InProcessServe, logEvents, startServe } from "../testkit/serve.js";
 import { raw } from "../testkit/server.js";
+
+/** A D071 nonce (32 random bytes, base64url), made here so the test does not depend on src/agent/rpc. */
+const newNonce = () => randomBytes(32).toString("base64url");
 
 type Item = Record<string, unknown>;
 
@@ -39,6 +43,8 @@ function headers(token: string, over: Record<string, string | null> = {}): Recor
   const base: Record<string, string | null> = {
     authorization: `Bearer ${token}`,
     "x-customer-finder-agent": "1",
+    // D071: every call carries a fresh nonce (the answer's signature covers it)
+    "x-customer-finder-nonce": newNonce(),
     "content-type": "application/json",
     ...over,
   };
@@ -92,6 +98,9 @@ describe("A06 MS22b the agent route (in-process serve)", () => {
       ["a foreign Origin", { origin: "http://evil.example" }, 403, "forbidden"],
       ["Cookie present", { cookie: "x=1" }, 403, "forbidden"],
       ["Sec-Fetch-Site present", { "sec-fetch-site": "same-origin" }, 403, "forbidden"],
+      // review S9.8: each Sec-Fetch-* header on its own
+      ["Sec-Fetch-Mode present", { "sec-fetch-mode": "no-cors" }, 403, "forbidden"],
+      ["Sec-Fetch-Dest present", { "sec-fetch-dest": "empty" }, 403, "forbidden"],
       ["missing X-Customer-Finder-Agent", { "x-customer-finder-agent": null }, 403, "forbidden"],
       ["X-Customer-Finder-Agent: 0", { "x-customer-finder-agent": "0" }, 403, "forbidden"],
       [
@@ -186,10 +195,20 @@ describe("A06 MS22b the agent route (in-process serve)", () => {
     expect((await post(s, createCall(s, "Still Works"))).status).toBe(200);
     t += 60_001;
     expect((await post(s, createCall(s), wrong)).status).toBe(401);
-    // failures are logged without the token or any header value
+    // failures are logged without the token or any header value — D074 (review S4): one line per refusal class
+    // (`token`, `rate_limited`) and minute, then one summary line per class with what the window suppressed
     const refused = logEvents(s.app.paths.root, "agent.refused");
-    expect(refused.map((l) => l.status)).toEqual([401, 401, 401, 401, 401, 429, 429, 401]);
-    expect(JSON.stringify(refused)).not.toMatch(/B{43}|evil\.example/);
+    expect(refused.map((l) => [l.reason, l.status])).toEqual([
+      ["token", 401],
+      ["token", 429],
+      ["token", 401],
+    ]);
+    const suppressed = logEvents(s.app.paths.root, "agent.refused.suppressed");
+    expect(suppressed.map((l) => [l.class, l.count])).toEqual([
+      ["token", 4],
+      ["rate_limited", 1],
+    ]);
+    expect(JSON.stringify([...refused, ...suppressed])).not.toMatch(/B{43}|evil\.example/);
   });
 
   it("T-RTE-04 the agent token: registered with the redactor, in no response and no log line", async () => {
@@ -229,6 +248,8 @@ describe("A06 MS22b the agent route (in-process serve)", () => {
         kind: "config_error",
         message: `customer-finder serve (pid ${process.pid}) runs version ${s.app.version}, this MCP server runs 0.0.1-other — restart one of them`,
       }),
+      // D073: a refusal before execution says so
+      planSpent: false,
     });
     const r = await post(s, { ...createCall(s), rpc: 2, tool: "anything", args: "a future shape" });
     expect(r.status).toBe(422);
@@ -240,7 +261,7 @@ describe("A06 MS22b the agent route (in-process serve)", () => {
     expect(s.agentCalls()).toEqual([]);
   });
 
-  it("the body: routable tools only, consent exactly for egress tools, editor agent; serve re-validates arguments and caps; 1 MiB cap", async () => {
+  it("the body: routable tools only, consent exactly for egress tools, editor agent; serve re-validates arguments and caps; the route's own body cap (D072)", async () => {
     const { s } = await serve();
     const base = createCall(s);
     const refused = async (body: Item, path0: string) => {
@@ -267,9 +288,14 @@ describe("A06 MS22b the agent route (in-process serve)", () => {
       ok: false,
       error: { kind: "validation", fields: [{ path: "items" }] },
     });
-    // the body cap of every JSON route
+    // D072 (review S3): not the browser routes' 1 MiB — a 1.1 MB body reaches the tool, whose schema refuses the name
+    // (agent-route-review.test.ts: the agent cap's own 413)
     const big = await post(s, { ...base, args: { items: [{ name: "x".repeat(1_100_000) }] } });
-    expect(big.status).toBe(413);
+    expect(big.status).toBe(200);
+    expect(big.json<{ envelope: Item }>().envelope).toMatchObject({
+      ok: false,
+      error: { kind: "validation", fields: [{ path: "items.0.name" }] },
+    });
   });
 
   it("egress: serve recomputes the plan on its own config — a forged fingerprint or a stale plan is conflict, nothing sent", async () => {

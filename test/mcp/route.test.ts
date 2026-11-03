@@ -555,7 +555,8 @@ describe("A06 MS22c T-RTE-06 fallback", () => {
   it("the lock was free when the router looked, then serve took it: the write slot fails busy → look again → forward", async () => {
     const h = harness();
     const ids = await h.seed(seedPipeline);
-    const s = await serveOn(h, { serverJson: false });
+    // D071: this serve answers the hello as pid 4242 (the pid its server.json names)
+    const s = await serveOn(h, { serverJson: false, pid: 4242 });
     // serve's lock and server.json under a pid the router first sees dead, then alive
     let checks = 0;
     h.hooks.isAlive = (pid) => (pid === 4242 ? ++checks > 1 : pid === process.pid);

@@ -204,6 +204,11 @@ export class AgentRpcHost {
     return this.#version;
   }
 
+  /** serve's process id (named in the version refusal and the hello answer, D071). */
+  get pid(): number {
+    return this.#pid;
+  }
+
   /** §3.4: refuses another protocol or app version (`config_error`, both versions named) before anything is read. */
   handshake(raw: unknown): void {
     const h = AgentHandshakeSchema.safeParse(raw);
@@ -220,8 +225,11 @@ export class AgentRpcHost {
     });
   }
 
-  /** The call-level checks (an HTTP refusal, nothing runs): a routable tool, consent exactly for egress tools. */
-  #spec(call: AgentCall): ToolSpec {
+  /**
+   * The call-level checks (an HTTP refusal, nothing runs): a routable tool, consent exactly for egress tools. Public so
+   * the route runs them before execution (its refusals answer `planSpent: false`, D073); `call` runs them again.
+   */
+  admit(call: AgentCall): ToolSpec {
     const spec = ROUTABLE.get(call.tool);
     const refuse = (path: string, message: string) =>
       new ServiceError("validation", message, { fields: [{ path, message }] });
@@ -249,7 +257,7 @@ export class AgentRpcHost {
   /** Executes one forwarded call (A06 §5). Call-level refusals throw; tool errors are the envelope's. */
   async call(call: AgentCall, signal: AbortSignal): Promise<AgentCallResponse> {
     const started = performance.now();
-    const spec = this.#spec(call);
+    const spec = this.admit(call);
     const events: ProgressEvent[] = [];
     const seen: { id: string | null; started: boolean } = { id: null, started: false };
     let plans: RoutedPlans | null = null;
@@ -298,7 +306,9 @@ export class AgentRpcHost {
       res.operation = { operationId: state.operationId, kind: state.kind, status: state.status, started: seen.started };
     }
     if (followUp) res.followUp = redactDeep(followUp, redactor);
-    if (plans) res.planSpent = plans.spent;
+    // D073 (review S2): explicit on every answer — a refusal before execution (the per-token call-rate cap included,
+    // which runs before the consent is seeded) is `false`, so the MCP process keeps its plan token valid
+    res.planSpent = plans?.spent ?? false;
     const error = envelope.ok === false ? (envelope.error as { kind?: ErrorKind } | undefined) : undefined;
     this.#app.logger.info("agent.call", {
       tool: spec.name,

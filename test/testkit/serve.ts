@@ -42,16 +42,18 @@ export function logEvents(dir: string, event: string): Record<string, unknown>[]
 export async function startServe(
   dir: string,
   hooks: AppTestHooks,
-  opts: { now?: () => number; agentVersion?: string; serverJson?: boolean } = {},
+  opts: { now?: () => number; agentVersion?: string; serverJson?: boolean; pid?: number } = {},
 ): Promise<InProcessServe> {
   const app = await createApp({ dataDir: dir, access: "write", lockMode: "serve", test: hooks });
   const srv = await startServer(app, {
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.agentVersion !== undefined ? { agentVersion: opts.agentVersion } : {}),
+    // D071: the pid the hello answers for (default this process)
+    ...(opts.pid !== undefined ? { agentPid: opts.pid } : {}),
   });
   if (opts.serverJson !== false) {
     writeServerInfo(app.paths.serverJson, {
-      pid: process.pid,
+      pid: opts.pid ?? process.pid,
       port: srv.port,
       launchUrl: srv.launchUrl,
       startedAt: new Date().toISOString(),

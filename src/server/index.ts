@@ -2,6 +2,7 @@
 // launch token and session table per start (spec-R152), and stops it (open connections and SSE streams are closed).
 // A06 §3.1 (D065): each start also mints the agent route's own 256-bit token (routes/agent), registers it with the
 // App's redactor and hands it to the caller (main.ts writes it into `server.json`); no route ever returns it.
+// D071: the agent route's hello names this listener's port.
 import type { AddressInfo } from "node:net";
 import { serve } from "@hono/node-server";
 import type { App } from "../app/container.js";
@@ -32,23 +33,28 @@ export async function startServer(
     now?: () => number;
     /** Tests only: the app version the agent route answers for (a simulated version skew, T-RTE-07). */
     agentVersion?: string;
+    /** Tests only: the pid the agent route answers for (an in-process serve posing as another process, D071). */
+    agentPid?: number;
   } = {},
 ): Promise<RunningServer> {
   // A06 §3.1: the agent token — per start, redacted everywhere this App writes or answers
   const agentToken = mintAgentToken();
   app.redactor.register(agentToken);
+  let port = 0;
   const agent = new AgentEndpoint({
     app,
     token: agentToken,
+    // D071: the hello answer names the port this listener got
+    port: () => port,
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.agentVersion !== undefined ? { version: opts.agentVersion } : {}),
+    ...(opts.agentPid !== undefined ? { pid: opts.agentPid } : {}),
   });
   const sessions = new SessionStore(opts.now ? { now: opts.now } : {});
   const uploads = new UploadRegistry({ dir: app.paths.imports, ...(opts.now ? { now: opts.now } : {}) });
   // A04 F7: a long-running serve expires uploads (spec §Data directory "deleted after commit or 24 h")
   const pruner = setInterval(() => uploads.prune(), UPLOAD_PRUNE_INTERVAL_MS);
   pruner.unref();
-  let port = 0;
   const http = createHttpApp({
     app,
     sessions,
@@ -79,6 +85,8 @@ export async function startServer(
     close: () =>
       new Promise<void>((resolve) => {
         clearInterval(pruner);
+        // D074: what the refusal log suppressed in its open windows is summarised before serve stops
+        agent.refusals.flush();
         const s = server as unknown as { close(cb: () => void): void; closeAllConnections?: () => void };
         s.close(() => resolve());
         s.closeAllConnections?.();

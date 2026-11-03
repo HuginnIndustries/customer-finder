@@ -3,10 +3,12 @@
 // only sockets are 127.0.0.1.
 // - T-RTE-04: `server.json` carries the agent block `{token, rpc, version}` with mode 0600; the token is in no stdout /
 //   stderr line, no log line and no response; it rotates on restart (the old one is refused); the file is removed on
-//   exit.
+//   exit. Review S1 (D071): the child answers the hello for its own pid and port, and the MCP client's hello and
+//   signature checks pass against it.
 // - T-RTE-09: `serve` waits for an `mcp` holder of the lock (one stderr line) and starts when it is gone; a `serve`
 //   holder is not waited for (exit 4 at once).
 import { type ChildProcess, spawn } from "node:child_process";
+import { createHmac, randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
@@ -14,10 +16,14 @@ import path from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { AGENT_CALL_PATH, AGENT_RPC } from "../../src/agent/rpc.js";
 import { createApp } from "../../src/app/container.js";
+import { httpAgentClient } from "../../src/mcp/agent-client.js";
 import { type BuiltDist, buildDist } from "../testkit/build-dist.js";
 import { seedPipeline } from "../testkit/mcp.js";
 import { MemoryKeyring } from "../testkit/memory-keyring.js";
 import { StubWebServer } from "../testkit/stub-web-server.js";
+
+/** A D071 nonce (32 random bytes, base64url), made here so the test does not depend on src/agent/rpc. */
+const newNonce = () => randomBytes(32).toString("base64url");
 
 type Item = Record<string, unknown>;
 
@@ -150,7 +156,12 @@ function agentCall(port: number, token: string, body: Item) {
   return request(port, {
     method: "POST",
     path: AGENT_CALL_PATH,
-    headers: { authorization: `Bearer ${token}`, "x-customer-finder-agent": "1", "content-type": "application/json" },
+    headers: {
+      authorization: `Bearer ${token}`,
+      "x-customer-finder-agent": "1",
+      "x-customer-finder-nonce": newNonce(),
+      "content-type": "application/json",
+    },
     body: JSON.stringify(body),
   });
 }
@@ -204,10 +215,43 @@ describe.skipIf(process.platform === "win32")("A06 MS22b serve as a real process
     });
     expect(ok.status, ok.text).toBe(200);
     expect(JSON.parse(ok.text)).toMatchObject({ envelope: { ok: true, data: { succeeded: 1 } } });
+    // D071 across processes: the child proves the token for its own pid and port (the spec's HMAC, recomputed
+    // here), and the MCP side's client verifies the hello and the signed answer end to end
+    expect(info.pid).not.toBe(process.pid);
+    const nonce = newNonce();
+    const hi = await request(info.port, {
+      method: "POST",
+      path: "/api/v1/agent/hello",
+      headers: { "x-customer-finder-agent": "1", "content-type": "application/json" },
+      body: JSON.stringify({ rpc: AGENT_RPC, nonce }),
+    });
+    expect(hi.status, hi.text).toBe(200);
+    expect(JSON.parse(hi.text)).toEqual({
+      rpc: AGENT_RPC,
+      pid: info.pid,
+      port: info.port,
+      version: VERSION,
+      proof: createHmac("sha256", token)
+        .update(`cf-agent-hello\n${nonce}\n${info.pid}\n${info.port}`)
+        .digest("base64url"),
+    });
+    const viaClient = await httpAgentClient.call(
+      { pid: info.pid, port: info.port, token, version: VERSION },
+      {
+        rpc: AGENT_RPC,
+        version: VERSION,
+        tool: "notes_append",
+        args: { items: [{ id: manual, text: "through the MCP client" }] },
+        editor: "agent",
+      },
+      new AbortController().signal,
+    );
+    expect(viaClient.envelope).toMatchObject({ ok: true, data: { succeeded: 1 } });
     const refused = await agentCall(info.port, "W".repeat(43), {});
     expect(refused.status).toBe(401);
     const responses = [
       ok.text,
+      hi.text,
       refused.text,
       (await webGet(info, "/api/v1/session")).text,
       (await webGet(info, "/api/v1/config")).text,

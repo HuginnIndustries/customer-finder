@@ -91,9 +91,9 @@ async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
   return out;
 }
 
-/** Parses and validates a JSON body; an absent body is `{}`. */
-export async function readJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
-  const bytes = await readCapped(c, JSON_LIMIT);
+/** Parses and validates a JSON body; an absent body is `{}`. `limit`: the byte cap (default 1 MiB, spec-R156). */
+export async function readJson<T>(c: Context, schema: z.ZodType<T>, limit = JSON_LIMIT): Promise<T> {
+  const bytes = await readCapped(c, limit);
   let raw: unknown = {};
   if (bytes.byteLength > 0) {
     try {

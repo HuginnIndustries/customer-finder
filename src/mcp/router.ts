@@ -1,17 +1,28 @@
-// A06 D064 / D067 / D069 mcp/router — per tool call, where it runs: locally (A05, unchanged) or in a running `serve`
-// through its agent route (`POST /api/v1/agent/call`, mcp/agent-client).
+// A06 D064 / D067 / D069 / D071 mcp/router — per tool call, where it runs: locally (A05, unchanged) or in a running
+// `serve` through its agent route (`POST /api/v1/agent/call`, mcp/agent-client).
 // - **Reads stay local** (D069): every read tool runs on a local read-only App — never a route request — except
 //   `operation_get` of an operation a routed call started (below).
 // - **Write and egress tools** route when the instance lock is held by mode `serve` AND `server.json` names that live
 //   pid with an `agent` block (`target()`); an agent block of another protocol (`rpc`) is `config_error` naming both
 //   versions (nothing runs). Otherwise the call runs locally through the write slot; if the slot then fails busy
-//   because `serve` took the lock meanwhile, the router looks again and forwards.
-// - **Fallback** (§2): a forward that cannot connect (serve stopped between the decision and the call) is retried ONCE
-//   locally through the write slot; after a local busy → forward, a failed connection ends in that busy error.
+//   because `serve` took the lock meanwhile, the router looks again and forwards — D075 (review S7): while serve holds
+//   the lock but has not written `server.json` yet (it does once it listens), it looks every 100 ms for up to 2 s.
+// - **Authenticity** (D071): the client proves the listener is this data directory's serve (the hello) before the
+//   token or any argument leaves this process, and verifies the signature of every answer. A listener that cannot
+//   prove it (a stale `server.json` whose port another program took over) gets nothing: `server.json` is treated as
+//   stale — the call runs through the local write slot, which reports the lock holder honestly (busy) while the lock
+//   is still held — and one stderr line (never the token) names the port. The agent token read from `server.json` is
+//   registered with this process's redactor (review S6). The `untrusted` pointers of a forwarded answer are the union
+//   of serve's and this process's own for the tool (a peer can never shrink them).
+// - **Fallback** (§2): a forward that cannot connect (serve stopped between the decision and the call) or whose hello
+//   fails (D071, nothing but the hello sent) is retried ONCE locally through the write slot; after a local busy →
+//   forward, it ends in that busy error.
 // - **Egress** (§5): the PREPARE phase (plan-token check, consent — the MRTR round — and the local drift check) always
 //   runs here; plan tokens and the human's answer never leave this process. The approved execution is forwarded as
 //   `consent {request, plan, planFingerprint, followUp?}`; the token is taken before the forward (single use) and put
-//   back when serve did not use it (not reachable, or refused before anything started). serve runs the EXECUTE phase
+//   back ONLY (D073, review S5) when no connection was made / the hello failed (nothing sent), or when serve's
+//   signature-verified answer says `planSpent: false` — a 5xx, an unsigned or a cut-off answer keeps it spent. serve
+//   runs the EXECUTE phase
 //   (it recomputes the plan and refuses drift). A §7.3 follow-up from serve becomes a follow-up plan token minted
 //   here from the plan this process forwarded: `ask` + a client that can ask → the second consent round in the same
 //   call; else `followUpPlanToken` in the result; the confirmed re-run is forwarded with `followUp: true`.
@@ -35,6 +46,7 @@ import {
   isEgressTool,
   prepareEgress,
 } from "../agent/egress-tools.js";
+import { errorUntrusted } from "../agent/envelope.js";
 import type { PlanRecord } from "../agent/plan.js";
 import {
   AGENT_RPC,
@@ -44,6 +56,7 @@ import {
   SERVER_STOPPED_MESSAGE,
   versionMismatchMessage,
 } from "../agent/rpc.js";
+import type { ErrorBody } from "../agent/schemas.js";
 import type { ToolOutput, ToolSpec } from "../agent/tool.js";
 import { destructiveItems, WRITE_TOOLS } from "../agent/write-tools.js";
 import { instanceLockHolder } from "../app/lock.js";
@@ -56,6 +69,7 @@ import {
   httpAgentClient,
   NotConnectedError,
   type RouteTarget,
+  UnverifiedServeError,
 } from "./agent-client.js";
 import type { RemoteOperation } from "./operations.js";
 import type { McpShell } from "./shell.js";
@@ -92,6 +106,46 @@ function forwardArgs(tool: string, raw: unknown): Record<string, unknown> {
   return a;
 }
 
+/**
+ * D071 (review S1c): the forwarded envelope's `untrusted` as the union of serve's list and this process's own pointers
+ * for the tool (`spec.untrusted` for a success, `errorUntrusted` for an error) — a peer can only add to it.
+ */
+export function withOwnUntrusted(
+  envelope: Record<string, unknown>,
+  spec: Pick<ToolSpec, "untrusted">,
+): Record<string, unknown> {
+  const remote = Array.isArray(envelope.untrusted)
+    ? envelope.untrusted.filter((p): p is string => typeof p === "string")
+    : [];
+  const error = envelope.error;
+  const own =
+    envelope.ok === true
+      ? spec.untrusted
+      : error !== null && typeof error === "object"
+        ? errorUntrusted(error as ErrorBody)
+        : ["/message"];
+  return { ...envelope, untrusted: [...new Set([...remote, ...own])] };
+}
+
+/** Is `e` a forward that sent nothing but (at most) the hello (no connection, or an unverified listener)? */
+function unsent(e: unknown): e is NotConnectedError | UnverifiedServeError {
+  return e instanceof NotConnectedError || e instanceof UnverifiedServeError;
+}
+
+/** D075 (review S7): how long the router waits for serve's `server.json` after a busy by serve (injectable for tests). */
+export interface RouterOptions {
+  /** Default 2 000 ms. */
+  serveWaitMs?: number;
+  /** Default 100 ms. */
+  serveWaitStepMs?: number;
+  sleep?: (ms: number) => Promise<void>;
+  /** The one-line stderr notice of an unverified listener (default: process.stderr). */
+  log?: (line: string) => void;
+}
+
+export const SERVE_WAIT_MS = 2_000;
+export const SERVE_WAIT_STEP_MS = 100;
+
 /** `data.followUpPlanToken` set to this process's token (a copy; the envelope stays otherwise untouched). */
 function withFollowUp(envelope: Record<string, unknown>, token: string): Record<string, unknown> {
   const data = envelope.data;
@@ -102,12 +156,22 @@ function withFollowUp(envelope: Record<string, unknown>, token: string): Record<
 export class Router {
   readonly #shell: McpShell;
   readonly #client: AgentClient;
+  readonly #waitMs: number;
+  readonly #stepMs: number;
+  readonly #sleep: (ms: number) => Promise<void>;
+  readonly #log: (line: string) => void;
+  /** The listeners already reported unverified (one stderr line each). */
+  readonly #reported = new Set<string>();
   /** The last MAX_FORWARD_LOG forwarded calls by tool name, in order (tests and diagnostics; never arguments). */
   readonly forwarded: string[] = [];
 
-  constructor(shell: McpShell, client: AgentClient = httpAgentClient) {
+  constructor(shell: McpShell, client: AgentClient = httpAgentClient, o: RouterOptions = {}) {
     this.#shell = shell;
     this.#client = client;
+    this.#waitMs = o.serveWaitMs ?? SERVE_WAIT_MS;
+    this.#stepMs = o.serveWaitStepMs ?? SERVE_WAIT_STEP_MS;
+    this.#sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.#log = o.log ?? ((line) => void process.stderr.write(line));
   }
 
   /**
@@ -127,7 +191,42 @@ export class Router {
         details: { pid: info.pid, serve, mcp },
       });
     }
+    // review S6: an echo of the token anywhere in a result of this process is redacted like a key
+    this.#shell.redactor.register(info.agent.token);
     return { pid: info.pid, port: info.port, token: info.agent.token, version: info.agent.version };
+  }
+
+  /**
+   * After the local write slot failed busy: the serve to forward to, or null (the busy error stands). D075 (review
+   * S7): serve takes the lock before it listens and writes `server.json` after, so while the holder is a live `serve`
+   * and `server.json` is not written yet (missing, or still an earlier serve's) the router looks again every 100 ms
+   * for up to 2 s. A `server.json` that names the holder without an agent block is final (an older serve): no wait.
+   */
+  async #targetAfterBusy(busy: unknown, ctx: AgentContext): Promise<RouteTarget | null> {
+    if (!busyByServe(busy)) return null;
+    for (let waited = 0; ; waited += this.#stepMs) {
+      const t = this.target();
+      if (t) return t;
+      if (waited >= this.#waitMs || ctx.signal.aborted) return null;
+      const holder = instanceLockHolder(this.#shell.dataDir, this.#shell.options.test?.isAlive);
+      if (holder?.mode !== "serve") return null;
+      const info = readServerInfo(this.#shell.dataDir);
+      if (info !== null && info.pid === holder.pid && !info.agent) return null;
+      await this.#sleep(this.#stepMs);
+    }
+  }
+
+  /** D071: one stderr line per unverified listener (the port and the reason — never the token). */
+  #reportUnverified(target: RouteTarget, e: unknown): void {
+    if (!(e instanceof UnverifiedServeError)) return;
+    const key = `${target.pid}:${target.port}`;
+    if (this.#reported.has(key)) return;
+    this.#reported.add(key);
+    this.#log(
+      this.#shell.redactor.redact(
+        `customer-finder mcp: not routing to 127.0.0.1:${target.port} (server.json names serve pid ${target.pid}): ${e.reason} — treating server.json as stale\n`,
+      ),
+    );
   }
 
   /** Runs one validated tool call (`raw`: the arguments as sent, `args`: as parsed) where A06 says it runs. */
@@ -162,8 +261,8 @@ export class Router {
     try {
       return await spec.run(args as never, ctx);
     } catch (e) {
-      // serve took the lock after we looked: look again and forward
-      const again = busyByServe(e) ? this.target() : null;
+      // serve took the lock after we looked: look again (D075: wait for its server.json) and forward
+      const again = await this.#targetAfterBusy(e, ctx);
       if (again) return this.#forwardWrite(spec, raw, args, ctx, again, e);
       throw e;
     }
@@ -186,10 +285,13 @@ export class Router {
       try {
         res = await this.#call(target, this.#body(spec.name, forwardArgs(spec.name, raw)), ctx);
       } catch (e) {
-        if (!(e instanceof NotConnectedError)) throw e;
+        if (!unsent(e)) throw e;
+        // D071: an unverified listener got nothing but the hello — server.json is stale
+        this.#reportUnverified(target, e);
         // a local attempt already failed busy: that is the answer (A06 §2: one retry only)
         if (busy !== null) throw busy;
-        // serve stopped between the decision and the call: one local retry (the core reserves for itself)
+        // serve stopped between the decision and the call (or server.json is stale): one local retry (the core
+        // reserves for itself; it reports the lock holder honestly if the lock is still held)
         reservation?.settle(0);
         reservation = null;
         return await spec.run(args as never, ctx);
@@ -212,7 +314,7 @@ export class Router {
     try {
       return await executeEgress(spec.name, a, approved.planToken, ctx);
     } catch (e) {
-      const again = busyByServe(e) ? this.target() : null;
+      const again = await this.#targetAfterBusy(e, ctx);
       if (again) return this.#forwardEgress(spec, a, approved.planToken, ctx, again, e);
       throw e;
     }
@@ -243,16 +345,19 @@ export class Router {
     try {
       res = await this.#call(target, this.#body(spec.name, {}, { waitMs: a.waitMs, consent }), ctx);
     } catch (e) {
-      // serve refused the call itself (e.g. another app version): nothing ran, the token stays valid
-      if (e instanceof CallRefusedError) plans.restore(entry);
-      // after a connection the call may have run in serve: the token stays spent
-      if (!(e instanceof NotConnectedError)) throw e;
-      // nothing reached serve
-      plans.restore(entry);
-      if (busy !== null) throw busy;
-      return executeEgress(spec.name, a, token, ctx);
+      if (unsent(e)) {
+        // nothing reached serve (no connection, or an unverified listener got only the hello): the token stays valid
+        this.#reportUnverified(target, e);
+        plans.restore(entry);
+        if (busy !== null) throw busy;
+        return executeEgress(spec.name, a, token, ctx);
+      }
+      // D073 (review S5): serve's signed refusal says it did not use the plan (e.g. another app version) — the token
+      // stays valid; anything else after a connection (a 5xx, an unsigned or cut-off answer) may have run: spent
+      if (e instanceof CallRefusedError && e.planSpent === false) plans.restore(entry);
+      throw e;
     }
-    // serve did not use the plan (it refused before starting anything): the token stays valid, as locally
+    // serve did not use the plan (its signed answer says so: it refused before starting anything): valid, as locally
     if (res.planSpent === false) plans.restore(entry);
     return this.#forwarded(spec, res, target, ctx, { record, callToken: a.planToken }, null);
   }
@@ -286,7 +391,7 @@ export class Router {
     try {
       res = await this.#call(remote.target, this.#body(spec.name, forwardArgs(spec.name, raw)), ctx);
     } catch (e) {
-      if (e instanceof NotConnectedError) throw new ServiceError("not_found", SERVER_STOPPED_MESSAGE);
+      if (unsent(e)) throw new ServiceError("not_found", SERVER_STOPPED_MESSAGE);
       throw e;
     }
     return this.#forwarded(spec, res, remote.target, ctx, null, remote);
@@ -313,7 +418,8 @@ export class Router {
         ...(egress ? { record: egress.record } : {}),
       });
     }
-    let envelope = res.envelope;
+    // D071: serve's untrusted pointers can only be added to
+    let envelope: Record<string, unknown> = withOwnUntrusted(res.envelope, spec);
     if (res.followUp) {
       const op = res.operation ? (table.remote(res.operation.operationId) ?? remote) : remote;
       const token = this.#followUpToken(op, res.followUp);

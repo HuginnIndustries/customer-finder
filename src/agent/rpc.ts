@@ -1,8 +1,20 @@
-// A06 D064 / D065 / D067 agent/rpc — the agent RPC wire protocol between the MCP process and a running `serve`
-// (`POST /api/v1/agent/call` on serve's 127.0.0.1 listener). SDK- and HTTP-free: the MCP side (mcp/router,
-// mcp/agent-client) and the serve side (agent/rpc-host behind server/routes/agent) share these definitions.
+// A06 D064 / D065 / D067 / D071 agent/rpc — the agent RPC wire protocol between the MCP process and a running `serve`
+// (`POST /api/v1/agent/hello` and `POST /api/v1/agent/call` on serve's 127.0.0.1 listener). SDK- and HTTP-free: the
+// MCP side (mcp/router, mcp/agent-client) and the serve side (agent/rpc-host behind server/routes/agent) share these
+// definitions, including the two HMAC constructions of D071 (node:crypto, allowed in the agent ring).
 //
-// Request body (JSON, ≤ 1 MiB):
+// **Hello** (D071, before every forwarded call, on the connection the call then uses): the MCP process sends
+// `{rpc: 1, nonce}` (32 random bytes, base64url) with NO Authorization header and nothing else; serve answers
+// `{rpc, pid, port, version, proof}` with `proof = HMAC-SHA256(agentToken, "cf-agent-hello\n" + nonce + "\n" + pid +
+// "\n" + port)` (base64url). The MCP process checks the proof against its own copy of the token (from `server.json`)
+// and that pid and port are the ones `server.json` names; otherwise it sends nothing (a stale `server.json` whose port
+// another program now holds gets neither the token nor the arguments).
+//
+// **Response signature** (D071): every call carries a fresh nonce in `X-Customer-Finder-Nonce`; serve signs every
+// answer of an authenticated call (200 or refusal) with `X-Customer-Finder-Signature: HMAC-SHA256(agentToken,
+// "cf-agent-resp\n" + nonce + "\n" + sha256hex(body))` (base64url); the MCP process verifies it before parsing.
+//
+// Request body (JSON, ≤ AGENT_BODY_LIMIT — derived from the argument caps, see there):
 //   {rpc: 1, version: "<appVersion>", tool, args, editor: "agent", waitMs?, consent?}
 // - `rpc` / `version`: checked first; any mismatch is `config_error` naming both versions, nothing runs (§3.4).
 // - `tool`: a write tool, an egress tool or `operation_get` (reads stay in the MCP process, D069).
@@ -24,8 +36,11 @@
 // - `operation`: the operation the call started (`started: true`) or looked at, with its status.
 // - `followUp`: an oversized download that ended `needs_confirmation` — `{tool, request, planFingerprint, message}`;
 //   the MCP process mints its own follow-up plan token for it (§7.3).
-// - `planSpent` (egress): whether serve used the forwarded consent (execution started, or drift refused it). When
-//   false nothing was sent and the MCP process keeps the plan token valid, as a local call would.
+// - `planSpent`: whether serve used a forwarded consent (execution started, or drift refused it) — present on every
+//   answer (false for a call without consent). Every refusal before execution says `planSpent: false` explicitly,
+//   the HTTP refusals of the call too (`{error, planSpent: false}`). The MCP process restores its plan token only
+//   on a signature-verified `planSpent: false` (or when no connection was made); anything else keeps it spent.
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from "./operations.js";
 import { PlanRequestSchema } from "./plan.js";
@@ -34,8 +49,67 @@ import { PLAN_ACTIONS, PlanSchema } from "./schemas.js";
 /** The protocol version of the agent route (`server.json` `agent.rpc`, the body's `rpc`). */
 export const AGENT_RPC = 1;
 export const AGENT_CALL_PATH = "/api/v1/agent/call";
+/** D071: serve proves it holds the agent token before the MCP process sends anything else. */
+export const AGENT_HELLO_PATH = "/api/v1/agent/hello";
 /** The custom request header a browser page cannot send without a (refused) CORS preflight (§3.2). */
 export const AGENT_HEADER = "x-customer-finder-agent";
+/** D071: the per-call nonce the answer's signature covers. */
+export const NONCE_HEADER = "x-customer-finder-nonce";
+/** D071: the HMAC of an answer (see the header). */
+export const SIGNATURE_HEADER = "x-customer-finder-signature";
+/** A nonce: 32 random bytes, base64url (43 characters). */
+export const NONCE_PATTERN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * D072 (review S3): the body cap of `POST /api/v1/agent/call`, derived from the argument caps — the agent route must
+ * take every call that is valid locally (the browser routes keep their 1 MiB cap). The largest legal call is
+ * `outreach_save` (and `outreach_update`): 50 items × (subject 1 000 + body 50 000 + notes 10 000 + promptVersion 40
+ * characters), every character written as a 6-byte JSON escape (`\u0001`, a lone surrogate): 18 318 563 bytes of
+ * arguments (test/server/agent-body-cap.test.ts derives this from the zod schemas of every routable tool), plus the
+ * wire fields (< 1 KiB). An egress call's consent is the app's own plan, its fingerprint ≤ 200 000 characters
+ * (≤ 1.2 MB escaped). 18.3 MB + 30 % margin, rounded up to the next MiB: 24 MiB.
+ */
+export const AGENT_BODY_LIMIT = 24 * 1024 * 1024;
+/** The body cap of the hello (`{rpc, nonce}` is ~70 bytes). */
+export const HELLO_BODY_LIMIT = 1024;
+
+/** A fresh nonce (32 random bytes, base64url). */
+export function newNonce(): string {
+  return randomBytes(32).toString("base64url");
+}
+
+const hmac = (token: string, text: string): string =>
+  createHmac("sha256", Buffer.from(token, "utf8")).update(text, "utf8").digest("base64url");
+
+/** D071: serve's hello proof for `nonce` (bound to its pid and port). */
+export function helloProof(token: string, nonce: string, pid: number, port: number): string {
+  return hmac(token, `cf-agent-hello\n${nonce}\n${pid}\n${port}`);
+}
+
+/** D071: the signature of an answer body for the call's nonce. */
+export function responseSignature(token: string, nonce: string, body: Uint8Array): string {
+  return hmac(token, `cf-agent-resp\n${nonce}\n${createHash("sha256").update(body).digest("hex")}`);
+}
+
+/** Constant-time comparison of a presented MAC with the expected one (any other shape is false). */
+export function macMatches(presented: unknown, expected: string): boolean {
+  if (typeof presented !== "string") return false;
+  const a = Buffer.from(presented, "utf8");
+  const b = Buffer.from(expected, "utf8");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** D071: the hello body (no token, no arguments). */
+export const AgentHelloSchema = z.strictObject({ rpc: z.number().int(), nonce: z.string().regex(NONCE_PATTERN) });
+/** D071: serve's hello answer. */
+export const AgentHelloResponseSchema = z.strictObject({
+  rpc: z.number().int(),
+  pid: z.number().int(),
+  port: z.number().int(),
+  version: z.string().max(100),
+  proof: z.string().max(100),
+});
+export type AgentHelloResponse = z.infer<typeof AgentHelloResponseSchema>;
 /** A06 §5: `operation_get` / `operation_cancel` of a routed operation after its `serve` exited. */
 export const SERVER_STOPPED_MESSAGE = "Unknown operation handle: the server that ran this operation has stopped";
 /** Max progress events one response carries (the newest). */
