@@ -1,5 +1,6 @@
-// A05 spec-M51 mcp/files — the MCP shell's file-system edge (§11 T6, D059). Services never touch the file system,
-// so the two path rules live here:
+// A06 D066 agent/files — the tool core's file-system edge (A05 §11 T6, D059; moved from mcp/files in MS22a, so every
+// host that runs the core enforces the same rules). Services never touch the file system, so the two path rules live
+// here:
 // - **export** writes only `<dataDir>/exports/<filename>`: `filename` is a bare basename matching
 //   `^[A-Za-z0-9._-]{1,100}\.(csv|json)$` (checked by the tool schema), the directory is created `0700` (POSIX) and
 //   must be a real directory (not a symlink), an existing file is a `conflict` unless `overwrite: true`, a symlink in

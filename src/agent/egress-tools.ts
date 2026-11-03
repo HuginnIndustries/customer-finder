@@ -1,70 +1,57 @@
-// A05 spec-M51 mcp/egress-tools — the five egress tools of §8.3 (MS21d; spec-R269 consent, spec-R270 egress tools, on
-// the spec-R268 plan tokens and the spec-R271 operation handles), listed after the local write tools in this order:
-// geocode, discover, contacts_find, datasets_import, osm_import. Not listed with `--egress off`.
-// No tool touches the network unless all three §7.1 conditions hold:
-// 1. **A plan token** (tokens.ts): the only inputs are `{planToken, waitMs?}`; the planned request is stored server-side
-//    by `plan`, bound to its tool, single use, 10 minutes. An unknown, used, expired or foreign token → `not_found`
-//    "plan again" (§6).
+// A06 D066 agent/egress-tools — the five egress tools of A05 §8.3 (MS21d; spec-R269 consent, spec-R270 egress tools,
+// on the spec-R268 plan tokens and the spec-R271 operation handles; moved from mcp/egress-tools in MS22a), listed after
+// the local write tools in this order: geocode, discover, contacts_find, datasets_import, osm_import. Not listed with
+// `--egress off`. No tool touches the network unless all three §7.1 conditions hold:
+// 1. **A plan token** (`ctx.plans`; MCP: the plan-token store): the only inputs are `{planToken, waitMs?}`; the
+//    planned request is stored by `plan`, bound to its tool, single use, 10 minutes. An unknown, used, expired or
+//    foreign token → `not_found` "plan again" (§6).
 // 2. **Consent** (§7.3) for a plan with at least one destination:
-//    - `ask` (default): one form elicitation per call, returned as an MRTR `InputRequiredResult` (on 2025-era
-//      connections the SDK legacy shim turns it into a real `elicitation/create`, V6). `message` is the plan summary
-//      (each host, purpose, request cap and what it receives, incl. the exact location text, `network.contact` and the
-//      agent-set-website warning); `requestedSchema` is the empty object, so `action: "accept"` IS the consent (Hermes
-//      answers accept with `content: {}`, V7); decline / cancel → `cancelled` "Declined — nothing was sent" (exit 130).
-//      The round's `requestState` is sealed by the shell's HMAC codec and binds {tool, planToken}; a tampered or expired
-//      one is refused by the SDK seam with JSON-RPC -32602 before this code runs (§11 T7). A client that did not declare
-//      form elicitation (per request on 2026-07-28, at `initialize` on 2025-era) gets `needs_confirmation` (exit 2)
-//      "this client cannot ask you — …" with the full plan in `details` (§16 ruling 1) and nothing is sent.
+//    - `ask` (default): the tool returns `NeedsConsent` (agent/context) with the plan summary (`consentMessage`: each
+//      host, purpose, request cap and what it receives, incl. the exact location text, `network.contact` and the
+//      agent-set-website warning); the host asks the human (MCP: one form elicitation per call, an MRTR
+//      `InputRequiredResult` — see mcp/consent) and hands the answer back through `ctx.consent.accepted` on the retried
+//      call: accept runs the plan, decline / cancel → `cancelled` (exit 130). A host that cannot ask
+//      (`ctx.consent.canAsk` false; MCP: a client without form elicitation) gets `needs_confirmation` (exit 2) "this
+//      client cannot ask you — …" with the full plan in `details` (§16 ruling 1) and nothing is sent.
 //    - `allow`: the valid token is the confirmation (the operator pre-consented at launch).
 //    - a zero-destination plan needs the token only.
-// 3. **No drift**: right before the operation starts, the plan is recomputed on the write slot's App; a new host, a
+// 3. **No drift**: right before the operation starts, the plan is recomputed on the write access's App; a new host, a
 //    larger request cap or estimate, or a changed opt-in / endpoint → `conflict` "the plan changed — plan again", and
 //    nothing is sent (the token is spent).
 // Each tool then runs the EXISTING operation (app.resolve / discovery.run sources mode with `confirm: true` folded in /
-// contacts.find / datasets.importDataset / datasets.importOsmRegion) holding the write slot through the operation, and
-// waits `waitMs` (default 25 000, max 100 000; §7.5): finished → the final OperationState (report + value), else
+// contacts.find / datasets.importDataset / datasets.importOsmRegion) holding the write access through the operation,
+// and waits `waitMs` (default 25 000, max 100 000; §7.5): finished → the final OperationState (report + value), else
 // `{operationId, status: "running", progress}` for `operation_get`. Cancelling the call that started the operation
-// cancels it (CLI SIGINT parity). Progress events reach the client as `notifications/progress` only when the request
-// carried a `progressToken` (counts and step names only). §7.3 second round: a dataset / OSM import that ends
+// cancels it (CLI SIGINT parity). Progress events reach `ctx.progress` (MCP: `notifications/progress` only when the
+// request carried a `progressToken`; counts and step names only). §7.3 second round: a dataset / OSM import that ends
 // `needs_confirmation` (a HEAD size above `datasets.maxDownloadBytes`) mints a follow-up token for the confirmed re-run
-// — `ask` asks again in the same call (a second elicitation with the size), `allow` returns `followUpPlanToken`.
-import { inputRequired, inputResponse } from "@modelcontextprotocol/server";
+// — `ask` asks again in the same call (a second consent request with the size), `allow` returns `followUpPlanToken`.
 import { z } from "zod";
 import type { App } from "../app/container.js";
-import { ServiceError } from "../domain/model/index.js";
+import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { OSM_ATTRIBUTION_TEXT, OSM_COPYRIGHT_URL } from "../domain/osm/index.js";
 import type { ProspectRow } from "../ports/store.js";
 import type { OperationResult } from "../services/operations/index.js";
-import { operationOutcome } from "./operations.js";
-import { computePlan, egressWarning, type PlannedRequest } from "./plan.js";
-import { type Attribution, OperationStateSchema } from "./schemas.js";
-import type { ConsentState, McpShell } from "./shell.js";
-import { PLAN_CHANGED_MESSAGE, PLAN_TOKEN_TTL_MS, type PlanAction, type PlanTokenEntry, planDrift } from "./tokens.js";
+import type { AgentContext, NeedsConsent } from "./context.js";
+import { OPERATION_UNTRUSTED, operationOutcome, WaitMsSchema } from "./operations.js";
 import {
-  type AskInput,
-  OPERATION_UNTRUSTED,
-  prospectsAttribution,
-  type ToolAnnotationFlags,
-  type ToolContext,
-  type ToolOutput,
-  type ToolSpec,
-  tool,
-  WaitMsSchema,
-} from "./tools.js";
+  computePlan,
+  egressWarning,
+  PLAN_CHANGED_MESSAGE,
+  PLAN_TOKEN_TTL_MS,
+  type PlanAction,
+  type PlannedRequest,
+  type PlanTokenEntry,
+  planDrift,
+} from "./plan.js";
+import { prospectsAttribution } from "./read-tools.js";
+import { type Attribution, OperationStateSchema } from "./schemas.js";
+import { type ToolAnnotationFlags, type ToolOutput, type ToolSpec, tool } from "./tool.js";
 
-/** The key of the one consent request in `inputRequests` / `inputResponses`. */
-export const CONSENT_KEY = "consent";
-export const DECLINED_MESSAGE = "Declined — nothing was sent";
-export const DECLINED_DOWNLOAD_MESSAGE = "Declined — the download was not started";
-export const NO_ANSWER_MESSAGE = "No answer to the consent question — nothing was sent";
 /** Review R6: the starting call was cancelled before the operation started. */
 export const CANCELLED_BEFORE_START_MESSAGE = "Cancelled before the operation started — nothing was sent";
 /** §7.3 / §16 ruling 1: the refusal for a client without form elicitation in `ask` mode. */
 export const NO_ELICITATION_MESSAGE = "this client cannot ask you — restart with --egress allow, or run the CLI";
-export const FOREIGN_CONSENT_MESSAGE =
-  "This consent answer belongs to another call — call the tool again with its own plan token";
-/** The empty form (§7.3): `accept` is the consent, whatever content the client sends (Hermes: `{}`). */
-export const CONSENT_SCHEMA = { type: "object" as const, properties: {} };
 
 const OW: ToolAnnotationFlags = {
   readOnlyHint: false,
@@ -169,7 +156,7 @@ const DISGUISING = new RegExp(
   "gu",
 );
 
-/** One consent line built from stored data, made safe to show a human (review R12); the shell joins lines with \n. */
+/** One consent line built from stored data, made safe to show a human (review R12); the lines are joined with \n. */
 export function consentLine(s: string): string {
   return s.replace(DISGUISING, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16).padStart(4, "0")}}`);
 }
@@ -178,7 +165,7 @@ export function consentLine(s: string): string {
 export function consentMessage(
   tool: string,
   entry: Pick<PlanTokenEntry, "plan" | "followUp">,
-  egress: McpShell["egress"],
+  egress: EgressMode,
 ): string {
   const p = entry.plan;
   const lines: string[] = [];
@@ -200,7 +187,7 @@ export function consentMessage(
   const modeLine = egressWarning(egress, p.destinations.length);
   for (const w of p.warnings) if (w !== modeLine) lines.push(`⚠ ${w}`);
   lines.push(entry.followUp ? "Decline: nothing more is downloaded." : "Decline: nothing is sent.");
-  // review R12: newlines only where the shell puts them; nothing in a line can reorder or hide text
+  // review R12: newlines only where this builder puts them; nothing in a line can reorder or hide text
   return lines.map(consentLine).join("\n");
 }
 
@@ -227,12 +214,6 @@ interface EgressDef {
   followUp?: boolean;
 }
 
-function isConsentState(v: unknown): v is ConsentState {
-  if (v === null || typeof v !== "object") return false;
-  const o = v as Record<string, unknown>;
-  return typeof o.tool === "string" && typeof o.planToken === "string" && typeof o.callToken === "string";
-}
-
 /** The plan as the agent saw it, for the `needs_confirmation` refusal (§16 ruling 1). */
 function planOf(entry: PlanTokenEntry) {
   return { ...entry.plan, planToken: entry.token, expiresAt: new Date(entry.expiresAt).toISOString() };
@@ -248,49 +229,49 @@ function sizeMessage(r: OperationResult<unknown>): string {
 }
 
 /** §7.2 drift check on `app`: refuses (and spends the token) when the recomputed plan is not covered. */
-function checkDrift(shell: McpShell, app: App, entry: PlanTokenEntry): void {
-  const now = computePlan(app, entry.input, shell.egress);
+function checkDrift(ctx: AgentContext, app: App, entry: PlanTokenEntry): void {
+  const now = computePlan(app, entry.input, ctx.host.egress);
   const drift = planDrift(entry, now);
   if (drift) {
-    shell.planTokens.discard(entry.token);
+    ctx.plans.discard(entry.token);
     throw new ServiceError("conflict", `${PLAN_CHANGED_MESSAGE} (${drift}). Nothing was sent.`, {
       details: { drift },
     });
   }
 }
 
-async function ask(def: EgressDef, ctx: ToolContext, token: string, callToken: string): Promise<AskInput> {
-  const { shell } = ctx;
-  const entry = shell.planTokens.peek(token, def.name);
-  const message = shell.redactor.redact(consentMessage(def.name, entry, shell.egress));
-  const requestState = await shell.consent.mint({ tool: def.name, planToken: token, callToken });
+/** §7.3: the consent request for the plan behind `token` (the host asks the human; MCP: mcp/consent). */
+function needsConsent(def: EgressDef, ctx: AgentContext, token: string, callToken: string): NeedsConsent {
+  const entry = ctx.plans.peek(token, def.name);
   return {
-    inputRequired: inputRequired({
-      inputRequests: { [CONSENT_KEY]: inputRequired.elicit({ message, requestedSchema: CONSENT_SCHEMA }) },
-      requestState,
-    }),
+    needsConsent: {
+      tool: def.name,
+      planToken: token,
+      callToken,
+      summary: consentMessage(def.name, entry, ctx.host.egress),
+    },
   };
 }
 
 async function execute(
   def: EgressDef,
-  ctx: ToolContext,
+  ctx: AgentContext,
   a: EgressArgs,
   token: string,
-): Promise<ToolOutput<z.output<typeof OperationStateSchema>> | AskInput> {
-  const { shell } = ctx;
-  const started = await shell.write(async (app, lease) => {
+): Promise<ToolOutput<z.output<typeof OperationStateSchema>> | NeedsConsent> {
+  const { plans, operations } = ctx;
+  const started = await ctx.access.write(async (app, lease) => {
     // §7.2: recompute and compare before anything is sent; the token is taken (single use) when execution starts
-    checkDrift(shell, app, shell.planTokens.peek(token, def.name));
+    checkDrift(ctx, app, plans.peek(token, def.name));
     // review R6: the starting call was cancelled while the slot opened → nothing starts (the token stays valid)
     if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
     // review R10: at most MAX_RUNNING_OPERATIONS running at once in this process → operation_busy, nothing sent
-    shell.operations.admit();
-    const entry = shell.planTokens.take(token, def.name);
+    operations.admit();
+    const entry = plans.take(token, def.name);
     const op = await def.start(app, entry.request, entry.followUp !== undefined);
     const unpin = lease.hold();
     const { token: _t, expiresAt: _e, seq: _s, followUp: _f, ...rec } = entry;
-    return shell.operations.track(
+    return operations.track(
       {
         operationId: op.operationId,
         kind: def.kind,
@@ -303,7 +284,7 @@ async function execute(
           ? {
               followUp: (r: OperationResult<unknown>) =>
                 r.report.status === "needs_confirmation"
-                  ? shell.planTokens.issue({ ...rec, followUp: { message: sizeMessage(r) } }).planToken
+                  ? plans.issue({ ...rec, followUp: { message: sizeMessage(r) } }).planToken
                   : undefined,
             }
           : {}),
@@ -314,25 +295,25 @@ async function execute(
   });
   // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5); an abort that landed before the
   // listener was attached is honoured too (review R6: `addEventListener` never fires for an already-aborted signal)
-  const onAbort = () => shell.operations.cancel(started.operationId);
+  const onAbort = () => operations.cancel(started.operationId);
   ctx.signal.addEventListener("abort", onAbort, { once: true });
   if (ctx.signal.aborted) onAbort();
   let state = started;
   try {
-    state = (await shell.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.request.progress)) ?? started;
+    state = (await operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.progress)) ?? started;
   } finally {
     ctx.signal.removeEventListener("abort", onAbort);
   }
-  // §7.3 second round: an oversized download asks again in the same call (ask mode, a client that can ask)
+  // §7.3 second round: an oversized download asks again in the same call (ask mode, a host that can ask)
   if (
     state.status === "needs_confirmation" &&
     state.followUpPlanToken &&
-    shell.egress === "ask" &&
-    ctx.request.canElicit
+    ctx.host.egress === "ask" &&
+    ctx.consent.canAsk
   ) {
-    return ask(def, ctx, state.followUpPlanToken, a.planToken);
+    return needsConsent(def, ctx, state.followUpPlanToken, a.planToken);
   }
-  return { data: operationOutcome(state), attribution: shell.operations.attribution(started.operationId) };
+  return { data: operationOutcome(state), attribution: operations.attribution(started.operationId) };
 }
 
 function egressTool(def: EgressDef): ToolSpec {
@@ -345,35 +326,20 @@ function egressTool(def: EgressDef): ToolSpec {
     data: stateWith(def.value),
     untrusted: OPERATION_UNTRUSTED,
     async run(a, ctx) {
-      const { shell } = ctx;
-      // a consent round's answer: the seam verified the requestState (HMAC, TTL) before we got here
-      const state = ctx.request.requestState;
-      if (state !== undefined) {
-        if (!isConsentState(state) || state.tool !== def.name || state.callToken !== a.planToken) {
-          throw new ServiceError("validation", FOREIGN_CONSENT_MESSAGE, {
-            fields: [{ path: "requestState", message: "Not a consent round of this call" }],
-          });
-        }
-        const answer = inputResponse(ctx.request.inputResponses, CONSENT_KEY);
-        if (answer.kind === "elicit" && answer.action === "accept") return execute(def, ctx, a, state.planToken);
-        // the human said no (or nothing): one token = one decision — plan again to ask again
-        shell.planTokens.discard(state.planToken);
-        const second = state.planToken !== state.callToken;
-        throw new ServiceError(
-          "cancelled",
-          answer.kind !== "elicit" ? NO_ANSWER_MESSAGE : second ? DECLINED_DOWNLOAD_MESSAGE : DECLINED_MESSAGE,
-        );
-      }
-      const entry = shell.planTokens.peek(a.planToken, def.name);
-      if (entry.plan.needsConsent && shell.egress === "ask") {
+      // a consent round's answer (MCP: the seam verified the requestState — HMAC, TTL — before we got here); a
+      // declined, missing or foreign answer throws in the consent layer
+      const accepted = ctx.consent.accepted(def.name, a.planToken);
+      if (accepted !== null) return execute(def, ctx, a, accepted);
+      const entry = ctx.plans.peek(a.planToken, def.name);
+      if (entry.plan.needsConsent && ctx.host.egress === "ask") {
         // never ask the human about a plan that is already stale
-        await shell.read((app) => checkDrift(shell, app, entry));
-        if (!ctx.request.canElicit) {
+        await ctx.access.read((app) => checkDrift(ctx, app, entry));
+        if (!ctx.consent.canAsk) {
           throw new ServiceError("needs_confirmation", NO_ELICITATION_MESSAGE, {
-            details: { plan: planOf(entry), consent: consentMessage(def.name, entry, shell.egress) },
+            details: { plan: planOf(entry), consent: consentMessage(def.name, entry, ctx.host.egress) },
           });
         }
-        return ask(def, ctx, a.planToken, a.planToken);
+        return needsConsent(def, ctx, a.planToken, a.planToken);
       }
       return execute(def, ctx, a, a.planToken);
     },

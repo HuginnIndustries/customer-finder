@@ -1,5 +1,6 @@
 // A05 spec-M51 mcp/shell — the process-wide state of the MCP server, shared by every McpServer instance the SDK's
-// `serveStdio` builds from the factory (one per connection, plus a discarded `server/discover` probe):
+// `serveStdio` builds from the factory (one per connection, plus a discarded `server/discover` probe). It is the
+// `AgentAccess` the tool core (agent/, A06 D066) runs against in this process:
 // - **Nothing at startup** (§3, T-MCP-25): no data directory, database, keychain or network until the first tool call.
 // - **Read access** (§4): each read call opens `createApp({access: "read"})` (no lock; WAL readers work while `serve`
 //   or a CLI write holds the data directory) and closes it after the call — config changes are seen on the next call.
@@ -26,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { createRequestStateCodec, type RequestStateCodec } from "@modelcontextprotocol/server";
+import type { AgentAccess } from "../agent/context.js";
 import {
   type App,
   type AppShared,
@@ -66,7 +68,7 @@ export interface McpShellOptions {
   test?: AppTestHooks;
 }
 
-export class McpShell {
+export class McpShell implements AgentAccess {
   readonly options: McpShellOptions;
   readonly version = appVersion();
   /** Every secret any App of this process registered (spec-R265). */
@@ -120,6 +122,11 @@ export class McpShell {
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /** The write slot's App while it is open, else null — never opens one (`AgentAccess`; review R16). */
+  get liveWriteApp(): App | null {
+    return this.slot.live;
   }
 
   async #open(access: "read" | "write"): Promise<App> {

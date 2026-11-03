@@ -6,7 +6,7 @@
 // equal to structuredContent (T-MCP-08 extended to the write tools). In-process harness, offline.
 import type { Tool } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
-import { CSV_VALUE_IDS_MAX } from "../../src/mcp/write-tools.js";
+import { CSV_VALUE_IDS_MAX } from "../../src/agent/write-tools.js";
 import {
   blockOf,
   MCP_SECRET,

@@ -10,8 +10,8 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { errorBody } from "../../src/agent/envelope.js";
 import { ServiceError } from "../../src/domain/model/index.js";
-import { errorBody } from "../../src/mcp/envelope.js";
 import { everyWriteCall, McpHarness, runWriteSequence, seedPipeline, writeCsvList } from "../testkit/mcp.js";
 
 const live: McpHarness[] = [];

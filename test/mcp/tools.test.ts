@@ -3,7 +3,8 @@
 // network call (destinations / estimate / needsConsent / warnings; a plan token since MS21d), the outreach brief,
 // `operation_get` (not_found for an unknown handle) and the app status. In-process harness, offline.
 import { afterEach, describe, expect, it } from "vitest";
-import { PLAN_TOKEN_PATTERN, PLAN_TOKEN_TTL_MS } from "../../src/mcp/tokens.js";
+import { PLAN_TOKEN_TTL_MS } from "../../src/agent/plan.js";
+import { PLAN_TOKEN_PATTERN } from "../../src/mcp/tokens.js";
 import { McpHarness, type SeededPipeline, seedPipeline } from "../testkit/mcp.js";
 import { seedRecords } from "../testkit/seed-records.js";
 

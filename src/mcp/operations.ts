@@ -11,10 +11,12 @@
 //   progress events reach it (`notifications/progress`); at settle an operation may mint a `followUpPlanToken` (the
 //   §7.3 second consent round of an oversized dataset / OSM download) and compute its result attribution (§5) while
 //   its App is still open.
-import { type OperationReport, ServiceError } from "../domain/model/index.js";
-import type { OperationResult, ProgressEvent } from "../services/operations/index.js";
-import { OperationError } from "./envelope.js";
-import type { Attribution } from "./schemas.js";
+// The `OperationState` / `TrackedOperation` shapes, the outcome rule and the table's contract (`AgentOperations`) are
+// the tool core's (agent/operations, A06 D066); this table is the MCP process's implementation of that contract.
+import type { AgentOperations, OperationState, TrackedOperation } from "../agent/operations.js";
+import type { Attribution } from "../agent/schemas.js";
+import { ServiceError } from "../domain/model/index.js";
+import type { ProgressEvent } from "../services/operations/index.js";
 
 export const KEEP_FINISHED_MS = 3_600_000;
 export const MAX_FINISHED = 50;
@@ -30,38 +32,6 @@ export const TOO_MANY_OPERATIONS_MESSAGE = `${MAX_RUNNING_OPERATIONS} operations
 /** The last progress events an `OperationState` carries (§8.3). */
 export const PROGRESS_TAIL = 10;
 
-export type OperationStatus = "running" | OperationReport["status"];
-
-/** §8.3 `OperationState`. */
-export interface OperationState {
-  operationId: string;
-  kind: string;
-  status: OperationStatus;
-  progress: { event: string; data: Record<string, unknown> | null }[];
-  report?: OperationReport;
-  value?: unknown;
-  /** §7.3: the single-use token of the confirmed re-run when the operation ended `needs_confirmation`. */
-  followUpPlanToken?: string;
-}
-
-export interface TrackedOperation {
-  operationId: string;
-  kind: string;
-  done: Promise<OperationResult<unknown>>;
-  /** Aborts the operation (the App's OperationManager); false when it already finished. */
-  cancel(): boolean;
-  /** The operation's progress events so far (read while its App is open). */
-  events(): readonly ProgressEvent[];
-  /** Subscribes to further progress events (the App's OperationManager); returns the unsubscribe. */
-  subscribe?(cb: (e: ProgressEvent) => void): () => void;
-  /** Shapes the value for the client (e.g. caps id lists); identity by default. */
-  shapeValue?: (value: unknown) => unknown;
-  /** At settle, before the slot hold is released: the follow-up plan token of a `needs_confirmation` result. */
-  followUp?: (result: OperationResult<unknown>) => string | undefined;
-  /** At settle, before the slot hold is released: the §5 attribution of the (raw) value. */
-  attribution?: (value: unknown) => Attribution[];
-}
-
 interface Entry {
   op: TrackedOperation;
   state: OperationState;
@@ -74,22 +44,7 @@ function progressOf(events: readonly ProgressEvent[]): OperationState["progress"
   return events.slice(-PROGRESS_TAIL).map((e) => ({ event: e.event, data: e.data ? { ...e.data } : null }));
 }
 
-/**
- * A05 §6: an operation that ended `failed` or `cancelled` is a tool error (`isError`) of the report's error kind,
- * with the `operationId` and the whole `OperationState` in `details.operation`; any other state is returned as data.
- */
-export function operationOutcome(state: OperationState): OperationState {
-  if (state.status !== "failed" && state.status !== "cancelled") return state;
-  const kind = state.report?.error?.kind ?? (state.status === "cancelled" ? "cancelled" : "internal");
-  const message = state.report?.error?.message ?? (state.status === "cancelled" ? "Cancelled" : "The operation failed");
-  // review R11: the error's exit code is the CLI's `exitCodeOfReport` of the report (not the kind's)
-  throw new OperationError(kind, message, state.operationId, {
-    details: { operation: state },
-    ...(state.report ? { report: state.report } : {}),
-  });
-}
-
-export class OperationTable {
+export class OperationTable implements AgentOperations {
   readonly #entries = new Map<string, Entry>();
   readonly #now: () => number;
 

@@ -11,15 +11,9 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { NO_ELICITATION_MESSAGE, NOMINATIM_ATTRIBUTION } from "../../src/mcp/egress-tools.js";
-import {
-  MAX_PLAN_TOKENS,
-  PLAN_TOKEN_PATTERN,
-  PLAN_TOKEN_TTL_MS,
-  type PlanRecord,
-  PlanTokenStore,
-  planDrift,
-} from "../../src/mcp/tokens.js";
+import { NO_ELICITATION_MESSAGE, NOMINATIM_ATTRIBUTION } from "../../src/agent/egress-tools.js";
+import { PLAN_TOKEN_TTL_MS, type PlanRecord, planDrift } from "../../src/agent/plan.js";
+import { MAX_PLAN_TOKENS, PLAN_TOKEN_PATTERN, PlanTokenStore } from "../../src/mcp/tokens.js";
 import { FakeClock } from "../testkit/fake-clock.js";
 import {
   blockOf,

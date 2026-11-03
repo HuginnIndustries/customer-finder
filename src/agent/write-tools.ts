@@ -1,21 +1,22 @@
-// A05 spec-M51 mcp/write-tools — the 19 local write tools of §8.2 (MS21c), listed after the read tools in this order:
+// A06 D066 agent/write-tools — the 19 local write tools of A05 §8.2 (MS21c; moved from mcp/write-tools in MS22a),
+// listed after the read tools in this order:
 // prospects_set_status, prospects_create, prospects_update, notes_append, notes_replace, contacts_add,
 // contacts_update, contacts_remove, contacts_set_primary, outreach_save, outreach_update, outreach_mark,
 // prospects_merge, prospects_trash, prospects_restore, records_promote, csv_import, export, operation_cancel.
 // - **No network** (T-MCP-13): every tool is a local service call; `openWorldHint` false, `readOnlyHint` false;
 //   `destructiveHint` on notes_replace, contacts_remove, prospects_merge, prospects_trash; `idempotentHint` per §8.2.
-// - **Access** (§4, D051): the shared write slot (lock per call, shared by parallel calls of this process; another
-//   holder → `operation_busy`, exit 4) — except `export` (a read App; it writes a file only), a merge `dryRun` (read
-//   App, like the CLI's `merge --dry-run`), the `csv_import` dry run (read App, like `import csv --dry-run`) and
-//   `operation_cancel` (no App: the shell's operation table).
+// - **Access** (§4, D051): `ctx.access.write` (MCP: the shared write slot — lock per call, shared by parallel calls of
+//   the process; another holder → `operation_busy`, exit 4) — except `export` (a read App; it writes a file only), a
+//   merge `dryRun` (read App, like the CLI's `merge --dry-run`), the `csv_import` dry run (read App, like
+//   `import csv --dry-run`) and `operation_cancel` (no App: the host's operation handles).
 // - **Batches** (§5, D053): `{items: [...]}` (or an id list) up to the §8.2 cap; one service call — its own
 //   transaction — per item; per-item results `{index, ok, value | error}` + `succeeded` / `failed`. Only a failure of
 //   the whole call is `isError`: invalid arguments (any item failing the schema), over the cap, a rolling limit, a busy
 //   lock, an internal error outside the items.
-// - **Agent marking** (§9.1, §9.3): every write passes editor `agent` (field_sources) and createdVia `agent` (rows);
-//   evidence URLs per item on prospects_update / prospects_create (§9.6).
+// - **Agent marking** (§9.1, §9.3): every write passes editor `ctx.editor` (`agent`; field_sources) and createdVia
+//   `ctx.editor` (rows); evidence URLs per item on prospects_update / prospects_create (§9.6).
 // - **Rolling destructive cap** (§11 T4, D058): trash, merge (not dry runs), contacts_remove and notes_replace reserve
-//   their items in `shell.limits` before the slot is touched; failed items are given back.
+//   their items in `ctx.limits` before the write access is touched; failed items are given back.
 // - Results that echo stored rows list their free-text fields in `untrusted` and carry the export's `attribution`.
 import { z } from "zod";
 import type { App } from "../app/container.js";
@@ -25,9 +26,11 @@ import type { ProspectRow } from "../ports/store.js";
 import { type HeaderMapping, validateMapping } from "../services/csv-import/index.js";
 import type { ExportNotice } from "../services/export/index.js";
 import { prospectLock } from "../services/operations/index.js";
+import type { AgentContext } from "./context.js";
 import { BATCH_ERROR_UNTRUSTED, errorBody } from "./envelope.js";
 import { csvImportFile, EXPORT_FILENAME, writeExportFile } from "./files.js";
-import { operationOutcome } from "./operations.js";
+import { OPERATION_UNTRUSTED, operationOutcome, UNKNOWN_OPERATION_MESSAGE, WaitMsSchema } from "./operations.js";
+import { CONTACT_TEXT, OUTREACH_TEXT, prospectsAttribution, under } from "./read-tools.js";
 import {
   type Attribution,
   type BatchData,
@@ -49,20 +52,7 @@ import {
   ProspectSummarySchema,
   prospectSummary,
 } from "./schemas.js";
-import {
-  CONTACT_TEXT,
-  OPERATION_UNTRUSTED,
-  OUTREACH_TEXT,
-  prospectsAttribution,
-  type ToolAnnotationFlags,
-  type ToolContext,
-  type ToolOutput,
-  type ToolSpec,
-  tool,
-  UNKNOWN_OPERATION_MESSAGE,
-  under,
-  WaitMsSchema,
-} from "./tools.js";
+import { type ToolAnnotationFlags, type ToolOutput, type ToolSpec, tool } from "./tool.js";
 
 // ---------------------------------------------------------------- annotations (§8.2)
 
@@ -79,7 +69,7 @@ const W_DI: ToolAnnotationFlags = { ...W, destructiveHint: true, idempotentHint:
 // ---------------------------------------------------------------- the batch runner (§5)
 
 interface BatchOptions<T, V> {
-  /** `write` (default): the write slot; `read`: a read-only App (dry runs). */
+  /** `write` (default): the write access; `read`: a read-only App (dry runs). */
   access?: "write" | "read";
   /** Counts every item against the rolling destructive cap (§11 T4). */
   destructive?: boolean;
@@ -89,12 +79,12 @@ interface BatchOptions<T, V> {
 }
 
 async function batch<T, V>(
-  ctx: ToolContext,
+  ctx: AgentContext,
   items: readonly T[],
   o: BatchOptions<T, V>,
 ): Promise<ToolOutput<BatchData<V>>> {
   // the destructive budget is reserved before the slot is touched (a refusal takes no lock), failures given back
-  const reservation = o.destructive ? ctx.shell.limits.reserveDestructive(items.length) : null;
+  const reservation = o.destructive ? ctx.limits.reserveDestructive(items.length) : null;
   let kept = 0;
   try {
     const exec = (app: App): ToolOutput<BatchData<V>> => {
@@ -115,7 +105,7 @@ async function batch<T, V>(
         attribution: o.attribution && values.length > 0 ? o.attribution(app, values) : [],
       };
     };
-    return o.access === "read" ? await ctx.shell.read(exec) : await ctx.shell.write(exec);
+    return o.access === "read" ? await ctx.access.read(exec) : await ctx.access.write(exec);
   } finally {
     reservation?.settle(kept);
   }
@@ -161,7 +151,7 @@ const prospectsSetStatus = tool({
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
-        const p = app.pipeline.patch(it.id, { status: it.status }, { editor: "agent" });
+        const p = app.pipeline.patch(it.id, { status: it.status }, { editor: ctx.editor });
         return { id: p.id, status: p.status };
       },
     }),
@@ -197,8 +187,8 @@ const prospectsCreate = tool({
       each: (app, it) => {
         const { evidenceUrl, ...fields } = it;
         const p = app.pipeline.create(fields, {
-          createdVia: "agent",
-          editor: "agent",
+          createdVia: ctx.editor,
+          editor: ctx.editor,
           ...(evidenceUrl ? { evidenceUrl } : {}),
         });
         return { prospect: prospectSummary(p) };
@@ -265,7 +255,7 @@ const prospectsUpdate = tool({
       each: (app, it) => {
         const before = app.store.repos.prospects.get(it.id, { includeTrashed: true });
         const p = app.pipeline.patch(it.id, it.fields, {
-          editor: "agent",
+          editor: ctx.editor,
           ...(it.evidenceUrl ? { evidenceUrl: it.evidenceUrl } : {}),
         });
         const changed = UPDATE_FIELDS.filter(
@@ -297,7 +287,7 @@ const notesAppend = tool({
   data: batchSchema(NoteResult),
   untrusted: withBatchErrors([]),
   run: (a, ctx) =>
-    batch(ctx, a.items, { each: (app, it) => noteResult(app.pipeline.appendNote(it.id, it.text, "agent")) }),
+    batch(ctx, a.items, { each: (app, it) => noteResult(app.pipeline.appendNote(it.id, it.text, ctx.editor)) }),
 });
 
 const notesReplace = tool({
@@ -313,7 +303,7 @@ const notesReplace = tool({
   run: (a, ctx) =>
     batch(ctx, a.items, {
       destructive: true,
-      each: (app, it) => noteResult(app.pipeline.patch(it.id, { notes: it.notes }, { editor: "agent" })),
+      each: (app, it) => noteResult(app.pipeline.patch(it.id, { notes: it.notes }, { editor: ctx.editor })),
     }),
 });
 
@@ -355,7 +345,7 @@ const contactsAdd = tool({
               phone: it.phone ?? null,
               notes: it.notes ?? null,
             },
-            { createdVia: "agent", ...(it.sourceUrl ? { sourceUrl: it.sourceUrl } : {}) },
+            { createdVia: ctx.editor, ...(it.sourceUrl ? { sourceUrl: it.sourceUrl } : {}) },
           ),
         ),
       attribution: (app, vs) =>
@@ -435,8 +425,8 @@ const contactsSetPrimary = tool({
   input: z.strictObject({ contactId: IdSchema }),
   data: z.strictObject({ contact: ContactRowSchema }),
   untrusted: under("/contact", CONTACT_TEXT),
-  run: (a, { shell }) =>
-    shell.write((app) => {
+  run: (a, { access }) =>
+    access.write((app) => {
       const c = app.contacts.setPrimary(a.contactId);
       return { data: { contact: contactRow(c) }, attribution: attributionOf(app, [c.prospectId]) };
     }),
@@ -484,7 +474,7 @@ const outreachSave = tool({
               promptVersion: it.promptVersion ?? null,
               origin: "manual",
             },
-            { createdVia: "agent" },
+            { createdVia: ctx.editor },
           ),
         ),
       attribution: (app, vs) =>
@@ -576,10 +566,12 @@ const prospectsMerge = tool({
         mergeReport(
           app.merge.merge(it.keepId, it.mergeId, {
             dryRun: a.dryRun,
-            editor: "agent",
+            editor: ctx.editor,
             // review R16: a dry run (read App) is busy exactly when the real merge would be — an operation of this
-            // process on either prospect runs on the write slot's App
-            ...(a.dryRun ? { busy: (id: number) => ctx.shell.slot.live?.ops.isLocked(prospectLock(id)) === true } : {}),
+            // process on either prospect runs on the write access's App
+            ...(a.dryRun
+              ? { busy: (id: number) => ctx.access.liveWriteApp?.ops.isLocked(prospectLock(id)) === true }
+              : {}),
           }),
         ),
       attribution: (app, vs) =>
@@ -726,7 +718,7 @@ const csvImport = tool({
   async run(a, ctx) {
     // D063 (review R3), before any App opens and before the file is opened: a regular .csv / .tsv / .txt file of
     // 1 B…50 MiB whose real path has no dot-directory and is not under /proc, /sys, /dev or the data directory
-    const f = csvImportFile(a.path, ctx.shell.dataDir);
+    const f = csvImportFile(a.path, ctx.host.dataDir);
     const file = { path: f.path, fileName: f.fileName };
     const resolveMapping = async (app: App) => {
       const preview = await app.csvImport.preview(file, ctx.signal);
@@ -738,7 +730,7 @@ const csvImport = tool({
       return { preview, mapping };
     };
     if (a.dryRun) {
-      return ctx.shell.read(async (app) => {
+      return ctx.access.read(async (app) => {
         const { preview, mapping } = await resolveMapping(app);
         const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
         const warnings: string[] = [];
@@ -768,19 +760,19 @@ const csvImport = tool({
         };
       });
     }
-    // commit: the write slot, held through the operation (§4); the import runs as the existing csv_import operation
-    const started = await ctx.shell.write(async (app, lease) => {
+    // commit: the write access, held through the operation (§4); the import runs as the existing csv_import operation
+    const started = await ctx.access.write(async (app, lease) => {
       const { mapping } = await resolveMapping(app);
       // review R6: cancelled while the slot opened / the file was read → the import never starts
       if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
       // review R10: the running-operation cap of this process
-      ctx.shell.operations.admit();
+      ctx.operations.admit();
       const start = await app.csvImport.commit({
         ...file,
         mapping,
         onDuplicate: a.onDuplicate,
         // review R4: rows an MCP-run import creates are agent-created (`created_via`, filled `field_sources`)
-        createdVia: "agent",
+        createdVia: ctx.editor,
         ...(a.type ? { fixedType: a.type } : {}),
         ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
         ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
@@ -791,7 +783,7 @@ const csvImport = tool({
         });
       }
       const unpin = lease.hold();
-      return ctx.shell.operations.track(
+      return ctx.operations.track(
         {
           operationId: start.operationId,
           kind: "csv_import",
@@ -806,12 +798,11 @@ const csvImport = tool({
     });
     // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5), also when the abort landed
     // before the listener was attached (review R6)
-    const onAbort = () => ctx.shell.operations.cancel(started.operationId);
+    const onAbort = () => ctx.operations.cancel(started.operationId);
     ctx.signal.addEventListener("abort", onAbort, { once: true });
     if (ctx.signal.aborted) onAbort();
     try {
-      const state =
-        (await ctx.shell.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.request.progress)) ?? started;
+      const state = (await ctx.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.progress)) ?? started;
       return { data: { dryRun: false as const, operation: operationOutcome(state) } };
     } finally {
       ctx.signal.removeEventListener("abort", onAbort);
@@ -870,8 +861,8 @@ const exportTool = tool({
   input: ExportInput,
   data: ExportResultSchema,
   untrusted: [],
-  run: (a, { shell }) =>
-    shell.read((app) => {
+  run: (a, { access }) =>
+    access.read((app) => {
       const includeTrashed = a.includeTrashed === true;
       const excludeOsmValues = a.excludeOsm === true;
       const o = { includeTrashed, excludeOsmValues };
@@ -918,9 +909,9 @@ const operationCancel = tool({
   input: z.strictObject({ operationId: z.string().min(1).max(100) }),
   data: OperationStateSchema,
   untrusted: OPERATION_UNTRUSTED,
-  async run(a, { shell }) {
-    // no App: the shell's operation table (§7.5), shared by csv_import and the egress tools
-    const table = shell.operations;
+  async run(a, { operations }) {
+    // no App: the host's operation handles (§7.5), shared by csv_import and the egress tools
+    const table = operations;
     if (table.get(a.operationId) === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
     table.cancel(a.operationId);
     const state = await table.wait(a.operationId, CANCEL_SETTLE_MS);

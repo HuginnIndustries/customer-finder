@@ -7,6 +7,7 @@
 //   item destroyed nothing.
 // Past either limit the whole call fails `validation` (exit code 2) with `details {limit, windowMs, retryAfterMs}`,
 // before the write slot is touched. Refused calls are not recorded, so `retryAfterMs` stays exact.
+import type { AgentLimits, DestructiveReservation } from "../agent/context.js";
 import { ServiceError } from "../domain/model/index.js";
 
 export const CALL_RATE_LIMIT = 600;
@@ -15,11 +16,6 @@ export const DESTRUCTIVE_LIMIT = 200;
 export const DESTRUCTIVE_WINDOW_MS = 3_600_000;
 export const CALL_RATE_MESSAGE = "call-rate limit reached";
 export const DESTRUCTIVE_MESSAGE = "destructive-change limit reached";
-
-/** A reserved share of the destructive budget; `settle(n)` keeps `n` items and returns the rest. Idempotent. */
-export interface DestructiveReservation {
-  settle(kept: number): void;
-}
 
 /** Timestamps (ms) in a rolling window, oldest first. */
 class Window {
@@ -61,7 +57,7 @@ class Window {
   }
 }
 
-export class McpLimits {
+export class McpLimits implements AgentLimits {
   readonly #now: () => number;
   readonly #calls = new Window(CALL_RATE_LIMIT, CALL_RATE_WINDOW_MS);
   readonly #destructive = new Window(DESTRUCTIVE_LIMIT, DESTRUCTIVE_WINDOW_MS);
