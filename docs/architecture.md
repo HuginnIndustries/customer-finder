@@ -3,8 +3,9 @@
 customer-finder is one Node.js package: a TypeScript kernel with three shells — a CLI, a local web server (plus the
 static browser UI it delivers) and an MCP stdio server for AI agents. It runs entirely on the user's machine. The
 authoritative design is [`docs/spec/reimplementation-spec.md`](spec/reimplementation-spec.md) (amendments A01–A04)
-and, for the MCP shell, [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md); this page is the
-map.
+and, for the MCP shell, [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) and
+[`docs/spec/amendment-A06-route-writes-through-serve.md`](spec/amendment-A06-route-writes-through-serve.md) (the
+agent tool core); this page is the map.
 
 ```
      browser (127.0.0.1 only)          terminal                      AI agent (Claude Code, Hermes, …)
@@ -18,6 +19,9 @@ map.
   ┌────────────▼─────────────┐      │         │         │       ┌──────────────▼─────────────┐
   │ server/  (hono)          │◄─────┘         │         └──────►│ mcp/  (stdio server)       │
   └────────────┬─────────────┘                │                 └──────────────┬─────────────┘
+               │                              │                 ┌──────────────▼─────────────┐
+               │                              │                 │ agent/ (tool core, no SDK) │
+               │                              │                 └──────────────┬─────────────┘
   ┌────────────▼──────────────────────────────▼────────────────────────────────▼─────────────┐
   │ app/container — composition root: data dir, instance lock, store, secrets, every adapter │
   │ and every service (one App per process; in mcp/ one per call or the shared write slot)   │
@@ -64,20 +68,38 @@ map.
 - **app** (`src/app/container.ts`) is the only module that constructs adapters. The three shells — **cli**,
   **server** and **mcp** — call services through the app and never import each other. **web** imports only the
   type-only `src/server/api-types.ts`.
-- **mcp** (`src/mcp/*`, A05 spec-M51) may import app, services, domain and ports (types only), and among packages
-  only `@modelcontextprotocol/server` (and its subpaths) and zod. It never imports adapters, cli, server or web, and
-  nothing imports it (T-ARCH-01 has a planted violation per rule). Logic two shells share lives below them, e.g. the
-  error-kind → exit-code table `exitCodeOfKind` in `domain/model`. Its files:
-  - `main.ts` (rebinds the console to stderr before anything loads) and `run.ts` (flags, stdout guard, start line,
-    `serveStdio`, shutdown); `server.ts` (one `McpServer` per connection, all sharing one `McpShell`);
-  - `shell.ts` + `slot.ts` (per-call read Apps and the shared write slot, below), `envelope.ts` (the untrusted-data
-    envelope, redaction, the error mapping), `schemas.ts` (zod input / output schemas listed as JSON Schema
-    2020-12), `limits.ts` (per-call caps, rolling destructive and call-rate limits);
-  - `tools.ts` (13 read tools), `write-tools.ts` (19 local write tools), `egress-tools.ts` (5 egress tools and the
-    consent), `plan.ts` + `tokens.ts` (plans, single-use plan tokens, the drift check), `operations.ts` (the
-    operation table behind `operation_get` / `operation_cancel`);
+- **agent** (`src/agent/*`, A06 D066) is the SDK-free tool core of the 37 agent tools. It sits between app / services
+  and the shells that run it. It may import app, services, domain and ports (types only), among packages only zod,
+  and among built-ins only `node:fs`, `node:path` (the two file tools) and `node:crypto` (the plan fingerprint); no
+  dynamic module loading. It never imports adapters, the MCP SDK, cli, server, mcp or web. Only mcp imports it, and
+  (from MS22b) `src/server/routes/agent.ts` — no other server file and never the CLI (T-ARCH-01 has a planted
+  violation per rule). It runs against interfaces, so it does not know which process hosts it:
+  - `context.ts`: `AgentAccess` (`read(fn)`, `write(fn)` whose lease can `hold()` the write access through an
+    operation, the write App while open) and the per-call `AgentContext` (access, the host's operation handles, plan
+    handles and rolling destructive cap, the consent layer, host facts, editor `agent`, clock, abort signal, progress
+    listener). An egress call that needs the human's consent returns `NeedsConsent` (the plan summary); the host asks
+    and answers through `AgentConsent.accepted` on the retried call;
+  - `tool.ts` (the tool shape, annotation flags, the per-call cap check), `catalogue.ts` (the tools in `tools/list`
+    order), `read-tools.ts` (13 read tools), `write-tools.ts` (19 local write tools and the batch runner),
+    `egress-tools.ts` (5 egress tools, the consent summary, the drift check at execution);
+  - `schemas.ts` (zod argument, data and envelope schemas, row projections), `envelope.ts` (the envelope's data part
+    and the error mapping), `operations.ts` (`OperationState`, the handle-table contract, the outcome rule),
+    `plan.ts` (plans, the fingerprint, `planDrift`, what a plan token binds);
   - `files.ts`: like the CLI it owns its file-system edge — exports go only to `<data dir>/exports/`, and CSV paths
     are checked with the CLI's rules before a service reads them.
+- **mcp** (`src/mcp/*`, A05 spec-M51) may import agent, app, services, domain and ports (types only), and among
+  packages only `@modelcontextprotocol/server` (and its subpaths) and zod. It never imports adapters, cli, server or
+  web, and nothing imports it (T-ARCH-01 has a planted violation per rule). Logic two shells share lives below them,
+  e.g. the error-kind → exit-code table `exitCodeOfKind` in `domain/model`. Its files:
+  - `main.ts` (rebinds the console to stderr before anything loads) and `run.ts` (flags, stdout guard, start line,
+    `serveStdio`, shutdown); `server.ts` (registers the agent catalogue on one `McpServer` per connection, all
+    sharing one `McpShell`; the call-rate limit, the cap and argument checks, the output-schema check);
+  - `shell.ts` + `slot.ts` (the `AgentAccess` of this process: per-call read Apps and the shared write slot, below),
+    `tools.ts` (the core's `AgentContext` for one MCP call), `envelope.ts` (the text block and `CallToolResult`
+    around the core's envelope; the redaction choke point), `schemas.ts` (the zod schemas listed as compact JSON
+    Schema 2020-12), `limits.ts` (rolling destructive and call-rate limits);
+  - `consent.ts` (MRTR / form-elicitation consent around the core's `NeedsConsent`), `tokens.ts` (single-use plan
+    tokens), `operations.ts` (the operation table behind `operation_get` / `operation_cancel`).
 
 ## Processes and the instance lock
 

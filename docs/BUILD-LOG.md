@@ -2658,3 +2658,115 @@ even with no search provider. The run itself was right (it enriches only when `s
 plan destinations were right (they already compared with `"none"`); only `estimate.maxEnrichmentSearches`, the
 estimate total and therefore the `budgets.confirmAboveCalls` threshold were inflated. Now `!== "none"`.
 T-DISC-25 (test/integration/a05-merge-plan.test.ts): RED on the old line (`expected 4 to be +0`), GREEN with the fix.
+
+## MS22a — (A06) Tool core moved to src/agent
+
+Spec: [`docs/spec/amendment-A06-route-writes-through-serve.md`](spec/amendment-A06-route-writes-through-serve.md) §4,
+§9 (D066). Branch `feat/mcp-route-serve`, stacked on PR #2. A behaviour-preserving move: no agent route, no router
+(MS22b / MS22c).
+
+**What moved (old → new)**
+
+| Old | New | Note |
+|---|---|---|
+| `src/mcp/write-tools.ts` | `src/agent/write-tools.ts` | git rename; the 19 local write tools and the batch runner |
+| `src/mcp/egress-tools.ts` | `src/agent/egress-tools.ts` | git rename; the 5 egress tools, `consentMessage` / `consentLine`, the drift check at execution, `NOMINATIM_ATTRIBUTION`, `NO_ELICITATION_MESSAGE`. The MRTR half (`CONSENT_KEY`, the decline / no-answer / foreign-answer messages, `CONSENT_SCHEMA`, the `requestState` answer check, `inputRequired`) → `src/mcp/consent.ts` |
+| `src/mcp/plan.ts` | `src/agent/plan.ts` | git rename; plus from `mcp/tokens.ts`: `PlanRecord`, `PlanTokenEntry`, `PlanAction`, `PLAN_TOKEN_TTL_MS` (the tool descriptions promise it), `PLAN_CHANGED_MESSAGE`, `planDrift` and the fingerprint-section drift; new `AgentPlans` (the store contract) |
+| `src/mcp/files.ts` | `src/agent/files.ts` | git rename; the export and CSV path rules (D059 / D063) |
+| `src/mcp/schemas.ts` | `src/agent/schemas.ts` | git rename; every zod argument / data / envelope schema and row projection. The JSON Schema listing (`compactJsonSchema`, `jsonSchemaOf`, `listedInput`, `listedOutput`, the SDK's `StandardSchemaWithJSON`) stays in a new `src/mcp/schemas.ts` |
+| `src/mcp/tools.ts` | `src/agent/read-tools.ts`, `src/agent/tool.ts`, `src/agent/operations.ts` | the 13 read tools; the tool shape (`ToolSpec`, `ToolOutput`, `ToolAnnotationFlags`, `RO` / `RO_I`); `OperationState`, `TrackedOperation`, `operationOutcome`, `OPERATION_UNTRUSTED`, `UNKNOWN_OPERATION_MESSAGE`, `WaitMsSchema`. `src/mcp/tools.ts` now builds the core's `AgentContext` for one MCP call (T-MCP-02 lists the file) |
+| `src/mcp/envelope.ts` (data part) | `src/agent/envelope.ts` | `okEnvelope` / `errorEnvelope` (new names for the two object literals `okResult` / `errorResult` built), `errorBody`, `errorUntrusted`, `OperationError`, `exitCodeOf`, `argumentError`, `BATCH_ERROR_UNTRUSTED`, `redactDeep`. `src/mcp/envelope.ts` keeps the header line, `blockJson`, the `CallToolResult` wrapping and the one redaction choke point (`result()`: `redactDeep` over `structuredContent`, then the text) |
+| `catalogue()` and the cap check in `src/mcp/server.ts` | `src/agent/catalogue.ts`, `overCap` / `capError` in `src/agent/tool.ts` | `server.ts` registers `catalogue(egress)` in its order; the call order is unchanged (call-rate limit → cap → zod → run) |
+
+`src/mcp` keeps: `server.ts` (SDK registration), `run.ts`, `main.ts`, `shell.ts` (now `implements AgentAccess`, plus
+the `liveWriteApp` getter over `slot.live`), `slot.ts`, `limits.ts` (`McpLimits implements AgentLimits`), `tokens.ts`
+(`PlanTokenStore implements AgentPlans`), `operations.ts` (`OperationTable implements AgentOperations`),
+`envelope.ts`, `schemas.ts`, the new `consent.ts` (MRTR) and `tools.ts` (the context bridge).
+
+**The interfaces the core runs against (`src/agent/context.ts`)**
+
+```ts
+interface AgentLease { hold(): () => void }
+interface AgentAccess {
+  read<T>(fn: (app: App) => Promise<T> | T): Promise<T>;
+  write<T>(fn: (app: App, lease: AgentLease) => Promise<T> | T): Promise<T>;
+  readonly liveWriteApp: App | null; // review R16: a dry run asks the open write App about running operations
+}
+interface AgentContext {
+  access: AgentAccess; operations: AgentOperations; plans: AgentPlans; limits: AgentLimits;
+  consent: AgentConsent; host: AgentHost; editor: "agent"; now: () => number;
+  signal: AbortSignal; progress?: (e: ProgressEvent) => void;
+}
+interface AgentConsent {
+  readonly canAsk: boolean;                                   // MCP: the client declared form elicitation
+  accepted(tool: PlanAction, callToken: string): string | null; // the accepted plan token, or null; throws on decline
+}
+interface ConsentRequest { tool: PlanAction; planToken: string; callToken: string; summary: string }
+interface NeedsConsent { readonly needsConsent: ConsentRequest } // a tool's answer instead of a result
+interface AgentHost { version; dataDir; egress; era; lockHolder(): LockInfo | null } // app_status facts
+// agent/operations.ts: AgentOperations { admit, track, get, wait, cancel, attribution }
+// agent/plan.ts:       AgentPlans { issue, peek, take, discard }
+// agent/context.ts:    AgentLimits { reserveDestructive(n): DestructiveReservation }
+```
+
+`ToolSpec.run(args, ctx: AgentContext)` returns `ToolOutput | NeedsConsent`. An egress call that needs consent returns
+`NeedsConsent` with the unredacted plan summary; `mcp/server.ts` turns it into the MRTR round (`consentRound`: redact
+the summary with the shell redactor, mint the HMAC `requestState`, `inputRequired.elicit`), inside the same `try` as
+before. On the retried call `mcpConsent(request, plans).accepted(...)` runs the old answer check verbatim (foreign
+`requestState` → `validation`; decline / cancel / no answer → token discarded, `cancelled`). A host that receives
+already-consented executions (serve, MS22c) answers `accepted` with the plan at once. The core sets `editor` /
+`createdVia` from `ctx.editor` (was the literal `"agent"`).
+
+**Rings (T-ARCH-01 ext.).** `test/arch/rings.ts`: new ring `agent` (`src/agent/*`) may import agent, app, services,
+domain and ports (types only); packages: zod only (the SDK, any subpath, is refused); built-ins: `node:fs`,
+`node:path`, `node:crypto` only; no dynamic module loading (the loader-hazard check now covers agent). `mcp` may import
+agent; `app` must not; `cli` must not; `server` must not except `src/server/routes/agent.ts` (`AGENT_ROUTE`, the file
+MS22b adds); agent must not import adapters, cli, server (incl. the route), mcp or web. Two new tests in
+`test/architecture.test.ts` plant a violation per rule plus negative controls (the permitted agent imports; `mcp →
+agent`; `src/server/routes/agent.ts → agent` + hono). Mutation check (each rule disabled in turn, rings.ts restored
+by content and its SHA-256 verified): all 10 mutants killed — agent relative rule, ports-types-only, packages,
+built-ins, loader hazards, `app → agent`, `cli/server → agent`, the route exception widened to every server file,
+`mcp → agent` dropped (also fails the real-tree check), `ringOf` agent case dropped. Real-tree plants (removed
+afterwards): an SDK type import in `src/agent/tool.ts`, `src/cli/zz-plant.ts → agent`, `src/server/routes/zz-plant.ts →
+agent` each fail T-ARCH-01; a real `src/server/routes/agent.ts → agent` passes.
+
+**tools/list equality evidence (temporary capture, not committed).** Before the move (HEAD 3dea5d6) and after it, a
+temporary vitest file (`test/mcp/zz-capture-tools-list.test.ts`, deleted before commit; not in the counts) connected
+the harness client for egress `ask` / `allow` / `off` × era `modern` / `legacy`, wrote `client.listTools()` and the raw
+server→client wire messages (handshake + `tools/list`) to 12 files, and `diff -r` compared them: **byte-identical**.
+Two runs before the move were identical too (deterministic). SHA-256 (first 16 hex) of the captured
+`JSON.stringify(listTools(), null, 2)`:
+
+| egress | modern | legacy |
+|---|---|---|
+| ask | `321faaa06d895443…` | `5137e1796d8641f1…` |
+| allow | `321faaa06d895443…` | `5137e1796d8641f1…` |
+| off | `02b0fc7a45ef59c5…` | `10c7d95bd1ea3e52…` |
+
+The built `dist/mcp/main.js` over real stdio (raw JSON-RPC `initialize` 2025-11-25 + `tools/list`) printed a
+`tools/list` line byte-identical to the pre-move in-process wire message in all three modes (149 267 / 149 267 /
+127 164 bytes; 37 / 37 / 32 tools). A permanent golden file was not added: it would be a test beyond the MS22a gate
+count (729 + 4 + the ring tests).
+
+**Tests.** No test was weakened or deleted. Existing tests changed in their import paths only (moved symbols now come
+from their new home): `test/mcp/consent.test.ts`, `envelope.test.ts`, `lock.test.ts`, `review.test.ts`,
+`tools.test.ts`, `write-tools.test.ts`, `test/release.test.ts`. New: the two T-ARCH-01 agent tests.
+
+**Verification**
+
+- `pnpm check`: biome clean (268 files), both `tsc` passes clean, **731 passed, 4 skipped** (729 + 4 before; +2: the
+  T-ARCH-01 agent tests).
+- `pnpm build`: green; `dist/agent/*` emitted; the web bundle is unchanged (`dist/web/assets/index-qBVfCGh7.js`).
+- `node scripts/install-check.mjs`: **PASS** (packed, installed with no lifecycle scripts, `--version` 1.0.0-rc.1, both
+  MCP eras 37 tools / 2 JSON-RPC lines / exit 0, `serve` launch 303 + session 200).
+
+**Notes for MS22b / MS22c**
+
+- `NO_ELICITATION_MESSAGE` stays in the core (it names `--egress allow`): the core raises it when `ctx.consent.canAsk`
+  is false in `ask` mode. A routed (already-consented) execution never reaches it.
+- `AgentPlans` is the plan-token store's contract; serve has no plan tokens (A06 §5), so MS22c has to present the
+  forwarded `consent` (request, fingerprint, follow-up) through `AgentPlans` / `AgentConsent`, and decide how a §7.3
+  follow-up token minted in serve reaches the MCP process.
+- `AgentContext.now` is carried for the host's clock but not read by any tool today.
+- `app_status` reports the MCP connection's `protocolEra` through `AgentHost.era`; reads stay local (D069), so serve
+  never runs it.
