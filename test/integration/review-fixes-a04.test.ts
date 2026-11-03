@@ -2,12 +2,12 @@
 // testable minors. F4 (complete-linkage grouping) lives in test/unit/d046-proximity.test.ts. Loopback servers and
 // in-memory keyrings only: never the internet, never the developer's OS keychain or kernel keyring.
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readFileSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import { HttpDownloader } from "../../src/adapters/download/index.js";
 import {
   KeychainSecretStore,
@@ -30,7 +30,17 @@ import { CliHarness } from "../testkit/cli.js";
 import { MemoryKeyring } from "../testkit/memory-keyring.js";
 import { raw, ServerHarness } from "../testkit/server.js";
 
-const tmp = (prefix: string) => mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), prefix));
+/** Temp dirs made by this file; removed after the file's tests (they used to be left behind). */
+const tmpDirs: string[] = [];
+const tmp = (prefix: string) => {
+  const d = mkdtempSync(path.join(process.env.TMPDIR ?? os.tmpdir(), prefix));
+  tmpDirs.push(d);
+  return d;
+};
+afterAll(() => {
+  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+
 const sha = (b: Uint8Array) => createHash("sha256").update(b).digest("hex");
 const sig = () => new AbortController().signal;
 

@@ -1,10 +1,10 @@
 // T-KIT-05 shared contract suite (A01, part 2): TabularReader over the fixture set (spec-R237). Run for the real
 // reader (MS18). `make` returns the reader; ZIP fixtures that exist only as CSV are packed with test/helpers/zip.ts.
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it } from "vitest";
 import type { Artifact, TabularFailure, TabularReader } from "../../src/ports/sources.js";
 import { fixtureBytes, SOURCES_DIR, writeTemp, zipStored } from "../helpers/zip.js";
 
@@ -31,6 +31,7 @@ export async function tabularFailure(p: Promise<unknown>): Promise<TabularFailur
 export function tabularReaderContract(name: string, make: () => TabularReader): void {
   describe(`T-KIT-05 TabularReader contract: ${name}`, () => {
     const tmp = mkdtempSync(path.join(tmpdir(), "cf-tab-"));
+    afterAll(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
 
     it("T-DS-12 ZIP entry chosen by regex past a SAS decoy; latin1 decoded (Escuela Peñasco Elementary)", async () => {
       const a: Artifact = {
