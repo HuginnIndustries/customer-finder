@@ -1,9 +1,11 @@
 # Amendment A06 — Route MCP writes through a running `serve`
 
-**Status: IMPLEMENTED (MS22a–c); independent review done (FIX-SOON), its findings S1–S9 fixed (D071–D075).**
+**Status: IMPLEMENTED (MS22a–c); independent review done (FIX-SOON), its findings S1–S9 fixed (D071–D075); the
+PR #3 review's findings P3-1–P3-10 fixed (D080).**
 Approved by the owner on 2026-11-01, with the §10 recommendations (D070). Implementation: MS22a–c; docs: MS22d;
-review fixes: §11 "Review fixes". Implementation notes: §11.
-Builds on A05 (PR #2). Decisions: **D064–D069**, review rulings **D071–D075**. New rules continue at **spec-R283**. Milestone **MS22**.
+review fixes: §11 "Review fixes" and "PR #3 review fixes". Implementation notes: §11.
+Builds on A05 (PR #2). Decisions: **D064–D069**, review rulings **D071–D075**, **D080**. New rules continue at
+**spec-R283**. Milestone **MS22**.
 
 ## 0. Why
 
@@ -35,15 +37,21 @@ core as the MCP shell.**
 **The flow:**
 
 ```
-agent ──MCP──► customer-finder mcp ─┬─ read tool  → local read-only App (unchanged)
-                                    └─ write/egress tool:
-                                         slot.open() → lock free?  → local write App (A05, unchanged)
-                                                      → held by serve (server.json alive) → POST /api/v1/agent/call
-                                                                                            └─ serve runs the tool core on its App
+agent ──MCP──► customer-finder mcp ─┬─ read tool → local read-only App (unchanged; operation_get of a remote handle
+                                    │              is forwarded to the serve that runs it)
+                                    └─ write / egress tool (egress: plan token + consent checked here first):
+                                         lock held by a live serve AND server.json names its pid with an agent block?
+                                         ├─ no  → local write slot (A05, unchanged)
+                                         │        └─ busy by serve (it took the lock meanwhile) → look again (≤ 2 s for
+                                         │           its server.json, D075) and forward
+                                         └─ yes → POST /api/v1/agent/hello {rpc, nonce}  (no token; proof checked, D071)
+                                                  POST /api/v1/agent/call (same connection; signed answer checked)
+                                                  └─ serve runs the tool core on its App
+                                                  never connected / hello failed → one local retry through the slot
 ```
 
-- **The routing decision is made per call.** It applies when the write slot cannot get the lock **and** the holder's
-  mode is `serve` **and** `server.json` names a live pid with an `agent` block (§3).
+- **The routing decision is made per call**, before the write slot is touched: it routes when the lock holder is a
+  live process in mode `serve` **and** `server.json` names that pid with an `agent` block (§3).
 - **If `serve` stops between the decision and the call** (connection refused): one local retry through the write slot,
   then the normal busy or other error.
 
@@ -60,22 +68,43 @@ agent ──MCP──► customer-finder mcp ─┬─ read tool  → local read
    - `Content-Type: application/json`
 
    Every other spec-R151…R156 check still applies: the Host allowlist, no CORS (`OPTIONS` → 403), a body cap — the
-   route's own, derived from the tools' argument caps (24 MiB, D072; the browser routes keep 1 MiB).
+   route's own, derived from the tools' argument caps (24 MiB, D072; the browser routes keep 1 MiB; the hello 1 KiB).
+   - **Oversized bodies are never read** (D080, P3-4): a declared `Content-Length` over the cap is refused at the
+     gate (413) before a byte of the body is read; a chunked body is cut off where it crosses the cap; every answer
+     but a 200 carries `Connection: close`, so nothing further is read. A client still writing when the refusal
+     closes the connection may see a reset instead of the 413; the MCP client never sends a body over the cap.
+   - **In-flight budget** (D080, P3-3): the calls in flight (from the gate until the answer is built) may declare at
+     most **64 MiB** of body in total — a chunked body counts as the 24 MiB cap — and at most **4** of them may be
+     larger than 1 MiB. A call past either bound has its body read and dropped (≤ the cap) and gets a signed `429`
+     `operation_busy` with `planSpent: false`; nothing runs. The MCP client returns it as `operation_busy` (exit 4,
+     `details {pid, mode: "serve"}`, the same shape as a held lock: retry later).
    - A browser page cannot meet these. A cross-origin `fetch` with an `Authorization` header needs a CORS preflight,
      which `serve` refuses. Same-origin pages are our own UI, which never sends the header. And a browser always sends
      `Origin` on a POST.
    - The session cookie and CSRF token are **not** accepted on this route. The browser token is **not** accepted on
      any other route.
-3. **Failed attempts** are rate-limited like the launch token (spec-R152, more than 5 per minute → 429). Failures are
-   logged without the presented token, at most one line per refusal class and minute plus a suppressed-count summary
-   (D074; the launch limiter does not log failures at all).
+3. **Failed attempts** are rate-limited like the launch token (spec-R152, more than 5 per minute → 429). A failed
+   attempt is every refusal before the bearer check — on the hello also its 415, its 413 and a malformed body
+   (422); refusals after the bearer check (the missing nonce's 400, the call's 415 and 413, the version check, the
+   in-flight budget's 429) and a hello of another `rpc` do not count. Failures are logged without the presented
+   token, at most one line per refusal class and minute plus a suppressed-count summary (D074; the launch limiter
+   does not log failures at all).
 3a. **`serve` proves itself first** (D071, review S1). Before every call the MCP process sends
-   `POST /api/v1/agent/hello` `{rpc, nonce}` without a token; `serve` answers with
-   `proof = HMAC-SHA256(agentToken, "cf-agent-hello\n" + nonce + "\n" + pid + "\n" + port)`, which the MCP process
-   checks against its own copy of the token and `server.json`'s pid and port before it sends the call on the same
-   connection. Every answer of a call is signed over the call's nonce and the body's SHA-256
-   (`X-Customer-Finder-Signature`) and checked before parsing. A listener that cannot prove the token gets neither
-   the token nor the arguments.
+   `POST /api/v1/agent/hello` `{rpc, nonce}` without a token; `serve` answers `{rpc, proof}` with
+   `proof = HMAC-SHA256(agentToken, "cf-agent-hello\n" + nonce + "\n" + pid + "\n" + port)` over its own pid and
+   port, which the MCP process recomputes from its own copy of the token and `server.json`'s pid and port before it
+   sends the call on the same connection. Every answer of a call is signed over the call's nonce, the HTTP status and
+   the body's SHA-256 — `HMAC-SHA256(agentToken, "cf-agent-resp\n" + nonce + "\n" + status + "\n" +
+   sha256hex(body))` in `X-Customer-Finder-Signature` (D080, P3-5: a status swapped in transit does not verify) —
+   and checked before parsing. A listener that cannot prove the token gets neither the token nor the arguments.
+   - **The hello's `rpc` is checked** (D080, P3-6): a hello of another protocol gets a `422` `config_error` signed
+     over the hello's nonce (as above, status 422), naming only the protocol numbers; the MCP process reports it as
+     `config_error` naming both versions and sends nothing else. An unsigned refusal is an unverified listener.
+   - **What any local process can still learn** (the hello needs no token, and the listener is reachable by every
+     local user): that a customer-finder `serve` listens on the port (the answer's shape, the agent route's error
+     bodies) and its agent protocol number. The hello answer no longer carries the pid, the port or the app version
+     (P3-6), and a proof for a nonce of the caller's choosing is useless without the token: the call's answers are
+     signed over the MCP process's own fresh nonce with a different prefix.
 4. **Version check.** The body carries `{rpc: 1, version}`. If `rpc` differs, or the app version differs, the call is
    refused with `config_error`: "customer-finder serve (pid N) runs version X, this MCP server runs Y — restart one of
    them". There is no silent cross-version execution.
@@ -134,6 +163,17 @@ trusts the caller's checks.
   - Progress events are relayed from the response's `progress` list; there is no SSE on this route.
 - If `serve` exits while an operation runs, its shutdown cancels the operation (spec-R159). The next `operation_get`
   answers `not_found` with "the server that ran this operation has stopped".
+- **If the MCP process exits while a routed operation runs** (D080, P3-1), its shutdown cancels it in `serve`, as it
+  cancels its local ones (A05 §3): one `operation_cancel` per remote handle last seen running, in parallel, through
+  the signed path (hello + signed answer), **at most 1 s in total** (inside A05's 3 s fatal-close bound). A `serve`
+  that is gone or restarted is skipped (its own shutdown cancelled them); one that does not answer in time is left
+  as it is.
+- **A transient failure is not a stopped server** (D080, P3-7). When the `serve` a handle belongs to is still the
+  live lock holder (same pid, same token) but the forward sent nothing but (at most) the hello, the MCP process tries
+  again — 3 attempts, 200 ms apart, looking at the lock and `server.json` again before each — and then answers a
+  retryable `operation_busy` (exit 4, `details {pid, mode: "serve", operationId}`) "cannot reach the customer-finder
+  serve (pid N) that runs this operation; it may still be running". Only a `serve` that is verifiably gone (lock
+  released, pid dead, or a new token) is `not_found`.
 
 ## 6. `serve` start-up while an MCP write is in flight (D068)
 
@@ -147,10 +187,13 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 |---|---|---|---|
 | A1 | A web page drives the agent route (CSRF or DNS rebinding) | Host allowlist; no CORS; route needs bearer + custom header + **no Origin** + no Cookie; token not in any browser-reachable response | T-RTE-03 |
 | A2 | Another local user reads the token | `server.json` is `0600` inside the `0700` data dir; the token rotates per launch | T-RTE-04 |
-| A3 | A stale `server.json` or a pid-reused process (another program now on the old port) | The D071 hello: the listener must prove the agent token for `server.json`'s pid and port before anything else is sent (no token, no arguments otherwise); every answer is signed and checked; failure → `server.json` treated as stale (local write slot: busy while the lock is held), one stderr line; connection failure → local retry. The live-pid check and the version check alone did not cover pid reuse (review S1) | T-RTE-06, review S1 tests (`test/mcp/route-review.test.ts`) |
+| A3 | A stale `server.json` or a pid-reused process (another program now on the old port) | The D071 hello: the listener must prove the agent token for `server.json`'s pid and port before anything else is sent (no token, no arguments otherwise); every answer is signed (status included, P3-5) and checked; failure → `server.json` treated as stale (local write slot: busy while the lock is held), a stderr line (at most one per listener and minute, P3-7); connection failure → local retry. The live-pid check and the version check alone did not cover pid reuse (review S1) | T-RTE-06, review S1 tests (`test/mcp/route-review.test.ts`) |
 | A4 | Egress without consent through the route | The route does not check consent itself (same trust as the CLI, §3.5). The MCP side forwards an egress call only after its consent gate, and `serve` still runs the drift check. Consent is still enforced end to end for the agent | T-RTE-05 |
 | A5 | Version skew between the MCP install and `serve` | The `rpc` + `version` check refuses | T-RTE-07 |
 | A6 | The token leaks into logs | Neither side logs the token or the headers; redactor registration for the token | T-RTE-04 |
+| A7 | A local process (any user) exhausts serve's memory or bandwidth with large or many bodies | The hello's 1 KiB and the call's 24 MiB caps are enforced on the declared length at the gate, before the body is read; chunked bodies are cut off at the cap; a refused body is never drained (`Connection: close`). Authenticated calls share an in-flight budget (64 MiB declared, ≤ 4 calls over 1 MiB): past it a signed 429 `operation_busy`, nothing runs (D080, P3-3 / P3-4) | P3-3 / P3-4 tests (`test/server/agent-route-p3.test.ts`) |
+| A8 | A peer on the path rewrites the HTTP status of a signed answer (a 5xx turned into a 4xx refusal that would return the plan token or the destructive budget) | The signature covers the status (D080, P3-5); a mismatch is `internal` "not signed", no restore | P3-5 tests |
+| A9 | A routed operation keeps running after the agent's MCP process exited | The MCP shutdown cancels every remote handle last seen running (≤ 1 s, signed path; D080, P3-1) | P3-1 tests (`test/mcp/route-p3.test.ts`) |
 
 ## 8. Tests (offline: a real `serve` over 127.0.0.1 in-process or as a built child, as in test/server)
 
@@ -169,6 +212,7 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 | T-ARCH-01 ext. | `agent` ring rules + planted violations; only `server/routes/agent.ts` imports `agent/` |
 | T-REL-03 ext. | privacy.md documents the agent route (local only, token in `server.json` `0600`, same-user trust, the D071 handshake) — `test/release.test.ts` (added with the review fixes) |
 | Review S1–S9 | `test/mcp/route-review.test.ts`, `test/server/agent-route-review.test.ts`, `test/server/agent-body-cap.test.ts` (impostor, signatures, planSpent, body-cap parity, refusal-log bound, redaction, start-up poll, path variants, consent ordering, declined second round) |
+| PR #3 review P3-1–P3-10 | `test/mcp/route-p3.test.ts`, `test/server/agent-route-p3.test.ts` (shutdown cancel, abort during the hello, in-flight budget, oversized bodies and bytes read, status in the signature, the hello's shape and `rpc`, remote-handle retries, the stderr rate limit, reservations on ambiguous failures, a real 5xx signed) |
 
 All of A05's T-MCP tests must stay green unchanged after the move to `src/agent` (MS22a is behaviour-preserving).
 
@@ -206,7 +250,8 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
    schema has `waitMs` (`csv_import`, `operation_get`) keep it in `args`, and a top-level one is refused there.
 3. **`planSpent`.** serve's answer says whether it used the forwarded consent (an operation started, or the drift
    check discarded it). The MCP process takes the plan token before forwarding (single use) and puts it back only
-   when (D073, review S2 / S5) nothing was sent — no connection, or the D071 hello failed — or when serve's
+   when (D073, review S2 / S5) nothing was sent — no connection, the D071 hello failed, or (D080, P3-2) the MCP call
+   was cancelled before the call request was written (during the hello) — or when serve's
    signature-verified answer says `planSpent: false`. Every serve refusal before execution says so explicitly (the
    per-token call-rate cap included, and the HTTP refusals such as the version check); a 5xx, an unsigned or an
    ambiguous answer keeps the token spent. These are A05's "the token stays valid" cases. (The first build restored
@@ -216,9 +261,10 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
    forwarded and serve's size `message`, and mints its own follow-up plan token from that plan, once per handle. The
    confirmed re-run is forwarded with `followUp: true`, and serve drift-checks it like any routed egress call.
 5. **Gate hardening beyond §3.2.** `Sec-Fetch-Site` / `-Mode` / `-Dest` are refused like `Origin` (only browsers send
-   them), and any method but `POST` is refused at the gate. Every gate failure (403s included, not the 415 for a
-   wrong content type) counts toward the 5-a-minute limit. The right credentials always pass, so a local page that
-   burns the budget cannot lock the agent out.
+   them), and any method but `POST` is refused at the gate. Every refusal before the bearer check counts toward the
+   5-a-minute limit (the 403s, the 401, and on the hello its 415, 413 and malformed body); the refusals after it
+   (the call's 415 and 413, the nonce's 400) do not (§3.3; corrected by D080 — this note used to say no 415 counts).
+   The right credentials always pass, so a local page that burns the budget cannot lock the agent out.
 6. **The MCP side's client is `node:http`.** The mcp ring may not import undici (the fetch gate's dependency).
    `node:http` keeps the change to one file, `src/mcp/agent-client.ts`, which dials only `127.0.0.1`; T-MCP-02's
    static check has exactly that one exception, and no ring rule changed.
@@ -227,6 +273,9 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
    hello was sent). A failure after connecting is an `internal` error
    naming serve's pid, never a local re-run, because the call may have run in serve. After a local busy (serve took
    the lock after the router looked) the router looks again and forwards; that forward is the call's single retry.
+   The destructive reservation follows the same line (D080, P3-8): nothing sent or serve's signed refusal → given
+   back; a failure after the connection (a 5xx, an unsigned, cut-off or timed-out answer, a cancel after the call was
+   written) → kept in full, since the items may have been destroyed in serve.
 8. **`operation_cancel` is routed like a write.** It is a write tool (A05), so with serve running it is forwarded
    for unknown handles too: serve's operation table is shared by all its MCP clients. `operation_get` of an unknown
    id stays local (`not_found`); only a handle this process recorded as remote (at most 200) is forwarded.
@@ -247,6 +296,7 @@ Also decided in the build:
 - **Per token = per launch.** serve mints one agent token per launch, so its one `RollingLimits` is the per-token
   cap of §5.
 - **Shutdown** keeps spec-R159's order; routed operations are serve's operations, so its `cancelAll` cancels them.
+  The MCP process's shutdown cancels the routed operations it started, too (§5, D080).
 
 ### Review fixes (S1–S9, D071–D075)
 
@@ -269,7 +319,31 @@ Residual risks (accepted, by design or for v1):
 
 - The route trusts any local process that can read `server.json` (`0600` in the `0700` data directory), as D065
   intends. Such a process could also answer the hello (it knows the token); that is the same-user trust of §3.5.
+  Any local process can send a hello and learn that a `serve` listens on the port and its agent protocol number
+  (§3.3a); nothing more.
 - One hello per routed call (one extra loopback request); deliberately not cached (D071).
 - A forward that fails after connecting may or may not have run in serve; the error names serve's pid.
 - Progress from serve arrives in one batch with each answer (no streaming), at the end of each `waitMs` window.
 - An MCP process keeps at most 200 remote handles; an evicted one answers `not_found` like an unknown one.
+
+### PR #3 review fixes (P3-1–P3-10, D080)
+
+The PR #3 review (owner: "merge if good") found ten gaps; all are fixed on `feat/mcp-route-serve`, each with a
+regression test that fails on the reviewed tree 8cfb75b (BUILD-LOG "PR #3 review fixes (P3-1–P3-10)"):
+
+1. **P3-1** — the MCP shutdown cancels its routed operations in `serve` (§5; ≤ 1 s, parallel, signed path).
+2. **P3-2** — an abort before the call request is written (during the hello) keeps the plan token valid (§11.3).
+3. **P3-3** — the in-flight budget: 64 MiB declared, ≤ 4 calls over 1 MiB; past it a signed 429 → `operation_busy`
+   (§3.2).
+4. **P3-4** — oversized bodies are refused on the declared length at the gate, chunked ones cut off at the cap, and
+   a refused body is never drained (§3.2).
+5. **P3-5** — the answer's signature covers the HTTP status (§3.3a; the one wire change, both sides in this PR).
+6. **P3-6** — the hello answers `{rpc, proof}` only and refuses another `rpc` with a signed `config_error`
+   (§3.3a, with what stays visible to local processes).
+7. **P3-7** — a remote handle whose live `serve` cannot be reached is retried and then a retryable `operation_busy`,
+   not `not_found`; the unverified-listener stderr line is rate-limited (one per listener and minute) instead of
+   once per process (§5, §7 A3).
+8. **P3-8** — an ambiguous failure after the connection keeps the MCP side's destructive reservation (§11.7).
+9. **P3-9** — this file: §2's diagram (the router looks before the write slot; the hello), §3.3 / §11.5 (which
+   refusals count as failed attempts), §3.3a, §5 and §7 (A7–A9).
+10. **P3-10** — the missing tests, among them a real `serve` 5xx being signed.

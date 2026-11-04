@@ -3365,3 +3365,84 @@ The agent token occurs 0 times in serve's log. On stop, serve removed `server.js
 **Not exercised:** Hermes against a running serve (the routing is client-independent; Hermes was smoke-tested against
 the A05 local path); the cost of the per-call hello round trip was not measured; a serve crash mid-call (covered by
 tests only: no local retry after a connection, `internal` naming serve's pid).
+
+## PR #3 review fixes (P3-1–P3-10)
+
+Review of PR #3 at 8cfb75b (owner: "merge if good"). The report file named in the brief
+(`~/.hermes/cache/scratch/review-pr3.md`) and its probes directory were not on disk when the fixes started, and the PR
+has no review comments; the fixes follow the finding list P3-1–P3-10 as handed over. Ruling: **D080**
+(`docs/decisions/DECISIONS.md`; D077–D079 are reserved for `feat/mcp-server`). Branch `feat/mcp-route-serve`, base
+8cfb75b. No new dependency; rings unchanged (`src/mcp/agent-client.ts` keeps its single `node:http` import). Wire:
+`rpc` stays 1; the signed text gains the status and the hello answer loses pid / port / version — both sides ship in
+this PR and the version check refuses a mixed pair. Environment note: the main checkout's `node_modules` had lost
+`@modelcontextprotocol/*` (installed from another branch's lockfile); `pnpm install --frozen-lockfile --offline`
+restored them from the store, with no manifest or lockfile byte changed.
+
+**RED evidence method.** Every new and changed test file was copied into a scratch worktree of 8cfb75b
+(`<scratch>/cf-red-pr3`, `node_modules` linked, removed afterwards) and run there: **29 of 41** tests in the
+five files fail on 8cfb75b, every one on an `AssertionError` (no import or type error: the tests make their own nonces,
+recompute both HMACs — with P3-5's status — from the spec text with `node:crypto`, and use only src symbols that
+existed at 8cfb75b). 18 of the 19 new tests fail there; the 11 failing changed tests fail on the wire change (old hello
+shape / signature text). One new test is a *characterization* (green on both trees), proven by mutation.
+
+| Finding | Fix | Tests (new: `test/mcp/route-p3.test.ts`, `test/server/agent-route-p3.test.ts`) | RED on 8cfb75b |
+|---|---|---|---|
+| **P3-1** routed operations outlive the MCP process | `McpShell.close()` starts `Router.cancelRemote()` (in parallel with the local cancel / App close, awaited last): one `operation_cancel` per remote handle last seen `running` (`RemoteOperation.status`, updated from every answer; `OperationTable.liveRemote()`), through `HttpAgentClient` (hello + signed answer), all aborted after `SHUTDOWN_CANCEL_MS` = 1 s; a serve that is gone or restarted is skipped (`#servesStill`) | "a routed operation still running ends cancelled in serve after the MCP shell closes" (close < 1.5 s; serve's report `cancelled`; `agentCalls` = geocode, operation_cancel); "a remote operation already seen finished is not cancelled again; a serve that never answers does not hold the shutdown past ~1 s" (+ a serve stopped first: nothing forwarded) | `expected undefined to be 'cancelled'`; the second test: *characterization* |
+| **P3-2** abort during the hello spent the plan token | `exchange` tracks `written`; an abort before the request got its payload, or any abort of the hello, is `CancelledUnsentError` (a `cancelled` ServiceError); the router restores the token and answers `cancelled` "Cancelled before the operation started — nothing was sent"; writes refund | "cancelled during the hello → the token stays valid, only the hello was sent; cancelled after the call was written → spent"; "(client) aborted after the hello verified but before the call request was written → CancelledUnsentError" (a signal whose second look is aborted) | `expected [Function] to not throw … 'Unknown, used or expired plan token'`; client: `expected UnverifiedServeError … to match { kind: 'cancelled' }` (the old client stops at the new hello shape) |
+| **P3-3** no in-flight memory bound on the agent route | `AgentBudget` (`routes/agent.ts`): admitted on the call path before the body is read, released when the answer is built — ≤ `AGENT_INFLIGHT_BYTES` 64 MiB declared in flight (chunked = `AGENT_BODY_LIMIT`), ≤ `AGENT_MAX_LARGE_CALLS` 4 calls over `AGENT_LARGE_CALL_BYTES` 1 MiB; past it `AgentEndpoint.busy`: body read and dropped (`discardBody`, ≤ the cap), signed 429 `{error: {kind: operation_busy, details: {limitBytes, maxLargeCalls}}, planSpent: false}`, logged through the D074 refusal log (class `busy`). Client: a signed 429 → `CallRefusedError("operation_busy", …, {details: {pid, mode: "serve"}})` (exit 4 — the A05 busy shape, so agents retry later) | serve: "at most 4 calls above 1 MiB in flight …", "a call refused by the budget has its body consumed: the 429 arrives and the connection ends cleanly (no reset)", "at most 64 MiB declared in flight (a chunked body counts as the 24 MiB cap) …"; MCP: "budget exhausted → operation_busy (exit 4 …); the plan token stays valid and the destructive reservation is given back" | `expected 200 to be 429` (×3: the old route took every call); MCP: `expected {} to match object { kind: 'operation_busy' }` |
+| **P3-4** oversized bodies read (and drained) before refusal | gate (`AgentEndpoint.check`): a declared `Content-Length` over `HELLO_BODY_LIMIT` (hello; a counted failure, 413) or over `AGENT_BODY_LIMIT` (call, after the bearer check: signed 413, `planSpent: false`) is refused before the body is touched; `readJson(…, {drain: false})` cuts a chunked body off at the cap (no `discardRest`); security.ts sets `Connection: close` on every non-200 agent answer | "a declared Content-Length over the cap … → 413 before any body byte; the answer closes the connection"; "the bytes serve accepts stay bounded" (a raw socket pumps up to 160 MiB: accepted ≈ 2.5 MiB for a 1 GiB declared hello or call and a chunked hello, ≈ 26 MiB for a chunked call — the 24 MiB cap plus the socket buffers; bounds 16 MiB / 40 MiB) | `expected 422 to be 413` (the old hello drained, then called it malformed); `hello, 1 GiB declared: 69468160 bytes accepted: expected … to be less than 16777216` |
+| **P3-5** the status was outside the signature | `responseSignature(token, nonce, status, body)` = HMAC over `"cf-agent-resp\n" + nonce + "\n" + status + "\n" + sha256hex(body)`; serve's `seal` and the client's check both pass the HTTP status | serve: "serve signs nonce + status + body: every status verifies only with its own status (200, 413, 415, 422)"; MCP: "serve's 500 turned into a 422 in transit (body and signature untouched) is refused as unsigned …" (a TCP proxy rewrites the status line in front of the real serve) | serve: `expected '4Lcc…' to be 'XZEe…'`; MCP: `expected 'boom in serve' to contain 'not signed by customer-finder serve'` (the old client took the swapped 500 as a refusal) |
+| **P3-6** the hello exposed pid / port / version and ignored `rpc` | hello answer `{rpc, proof}` (`AgentHelloResponseSchema`); the client recomputes the proof for `server.json`'s pid and port; a hello of another `rpc` → 422 `config_error` `{details: {rpc: 1}}` naming only protocol numbers, signed over the hello's nonce (`helloOfAnotherRpc`), not a counted failure; the client turns a *signed* one into `CallRefusedError("config_error", versionMismatchMessage(…), {planSpent: false})`; unsigned → unverified as before | serve: "the answer is {rpc, proof}; a hello of another rpc → 422 config_error signed over its nonce, no pid or version, not a failed attempt" (6 in a row, no 429); MCP: "a signed 422 config_error to the hello → config_error naming both versions; nothing but the hello sent …; unsigned → stale as before" | `expected { rpc: 1, pid: …, …(3) } to deeply equal { rpc: 1, …(1) }`; MCP: `expected { kind: 'operation_busy' } to match { kind: 'config_error', exitCode: 3 }` |
+| **P3-7** a transient hello failure read as "server stopped" | `#forwardOperation`: while the handle's serve is the live lock holder with the same token (`#servesStill`, looked at before every attempt), a forward that sent nothing but the hello is retried — `OPERATION_ATTEMPTS` 3, `OPERATION_RETRY_MS` 200 — then `operation_busy` (exit 4) `serverUnreachableMessage(pid)` "… it may still be running — retry in a moment", `details {pid, mode: "serve", operationId}`; `not_found` only when that serve is gone. `#reportUnverified`: one line per listener per `REPORT_WINDOW_MS` 60 s (`RouterOptions.now`), stale keys pruned | "operation_get of a remote handle retries (3 × 200 ms); persistent failure with serve alive → retryable operation_busy …; serve gone → not_found" (a client double failing the first N forwards); "the unverified-listener stderr line is rate-limited per listener and minute" | `{"kind":"not_found",…}: expected true to be false`; `expected [ Array(1) ] to have a length of 2 but got 1` |
+| **P3-8** ambiguous failures refunded the destructive budget | `#forwardWrite`: a failure after the connection that is not serve's signed refusal (`CallRefusedError`) keeps the whole reservation (`kept = n`); `CancelledUnsentError` / unsent → refund | "a signed 5xx, a cancel after the call was written and a cut-off answer keep the items reserved; serve's signed refusal gives them back (real serve)" (5 → 5 after the refusal → 12 → 25) | `expected +0 to be 5` |
+| **P3-9** docs drift | A06: status line; §2 diagram (the router looks before the write slot; the hello; the fallback); §3.2 (gate caps, budget); §3.3 (which refusals count — the hello's 415 does, the call's does not); §3.3a (status in the MAC, the hello's shape and `rpc`, what local processes can still learn); §5 (MCP shutdown cancel; unreachable ≠ stopped); §7 A3 + new A7–A9; §8 row; §11.3 / §11.5 (corrected) / §11.7; "PR #3 review fixes". privacy.md (signature, what other local programs see, size and busy, shutdown), README (busy, shutdown cancel), architecture.md (gate, budget, authenticity, custody, operations, limits), CHANGELOG `[Unreleased]` (Security, Fixed) | — | — |
+| **P3-10** missing tests | the tests above, plus "an unexpected exception in the call path → 500, signed over nonce + 500 + body, no stack in the body" (serve) and "serve's 500 is signed and reaches the agent as internal 'it may have run'; the plan token stays spent, the reservation kept" (MCP) | serve: `expected 'gels…' to be 'ZFes…'` (old text); MCP: `expected +0 to be 4` |
+
+**Budget numbers and memory (P3-3).** 64 MiB in flight holds two calls at the 24 MiB cap (the largest legal call is
+18.3 MB) or three 20 MiB calls; four calls over 1 MiB at most. Rough measurement (`measure.mjs` in
+`~/.hermes/cache/scratch/p3-mutation/`): a built `serve` child on a temp home (file secret backend), N concurrent
+`notes_append` calls of 20 MiB each (fully received and JSON-parsed, then refused by the tool's 5 000-character
+limit), peak RSS (`VmHWM` of the server process) above its idle peak (~105 MiB). One run each, Linux x64, Node 22:
+
+| N × 20 MiB | 8cfb75b: answers, peak Δ | this tree: answers, peak Δ |
+|---|---|---|
+| 4 | 4 × 200, +210 MiB | 3 × 200 + 1 × 429, +183 MiB |
+| 8 | 8 × 200, +311 MiB | 3 × 200 + 5 × 429, +169 MiB |
+| 16 | 16 × 200, +493 MiB | 3 × 200 + 13 × 429, +237 MiB |
+| 32 | 32 × 200, +737 MiB | 3 × 200 + 29 × 429, +198 MiB |
+
+A received-and-parsed call costs about 4.5× its body at its peak (bytes, the decoded string, the parsed object); the
+budget caps that at roughly 3 × 64 MiB plus the transient buffers of the drained refusals, independent of N.
+
+**Changed existing tests (intended, the wire change).** `test/mcp/route-review.test.ts`: `signatureOf` takes the
+status; the token peers and impostors answer the hello `{rpc, proof}`; "a valid proof for another pid or port" now
+expects the reason "no valid proof of the agent token" for both (the answer carries no pid / port to name).
+`test/server/agent-route-review.test.ts`: `signatureOf` / `signedBy` take the status; the hello answer is
+`{rpc, proof}`; the 24 MiB + 1 body is now declared and not sent (`declaredOnly`) — the gate answers before reading,
+and a client still writing when the refusal closes the connection may see a reset on macOS / Windows.
+`test/server/agent-process.test.ts` T-RTE-04: the child's hello answer is `{rpc, proof}`. No assertion was removed.
+
+**Mutation check** (`~/.hermes/cache/scratch/p3-mutation/mutate.py`, the skill's harness with labels; anchors
+asserted, every file restored by content and `src/` diffed against a post-fix backup afterwards): **35 mutants, 35
+killed** — 33 in the first run; the two survivors (the client's abort-before-write branch between the hello and the
+call; the busy refusal's body drain) were states no test built, so the two tests "(client) aborted after the hello
+verified but before the call request was written" and "a call refused by the budget has its body consumed" were added
+(the drain one with a 20 MiB refused body: with 2 MiB, Node's own request dump happened to win the race against the
+close), and both mutants were then killed. Mutants: no shutdown cancel; no 1 s bound; finished handles cancelled;
+status not tracked; a gone serve not skipped; hello abort not unsent; no restore in the router; exchange abort mapping;
+no byte budget; no large-call cap; chunked counted 0; large count / bytes never released; no client 429 mapping;
+busy body not drained; hello / call gate size checks; call / hello drain; no `Connection: close`; `readCapped`
+ignoring `drain: false`; serve signing a fixed status; the status out of the MAC on both sides; hello `rpc`
+unchecked; the rpc refusal unsigned; the client ignoring a signed refusal / trusting an unsigned one; the hello
+leaking the version; no retry; `not_found` on persistent failure; no re-check between attempts; the stderr line once
+forever / unthrottled; refund on an ambiguous failure; keep on a signed refusal.
+
+**Verification** (this tree): `pnpm check` — `biome check .` clean (287 files), both `tsc --noEmit` clean, `vitest
+run` **804 passed + 4 skipped** (73 files; 8cfb75b: 785 + 4 in 71). `pnpm build` ok. `node scripts/install-check.mjs`
+PASS (packed tarball, no lifecycle scripts, `--version`, MCP over both eras with 37 tools, serve launch + session).
+
+**Left open / residual.** A client that keeps writing a body after the gate refused it may see a TCP reset instead of
+the 413 / 401 on macOS / Windows (the MCP client never sends a body over the cap; the budget's 429 drains the body,
+so it arrives cleanly). A routed operation whose `serve` does not answer the shutdown cancel within 1 s keeps
+running there. The memory figures are single rough runs on one machine. The full OS matrix (CI) has not run on this
+tree.

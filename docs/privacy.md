@@ -172,10 +172,14 @@ write at the same time. Read tools keep running in the MCP server.
 - **`serve` proves itself before anything is sent.** Before each call, the MCP server runs a handshake
   (`POST /api/v1/agent/hello`, carrying only a random challenge): `serve` must answer with a keyed hash of the
   challenge, its pid and its port that only the holder of the token can compute. Every answer to a call is signed
-  the same way, and the MCP server checks the signature before it reads the answer. So if `serve` crashed and left
-  `server.json` behind, and another program now uses that port, that program receives neither the token nor your
-  data: the MCP server treats the file as stale, runs the call itself (which reports the lock as busy while it
-  still looks held) and prints one line about it on its stderr.
+  the same way (its HTTP status included, so a changed status does not pass), and the MCP server checks the signature
+  before it reads the answer. So if `serve` crashed and left `server.json` behind, and another program now uses that
+  port, that program receives neither the token nor your data: the MCP server treats the file as stale, runs the
+  call itself (which reports the lock as busy while it still looks held) and prints a line about it on its stderr
+  (at most one a minute per listener).
+- **What other local programs can see.** The handshake needs no token, and any program on your machine (any user)
+  can send one: it learns that a customer-finder `serve` listens on that port and the version number of the agent
+  protocol, nothing else — not the pid, the app version or the token, and no data.
 - **Browsers cannot use it.** The route accepts only requests with that token as a bearer token, a custom header
   and a JSON body, and with no `Origin`, `Cookie` or `Sec-Fetch-*` header. A web page always sends `Origin` on a
   POST, and `serve` refuses CORS preflights. The browser session does not work on this route, and the agent token
@@ -194,7 +198,11 @@ write at the same time. Read tools keep running in the MCP server.
 - **Logs.** `serve` logs one line per routed call in your data directory (the tool, its outcome and duration),
   never the arguments or the token. Results are redacted by `serve` and again by the MCP server.
 - **Size.** A routed call may be as large as the largest call the tools accept (the route's limit is 24 MiB, derived
-  from the tools' own limits); the browser routes keep their 1 MiB limit.
+  from the tools' own limits); the browser routes keep their 1 MiB limit. A request that declares more is refused
+  before `serve` reads its body, and `serve` takes at most 64 MiB of agent calls at once (at most four of them over
+  1 MiB); a call beyond that is refused as busy and nothing runs.
+- **Stopping the MCP server** cancels the operations it started in `serve`, as it cancels its own; the web app shows
+  them as cancelled.
 
 ## What is never sent
 

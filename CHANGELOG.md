@@ -58,6 +58,11 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Routed agent calls (PR #3 review, D080): stopping the MCP server cancels the operations it started in `serve`; a
+  call cancelled during the handshake keeps its plan token; a call that may have run in `serve` keeps its
+  destructive-change budget spent; a brief connection problem no longer makes `operation_get` report a running
+  routed operation as stopped (it retries, then answers busy "it may still be running"); the "not routing" stderr
+  line repeats at most once a minute instead of once per process.
 - Routed agent calls (A06 review S3, S7): a valid call larger than 1 MiB, e.g. 25 long outreach drafts, no longer
   fails with an internal error while `serve` runs; a call too large for the route is a validation error asking to
   split the batch. An MCP write made while `serve` is still starting (lock taken, `server.json` not written yet) waits
@@ -95,6 +100,14 @@ versions follow [Semantic Versioning](https://semver.org/).
 - `serve` validates every routed call again, recomputes the plan on its own settings (a changed plan is refused and
   nothing is sent), applies its own per-token rolling caps, and redacts before replying. The MCP server dials only
   `127.0.0.1`.
+- Agent route PR #3 review fixes (P3-1–P3-10, D080):
+  - `serve` refuses an oversized request on its declared length before reading the body (hello 1 KiB, call 24 MiB),
+    cuts chunked bodies off at the cap and never drains a refused body; it takes at most 64 MiB of agent calls at
+    once (at most four over 1 MiB) and answers more as busy (a retryable `operation_busy` for the agent, nothing
+    runs).
+  - The answer signature covers the HTTP status, so a status changed in transit is refused.
+  - The handshake answer carries only the proof and the protocol number (no pid, port or app version for other local
+    programs), and a handshake of another protocol gets a signed configuration error.
 
 ## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
 

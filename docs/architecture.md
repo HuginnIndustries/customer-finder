@@ -184,17 +184,24 @@ agent ─stdio─► mcp/server.ts (call-rate cap, batch cap, zod) ─► mcp/ro
   `Origin`, `Cookie` or `Sec-Fetch-*`; `X-Customer-Finder-Agent: 1`; `Authorization: Bearer <agent token>` compared
   in constant time; a nonce in `X-Customer-Finder-Nonce`; `Content-Type: application/json`; the route's own body cap
   of 24 MiB, derived from the tools' argument caps so every call that is valid locally is accepted (D072; the browser
-  routes keep 1 MiB). The browser session and CSRF checks never run there, and the agent token is accepted on no
-  other path. More than 5 failures a minute → 429 (the right credentials still pass); failures are logged at most
-  once per kind and minute, plus a count of the rest (D074).
+  routes keep 1 MiB; the hello 1 KiB). A declared length over the cap is refused before the body is read, a chunked
+  body is cut off at the cap, and every non-200 answer closes the connection (D080). The browser session and CSRF
+  checks never run there, and the agent token is accepted on no other path. More than 5 failures a minute → 429
+  (the right credentials still pass); failures are logged at most once per kind and minute, plus a count of the rest
+  (D074).
+- **In-flight budget** (D080): the calls in flight may declare at most 64 MiB of body (chunked = the 24 MiB cap) and
+  at most 4 of them may be over 1 MiB (`AgentBudget` in `routes/agent.ts`); past it the body is dropped and a signed
+  429 `operation_busy` (`planSpent: false`) is answered — the MCP side returns a retryable `operation_busy`.
 - **Authenticity of `serve`** (D071): before each call the client sends `POST /api/v1/agent/hello` with a random
-  nonce and no token; `serve` answers `proof = HMAC-SHA256(token, "cf-agent-hello\n" nonce "\n" pid "\n" port)`,
-  and the client checks it (constant time) and that pid and port are `server.json`'s before it writes the call on
-  the same connection. Every answer of an authenticated call carries `X-Customer-Finder-Signature =
-  HMAC-SHA256(token, "cf-agent-resp\n" nonce "\n" sha256hex(body))`, checked before parsing (failure: `internal`
-  naming the port, no fallback). A listener that cannot prove the token (a stale `server.json` whose port another
-  program took) gets neither the token nor the arguments; the router treats `server.json` as stale (local slot, one
-  stderr line). The forwarded `untrusted` pointers are unioned with the tool's own.
+  nonce and no token; `serve` answers `{rpc, proof}` with `proof = HMAC-SHA256(token, "cf-agent-hello\n" nonce "\n"
+  pid "\n" port)` over its own pid and port, and the client recomputes it for `server.json`'s pid and port
+  (constant time) before it writes the call on the same connection; a hello of another `rpc` gets a signed 422
+  `config_error` (D080). Every answer of an authenticated call carries `X-Customer-Finder-Signature =
+  HMAC-SHA256(token, "cf-agent-resp\n" nonce "\n" status "\n" sha256hex(body))` (the status since D080), checked
+  before parsing (failure: `internal` naming the port, no fallback). A listener that cannot prove the token (a stale
+  `server.json` whose port another program took) gets neither the token nor the arguments; the router treats
+  `server.json` as stale (local slot; a stderr line, at most one per listener and minute). The forwarded `untrusted`
+  pointers are unioned with the tool's own.
 - **Token** (D065): 256 random bits per `serve` launch, separate from the browser launch token, written into
   `server.json` as `agent {token, rpc, version}` (`0600`, removed on exit) and registered with the redactor.
 - **Handshake:** the body carries `{rpc, version}`; another protocol or app version is `config_error` naming both
@@ -204,14 +211,18 @@ agent ─stdio─► mcp/server.ts (call-rate cap, batch cap, zod) ─► mcp/ro
   the plan token, then forwards `consent {request, plan, planFingerprint, followUp?}` with `args: {}`. `serve`
   re-validates, recomputes the plan on its own config and runs the drift check (`conflict`, nothing sent), and runs
   the execute phase in `allow` mode. The token is put back only when nothing was sent (no connection, a failed
-  hello) or when `serve`'s signed answer says `planSpent: false` (every refusal before execution says so, D073); a
-  5xx, an unsigned or a cut-off answer keeps it spent.
+  hello, a cancel during the hello — D080) or when `serve`'s signed answer says `planSpent: false` (every refusal
+  before execution says so, D073); a 5xx, an unsigned or a cut-off answer keeps it spent.
 - **Operations** a routed call starts run in `serve`'s OperationManager, so the web app shows them; the MCP table
   keeps them as remote handles, and `operation_get` / `operation_cancel` are forwarded (progress comes back in the
   answer, no SSE). A handle whose `serve` is gone answers `not_found` ("the server that ran this operation has
-  stopped").
+  stopped"); one whose `serve` is alive but unreachable is retried (3 × 200 ms) and then a retryable
+  `operation_busy` ("it may still be running", D080). The MCP shutdown cancels every remote handle last seen
+  running (`Router.cancelRemote`, parallel, ≤ 1 s).
 - **Limits:** the MCP process counts the call and reserves destructive items in its own caps first; `serve` applies
-  its own per-token caps with the same limits, so two MCP clients cannot double the budget.
+  its own per-token caps with the same limits, so two MCP clients cannot double the budget. A failure after the
+  connection keeps the reserved items (they may have been destroyed in `serve`, D080); nothing sent or a signed
+  refusal gives them back.
 - **Failures:** a forward that never connected (or whose hello failed) is retried once locally; a failure after the
   call was sent is an `internal` error naming `serve`'s pid, never a local re-run (the call may have run there).
 

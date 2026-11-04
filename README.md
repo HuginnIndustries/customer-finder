@@ -136,6 +136,10 @@ left behind by a crashed `serve` never sends your data to another program.
 - If you start `serve` while an agent or CLI write is in flight, it waits up to 10 s for that write to finish.
 - The MCP server and `serve` must be the same version. Otherwise write tools fail with an error naming both versions:
   restart one of them.
+- While `serve` is busy with other large agent calls (more than 64 MiB of call data, or more than four calls over
+  1 MiB, at once), a routed call fails as busy (exit code 4) and nothing runs: retry it.
+- When the MCP server stops, it cancels the operations it started in `serve` (imports, discovery, contact searches),
+  as it cancels its own.
 
 **Claude Code:**
 
