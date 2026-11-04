@@ -132,9 +132,17 @@ about where the app itself sends data, but it adds one new recipient you should 
   page, each re-checked) may lead to other public hosts. You get a warning when the address has a query string, and when an agent chose it (set by an MCP
   client, or brought in by a CSV import the agent ran). Check that address before you accept. Discovery fetches only
   the homepages of prospects that run found, with plain GET requests that carry nothing of yours.
-- **Files an agent can read.** `csv_import` via MCP reads only `.csv`, `.tsv` or `.txt` files of at most 50 MiB that
-  are not inside a hidden (dot) directory such as `~/.ssh`, under `/proc`, `/sys` or `/dev`, or inside the app's data
-  directory. Prospects and contacts it creates are marked as created by the agent.
+- **Files an agent can read.** `csv_import` via MCP reads files only from the folders you list in the
+  `mcp.importDirs` setting, and from the folders inside them. No folder is listed by default, so an agent can read no
+  file until you add one. You can add one with `customer-finder config set mcp.importDirs '["/home/you/lists"]'` or
+  in the web app under Settings → AI agents (MCP). An agent can neither read nor change this list; `app_status` tells
+  it only how many folders are listed. The check uses the file's real path, so a link that leads out of a listed
+  folder is refused. Inside a listed folder, the tool reads only `.csv` or `.tsv` files of at most 50 MiB. It still
+  refuses files inside a hidden (dot) directory such as `~/.ssh`, under `/proc`, `/sys` or `/dev`, and inside the
+  app's data directory. **What the agent imports, including the dry-run preview of the first rows, goes to its model
+  provider.** So don't list a folder that holds password-manager or browser exports, recovery codes or other
+  secrets, such as `Downloads`. Prospects and contacts an agent creates are marked as created by the agent. Rows it
+  changes are marked as edited by the agent. A contact whose email or phone it changes is no longer marked verified.
 - **`--egress` (you set it in the client's configuration).** `ask` (the default): each egress call with a destination
   asks you through your client's consent prompt (an MCP form elicitation showing the plan); declining sends nothing,
   and a client that cannot ask is refused. `allow`: you consent in advance to every egress call the agent plans; the
