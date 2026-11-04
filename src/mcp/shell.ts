@@ -23,7 +23,8 @@
 // - **First open** (review R7): a database that does not exist yet or needs a migration is created / migrated once,
 //   through the shared write slot, before any read App opens — parallel first calls never contend with this process's
 //   own lock, and a read on an older schema works.
-// - **Shutdown** (§3, spec-R159 parity): running operations cancelled, every App closed, the lock released.
+// - **Shutdown** (§3, spec-R159 parity): running operations cancelled — P3-1: those running in a `serve` too (the
+//   router's `cancelRemote`, ≤ 1 s, in parallel with the rest) —, every App closed, the lock released.
 // - **Routing** (A06, D064 / D069): `router` (router.ts) decides per call whether a write or egress call runs here or
 //   in a running `serve` (its agent route); reads always run here.
 import { randomBytes } from "node:crypto";
@@ -204,15 +205,20 @@ export class McpShell implements AgentAccess {
     });
   }
 
-  /** Shutdown: cancels operations, closes every open App and releases the lock (§3). Idempotent. */
+  /**
+   * Shutdown: cancels operations — P3-1: the routed ones in their serve as well (best effort, ≤ 1 s) —, closes every
+   * open App and releases the lock (§3). Idempotent.
+   */
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    const remote = this.router.cancelRemote().catch(() => undefined);
     this.operations.cancelAll();
     for (const app of [...this.#reads]) {
       this.#reads.delete(app);
       await app.close();
     }
     await this.slot.close();
+    await remote;
   }
 }

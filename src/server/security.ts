@@ -7,7 +7,8 @@
 // server/routes/agent) is an exact-path branch after the Host and OPTIONS checks: its own gate (bearer agent token —
 // not on the hello —, custom header, no Origin / Cookie / Sec-Fetch-*, JSON) runs instead of the session / CSRF
 // checks, which never apply to it — and the agent token authenticates nothing else, since every other path only knows
-// the session cookie. D071: the answer of an authenticated call is signed with the agent token before it leaves.
+// the session cookie. D071: the answer of an authenticated call is signed with the agent token before it leaves. PR #3
+// review P3-4 (D080): every agent-route answer but a 200 carries `Connection: close`, so a refused body is never read.
 import type { Context, MiddlewareHandler } from "hono";
 import { parseCookies, SESSION_COOKIE, type Session, type SessionStore } from "./session.js";
 
@@ -68,6 +69,9 @@ export function securityMiddleware(opts: {
       // D071: the answer of an authenticated call is signed (its refusals and server errors included)
       await opts.agent.seal(c);
       decorate(c);
+      // P3-4: every answer but a 200 closes the connection — a refused body is never read further (the hello's 200
+      // keeps it: the call follows on the same connection, D071)
+      if (c.res.status !== 200) c.res.headers.set("Connection", "close");
       return;
     }
     const session = opts.sessions.get(parseCookies(c.req.header("cookie"))[SESSION_COOKIE]);

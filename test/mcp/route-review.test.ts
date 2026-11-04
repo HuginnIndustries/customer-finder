@@ -86,8 +86,9 @@ function routerOf(shell: McpShell, o: ConstructorParameters<typeof Router>[2] = 
 const hmac = (token: string, text: string) => createHmac("sha256", token).update(text, "utf8").digest("base64url");
 const proofOf = (token: string, nonce: string, pid: number, port: number) =>
   hmac(token, `cf-agent-hello\n${nonce}\n${pid}\n${port}`);
-const signatureOf = (token: string, nonce: string, body: string) =>
-  hmac(token, `cf-agent-resp\n${nonce}\n${createHash("sha256").update(body, "utf8").digest("hex")}`);
+// P3-5: the signed text covers the HTTP status
+const signatureOf = (token: string, nonce: string, status: number, body: string) =>
+  hmac(token, `cf-agent-resp\n${nonce}\n${status}\n${createHash("sha256").update(body, "utf8").digest("hex")}`);
 
 interface Seen {
   method: string;
@@ -159,13 +160,8 @@ async function tokenPeer(
   const p = await peer((q) => {
     if (q.url === "/api/v1/agent/hello") {
       const nonce = (JSON.parse(q.body) as { nonce: string }).nonce;
-      const json = {
-        rpc: AGENT_RPC,
-        pid: STALE_PID,
-        port,
-        version: "x",
-        proof: proofOf(token, nonce, STALE_PID, port),
-      };
+      // P3-6: the hello answer is {rpc, proof} only
+      const json = { rpc: AGENT_RPC, proof: proofOf(token, nonce, STALE_PID, port) };
       return { status: 200, body: JSON.stringify(json) };
     }
     const a = call(q);
@@ -173,9 +169,9 @@ async function tokenPeer(
     const nonce = String(q.headers["x-customer-finder-nonce"] ?? "");
     const sig =
       a.sign === "valid"
-        ? signatureOf(token, nonce, body)
+        ? signatureOf(token, nonce, a.status, body)
         : a.sign === "forged"
-          ? signatureOf(token, "another-nonce", body)
+          ? signatureOf(token, "another-nonce", a.status, body)
           : undefined;
     return { status: a.status, body, ...(sig ? { headers: { "x-customer-finder-signature": sig } } : {}) };
   });
@@ -219,22 +215,13 @@ describe("A06 review fix S1 (D071) the MCP process authenticates serve before an
     const impostors: [string, (q: Seen, port: number) => Reply][] = [
       ["a plain HTTP server", () => ({ status: 404, body: "not found", headers: { "content-type": "text/plain" } })],
       ["garbage", () => ({ status: 200, body: "{nope" })],
-      [
-        "a forged hello",
-        (_q, port) => ({
-          status: 200,
-          body: JSON.stringify({ rpc: AGENT_RPC, pid: STALE_PID, port, version: shell.version, proof: "A".repeat(43) }),
-        }),
-      ],
+      ["a forged hello", () => ({ status: 200, body: JSON.stringify({ rpc: AGENT_RPC, proof: "A".repeat(43) }) })],
       [
         "a proof under another token (another data directory's serve)",
         (q, port) => {
           const nonce = (JSON.parse(q.body || "{}") as { nonce?: string }).nonce ?? "";
           const proof = proofOf(OTHER_TOKEN, nonce, STALE_PID, port);
-          return {
-            status: 200,
-            body: JSON.stringify({ rpc: AGENT_RPC, pid: STALE_PID, port, version: shell.version, proof }),
-          };
+          return { status: 200, body: JSON.stringify({ rpc: AGENT_RPC, proof }) };
         },
       ],
     ];
@@ -262,12 +249,7 @@ describe("A06 review fix S1 (D071) the MCP process authenticates serve before an
       expect(fake.bytes(), name).not.toContain("/api/v1/agent/call");
     }
     // egress: the impostor gets no consent; nothing was sent, so the plan token stays valid
-    let port = 0;
-    const fake = await peer(() => ({
-      status: 200,
-      body: JSON.stringify({ rpc: AGENT_RPC, pid: STALE_PID, port, version: shell.version, proof: "B".repeat(43) }),
-    }));
-    port = fake.port;
+    const fake = await peer(() => ({ status: 200, body: JSON.stringify({ rpc: AGENT_RPC, proof: "B".repeat(43) }) }));
     staleServe(h.dir, fake.port, shell.version);
     stubNominatim(h.agent);
     const tok = await h.planToken(GEOCODE);
@@ -302,16 +284,8 @@ describe("A06 review fix S1 (D071) the MCP process authenticates serve before an
         const nonce = (JSON.parse(q.body || "{}") as { nonce?: string }).nonce ?? "";
         const pid = lie.pid ?? STALE_PID;
         const p = lie.port ?? port;
-        return {
-          status: 200,
-          body: JSON.stringify({
-            rpc: AGENT_RPC,
-            pid,
-            port: p,
-            version: shell.version,
-            proof: proofOf(TOKEN, nonce, pid, p),
-          }),
-        };
+        // P3-6: no pid or port in the answer — the client recomputes the proof for server.json's
+        return { status: 200, body: JSON.stringify({ rpc: AGENT_RPC, proof: proofOf(TOKEN, nonce, pid, p) }) };
       });
       port = fake.port;
       staleServe(h.dir, fake.port, shell.version, TOKEN);
@@ -324,12 +298,10 @@ describe("A06 review fix S1 (D071) the MCP process authenticates serve before an
       expect(fake.bytes(), JSON.stringify(lie)).not.toContain(TOKEN);
       expect(fake.bytes(), JSON.stringify(lie)).not.toContain("secret note");
     }
-    // the stderr line names what was wrong (the proof alone would also fail: it is bound to server.json's pid/port)
+    // the proof is bound to server.json's pid and port (P3-6: recomputed by the client, never read from the answer)
     expect(lines.map((l) => l.replace(/^.*\): /, "").trim())).toEqual([
-      "it answers for pid 9999 on port " +
-        String(lines[0]?.match(/127\.0\.0\.1:(\d+)/)?.[1]) +
-        ", server.json names 4242 — treating server.json as stale",
-      `it answers for pid ${STALE_PID} on port 1, server.json names 4242 — treating server.json as stale`,
+      "no valid proof of the agent token — treating server.json as stale",
+      "no valid proof of the agent token — treating server.json as stale",
     ]);
   });
 
@@ -342,7 +314,7 @@ describe("A06 review fix S1 (D071) the MCP process authenticates serve before an
     const fake = await peer((q) => {
       const nonce = (JSON.parse(q.body || "{}") as { nonce?: string }).nonce ?? "";
       const proof = proofOf(TOKEN, nonce, STALE_PID, port);
-      const body = JSON.stringify({ rpc: AGENT_RPC, pid: STALE_PID, port, version: shell.version, proof });
+      const body = JSON.stringify({ rpc: AGENT_RPC, proof });
       // a valid hello, then the connection is closed (as if the listener changed hands right after it)
       return { status: 200, body, headers: { connection: "close" } };
     });

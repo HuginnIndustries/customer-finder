@@ -11,8 +11,9 @@
 //   token or any argument leaves this process, and verifies the signature of every answer. A listener that cannot
 //   prove it (a stale `server.json` whose port another program took over) gets nothing: `server.json` is treated as
 //   stale — the call runs through the local write slot, which reports the lock holder honestly (busy) while the lock
-//   is still held — and one stderr line (never the token) names the port. The agent token read from `server.json` is
-//   registered with this process's redactor (review S6). The `untrusted` pointers of a forwarded answer are the union
+//   is still held — and a stderr line (never the token) names the port: at most one per listener and minute (P3-7: a
+//   later failure of the same listener is reported again, not suppressed forever). The agent token read from
+//   `server.json` is registered with this process's redactor (review S6). The `untrusted` pointers of a forwarded answer are the union
 //   of serve's and this process's own for the tool (a peer can never shrink them).
 // - **Fallback** (§2): a forward that cannot connect (serve stopped between the decision and the call) or whose hello
 //   fails (D071, nothing but the hello sent) is retried ONCE locally through the write slot; after a local busy →
@@ -20,19 +21,26 @@
 // - **Egress** (§5): the PREPARE phase (plan-token check, consent — the MRTR round — and the local drift check) always
 //   runs here; plan tokens and the human's answer never leave this process. The approved execution is forwarded as
 //   `consent {request, plan, planFingerprint, followUp?}`; the token is taken before the forward (single use) and put
-//   back ONLY (D073, review S5) when no connection was made / the hello failed (nothing sent), or when serve's
-//   signature-verified answer says `planSpent: false` — a 5xx, an unsigned or a cut-off answer keeps it spent. serve
-//   runs the EXECUTE phase
+//   back ONLY (D073, review S5) when no connection was made / the hello failed (nothing sent), the call was cancelled
+//   before its request was written (P3-2), or serve's signature-verified answer says `planSpent: false` — a 5xx, an
+//   unsigned or a cut-off answer keeps it spent. serve runs the EXECUTE phase
 //   (it recomputes the plan and refuses drift). A §7.3 follow-up from serve becomes a follow-up plan token minted
 //   here from the plan this process forwarded: `ask` + a client that can ask → the second consent round in the same
 //   call; else `followUpPlanToken` in the result; the confirmed re-run is forwarded with `followUp: true`.
 // - **Operations** (§5): an operation a routed call started runs in serve; the shell's table records it as remote.
 //   `operation_get` / `operation_cancel` of a remote id are forwarded to that serve (its `waitMs` long-poll there;
 //   progress relayed from the response); cancelling the starting call aborts its request, and serve cancels the
-//   operation. A remote id whose serve is gone → `not_found` "the server that ran this operation has stopped".
+//   operation. A remote id whose serve is gone (no live `serve` holder, or one with another token) → `not_found` "the
+//   server that ran this operation has stopped". P3-7: a forward to a live serve that sends nothing but (at most) the
+//   hello is retried — 3 attempts, 200 ms apart, looking again before each — and then is a retryable `operation_busy`
+//   "it may still be running", never `not_found`. P3-1: when this process shuts down, every remote handle still
+//   running is cancelled in its serve (`cancelRemote`: in parallel, ≤ 1 s in total, through the signed path), so a
+//   routed operation ends like a local one (A05 §3).
 // - **Limits** (D067): this process's call-rate cap counted the call at entry (server.ts); a forwarded destructive
 //   call reserves its items in this process's cap first (serve then applies its own per-token cap) and keeps the
-//   items that succeeded.
+//   items that succeeded; a refusal that sent nothing (or serve's signed refusal) gives them all back, an ambiguous
+//   failure after the connection (a 5xx, an unsigned, cut-off or timed-out answer — the call may have run) keeps them
+//   all (P3-8).
 // - Arguments are forwarded as the client sent them (validated and cap-checked here; serve validates again). A
 //   relative `csv_import` path is made absolute against this process's working directory first, so it names the same
 //   file in serve.
@@ -54,6 +62,7 @@ import {
   type AgentCallResponse,
   type FollowUpWire,
   SERVER_STOPPED_MESSAGE,
+  serverUnreachableMessage,
   versionMismatchMessage,
 } from "../agent/rpc.js";
 import type { ErrorBody } from "../agent/schemas.js";
@@ -66,6 +75,7 @@ import type { ProgressEvent } from "../services/operations/index.js";
 import {
   type AgentClient,
   CallRefusedError,
+  CancelledUnsentError,
   httpAgentClient,
   NotConnectedError,
   type RouteTarget,
@@ -141,10 +151,20 @@ export interface RouterOptions {
   sleep?: (ms: number) => Promise<void>;
   /** The one-line stderr notice of an unverified listener (default: process.stderr). */
   log?: (line: string) => void;
+  /** The clock of the stderr notice's rate limit (ms; default: the shell's clock). */
+  now?: () => number;
 }
 
 export const SERVE_WAIT_MS = 2_000;
 export const SERVE_WAIT_STEP_MS = 100;
+/** P3-7: attempts of a forwarded `operation_get` / `operation_cancel` whose serve is alive but not reachable. */
+export const OPERATION_ATTEMPTS = 3;
+/** P3-7: the pause between those attempts. */
+export const OPERATION_RETRY_MS = 200;
+/** P3-7: at most one stderr notice per listener in this window. */
+export const REPORT_WINDOW_MS = 60_000;
+/** P3-1: the whole budget of the shutdown's remote cancels (in parallel). */
+export const SHUTDOWN_CANCEL_MS = 1_000;
 
 /** `data.followUpPlanToken` set to this process's token (a copy; the envelope stays otherwise untouched). */
 function withFollowUp(envelope: Record<string, unknown>, token: string): Record<string, unknown> {
@@ -160,8 +180,9 @@ export class Router {
   readonly #stepMs: number;
   readonly #sleep: (ms: number) => Promise<void>;
   readonly #log: (line: string) => void;
-  /** The listeners already reported unverified (one stderr line each). */
-  readonly #reported = new Set<string>();
+  readonly #now: () => number;
+  /** P3-7: when each listener was last reported unverified (one stderr line per listener and window). */
+  readonly #reported = new Map<string, number>();
   /** The last MAX_FORWARD_LOG forwarded calls by tool name, in order (tests and diagnostics; never arguments). */
   readonly forwarded: string[] = [];
 
@@ -172,6 +193,7 @@ export class Router {
     this.#stepMs = o.serveWaitStepMs ?? SERVE_WAIT_STEP_MS;
     this.#sleep = o.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     this.#log = o.log ?? ((line) => void process.stderr.write(line));
+    this.#now = o.now ?? (() => shell.now());
   }
 
   /**
@@ -216,12 +238,16 @@ export class Router {
     }
   }
 
-  /** D071: one stderr line per unverified listener (the port and the reason — never the token). */
+  /** D071 / P3-7: a stderr line per unverified listener and minute (the port and the reason — never the token). */
   #reportUnverified(target: RouteTarget, e: unknown): void {
     if (!(e instanceof UnverifiedServeError)) return;
     const key = `${target.pid}:${target.port}`;
-    if (this.#reported.has(key)) return;
-    this.#reported.add(key);
+    const now = this.#now();
+    const last = this.#reported.get(key);
+    if (last !== undefined && now - last < REPORT_WINDOW_MS) return;
+    this.#reported.set(key, now);
+    // the table stays small: listeners not reported for a window are forgotten
+    for (const [k, at] of this.#reported) if (now - at >= REPORT_WINDOW_MS && k !== key) this.#reported.delete(k);
     this.#log(
       this.#shell.redactor.redact(
         `customer-finder mcp: not routing to 127.0.0.1:${target.port} (server.json names serve pid ${target.pid}): ${e.reason} — treating server.json as stale\n`,
@@ -285,7 +311,13 @@ export class Router {
       try {
         res = await this.#call(target, this.#body(spec.name, forwardArgs(spec.name, raw)), ctx);
       } catch (e) {
-        if (!unsent(e)) throw e;
+        // P3-2: cancelled before the call was written — nothing ran (the reservation is given back)
+        if (e instanceof CancelledUnsentError) throw e;
+        if (!unsent(e)) {
+          // P3-8: serve's signed refusal ran nothing; anything else after the connection may have run — keep it all
+          if (!(e instanceof CallRefusedError)) kept = n;
+          throw e;
+        }
         // D071: an unverified listener got nothing but the hello — server.json is stale
         this.#reportUnverified(target, e);
         // a local attempt already failed busy: that is the answer (A06 §2: one retry only)
@@ -345,6 +377,11 @@ export class Router {
     try {
       res = await this.#call(target, this.#body(spec.name, {}, { waitMs: a.waitMs, consent }), ctx);
     } catch (e) {
+      // P3-2: cancelled before the call was written (during the hello): nothing was sent — the token stays valid
+      if (e instanceof CancelledUnsentError) {
+        plans.restore(entry);
+        throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
+      }
       if (unsent(e)) {
         // nothing reached serve (no connection, or an unverified listener got only the hello): the token stays valid
         this.#reportUnverified(target, e);
@@ -376,25 +413,70 @@ export class Router {
     return spec.run(args as never, ctx);
   }
 
-  async #forwardOperation(spec: ToolSpec, raw: unknown, ctx: AgentContext, remote: RemoteOperation) {
+  /** Whether the serve that `remote` runs in is still the one `server.json` and the lock name (alive, same token). */
+  #servesStill(remote: RemoteOperation): boolean {
     let current: RouteTarget | null;
     try {
       current = this.target();
     } catch {
       current = null;
     }
-    // the serve that ran it is gone (stopped, or restarted with a new token): its operations were cancelled
-    if (!current || current.pid !== remote.target.pid || current.token !== remote.target.token) {
-      throw new ServiceError("not_found", SERVER_STOPPED_MESSAGE);
+    return current !== null && current.pid === remote.target.pid && current.token === remote.target.token;
+  }
+
+  async #forwardOperation(spec: ToolSpec, raw: unknown, ctx: AgentContext, remote: RemoteOperation) {
+    const body = this.#body(spec.name, forwardArgs(spec.name, raw));
+    for (let attempt = 1; ; attempt++) {
+      // the serve that ran it is gone (stopped — its lock released or its pid dead —, or restarted with a new
+      // token): its operations were cancelled
+      if (!this.#servesStill(remote)) throw new ServiceError("not_found", SERVER_STOPPED_MESSAGE);
+      let res: AgentCallResponse;
+      try {
+        res = await this.#call(remote.target, body, ctx);
+      } catch (e) {
+        if (!unsent(e)) throw e;
+        this.#reportUnverified(remote.target, e);
+        // P3-7: serve is alive but did not take the call (nothing but the hello was sent): retry, then a retryable
+        // error — the operation may still be running there
+        if (attempt >= OPERATION_ATTEMPTS || ctx.signal.aborted) {
+          throw new ServiceError("operation_busy", serverUnreachableMessage(remote.target.pid), {
+            details: { pid: remote.target.pid, mode: "serve", operationId: remote.operationId },
+          });
+        }
+        await this.#sleep(OPERATION_RETRY_MS);
+        continue;
+      }
+      return this.#forwarded(spec, res, remote.target, ctx, null, remote);
     }
-    let res: AgentCallResponse;
+  }
+
+  /**
+   * P3-1: shutdown — every remote handle still running (as last seen) is cancelled in its serve, so a routed
+   * operation ends like a local one (A05 §3, spec-R159 parity). Best effort: in parallel, through the signed path
+   * (hello + signed answer), all of it within `budgetMs`; a serve that is gone (or restarted) is skipped — its own
+   * shutdown cancelled them.
+   */
+  async cancelRemote(budgetMs = SHUTDOWN_CANCEL_MS): Promise<void> {
+    const live = this.#shell.operations.liveRemote().filter((op) => this.#servesStill(op));
+    if (live.length === 0) return;
+    const ac = new AbortController();
+    const timer = setTimeout(() => ac.abort(), budgetMs);
+    timer.unref?.();
     try {
-      res = await this.#call(remote.target, this.#body(spec.name, forwardArgs(spec.name, raw)), ctx);
-    } catch (e) {
-      if (unsent(e)) throw new ServiceError("not_found", SERVER_STOPPED_MESSAGE);
-      throw e;
+      await Promise.allSettled(
+        live.map((op) => {
+          this.forwarded.push("operation_cancel");
+          if (this.forwarded.length > MAX_FORWARD_LOG) this.forwarded.shift();
+          return this.#client.call(
+            op.target,
+            this.#body("operation_cancel", { operationId: op.operationId }),
+            ac.signal,
+          );
+        }),
+      );
+    } finally {
+      clearTimeout(timer);
     }
-    return this.#forwarded(spec, res, remote.target, ctx, null, remote);
   }
 
   // ---------------------------------------------------------------- the answer
@@ -415,8 +497,13 @@ export class Router {
         operationId: res.operation.operationId,
         kind: res.operation.kind,
         target,
+        status: res.operation.status,
         ...(egress ? { record: egress.record } : {}),
       });
+    } else if (res.operation) {
+      // P3-1: the last status seen (a finished remote operation is not cancelled at shutdown)
+      const known = table.remote(res.operation.operationId);
+      if (known) known.status = res.operation.status;
     }
     // D071: serve's untrusted pointers can only be added to
     let envelope: Record<string, unknown> = withOwnUntrusted(res.envelope, spec);

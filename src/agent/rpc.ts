@@ -5,14 +5,18 @@
 //
 // **Hello** (D071, before every forwarded call, on the connection the call then uses): the MCP process sends
 // `{rpc: 1, nonce}` (32 random bytes, base64url) with NO Authorization header and nothing else; serve answers
-// `{rpc, pid, port, version, proof}` with `proof = HMAC-SHA256(agentToken, "cf-agent-hello\n" + nonce + "\n" + pid +
-// "\n" + port)` (base64url). The MCP process checks the proof against its own copy of the token (from `server.json`)
-// and that pid and port are the ones `server.json` names; otherwise it sends nothing (a stale `server.json` whose port
-// another program now holds gets neither the token nor the arguments).
+// `{rpc, proof}` with `proof = HMAC-SHA256(agentToken, "cf-agent-hello\n" + nonce + "\n" + pid + "\n" + port)`
+// (base64url) over its own pid and port. The MCP process recomputes the proof from its own copy of the token and the
+// pid and port `server.json` names; otherwise it sends nothing (a stale `server.json` whose port another program now
+// holds gets neither the token nor the arguments). PR #3 review P3-6: the answer carries only what the client checks
+// (no pid, port or app version for any local process to read); a hello of another `rpc` is refused with a signed
+// `config_error` (422, signed over the hello's nonce like a call's answer).
 //
-// **Response signature** (D071): every call carries a fresh nonce in `X-Customer-Finder-Nonce`; serve signs every
-// answer of an authenticated call (200 or refusal) with `X-Customer-Finder-Signature: HMAC-SHA256(agentToken,
-// "cf-agent-resp\n" + nonce + "\n" + sha256hex(body))` (base64url); the MCP process verifies it before parsing.
+// **Response signature** (D071, P3-5): every call carries a fresh nonce in `X-Customer-Finder-Nonce`; serve signs
+// every answer of an authenticated call (200, refusal or server error) with `X-Customer-Finder-Signature:
+// HMAC-SHA256(agentToken, "cf-agent-resp\n" + nonce + "\n" + status + "\n" + sha256hex(body))` (base64url; `status`
+// the HTTP status code in decimal); the MCP process verifies it before parsing, so a status swapped in transit (a 5xx
+// turned into a 4xx refusal that would give the plan token back) does not verify.
 //
 // Request body (JSON, ≤ AGENT_BODY_LIMIT — derived from the argument caps, see there):
 //   {rpc: 1, version: "<appVersion>", tool, args, editor: "agent", waitMs?, consent?}
@@ -86,9 +90,9 @@ export function helloProof(token: string, nonce: string, pid: number, port: numb
   return hmac(token, `cf-agent-hello\n${nonce}\n${pid}\n${port}`);
 }
 
-/** D071: the signature of an answer body for the call's nonce. */
-export function responseSignature(token: string, nonce: string, body: Uint8Array): string {
-  return hmac(token, `cf-agent-resp\n${nonce}\n${createHash("sha256").update(body).digest("hex")}`);
+/** D071 / P3-5: the signature of an answer (its HTTP status and body) for the call's nonce. */
+export function responseSignature(token: string, nonce: string, status: number, body: Uint8Array): string {
+  return hmac(token, `cf-agent-resp\n${nonce}\n${status}\n${createHash("sha256").update(body).digest("hex")}`);
 }
 
 /** Constant-time comparison of a presented MAC with the expected one (any other shape is false). */
@@ -101,17 +105,18 @@ export function macMatches(presented: unknown, expected: string): boolean {
 
 /** D071: the hello body (no token, no arguments). */
 export const AgentHelloSchema = z.strictObject({ rpc: z.number().int(), nonce: z.string().regex(NONCE_PATTERN) });
-/** D071: serve's hello answer. */
+/** D071 / P3-6: serve's hello answer — only what the client checks (the proof binds serve's pid and port). */
 export const AgentHelloResponseSchema = z.strictObject({
   rpc: z.number().int(),
-  pid: z.number().int(),
-  port: z.number().int(),
-  version: z.string().max(100),
   proof: z.string().max(100),
 });
 export type AgentHelloResponse = z.infer<typeof AgentHelloResponseSchema>;
 /** A06 §5: `operation_get` / `operation_cancel` of a routed operation after its `serve` exited. */
 export const SERVER_STOPPED_MESSAGE = "Unknown operation handle: the server that ran this operation has stopped";
+/** P3-7: a remote handle whose (live) serve could not be reached — retryable, the operation may still run. */
+export function serverUnreachableMessage(pid: number): string {
+  return `Cannot reach the customer-finder serve (pid ${pid}) that runs this operation; it may still be running — retry in a moment`;
+}
 /** Max progress events one response carries (the newest). */
 export const MAX_PROGRESS_EVENTS = 100;
 

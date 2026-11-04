@@ -13,6 +13,7 @@
 // - S9: the path variants of the agent paths (P1): only those that normalise to an exact agent path reach the agent
 //   gate — browser credentials never run a call — and every other variant falls to the browser rules.
 import { createHash, createHmac, randomBytes } from "node:crypto";
+import http from "node:http";
 import { afterEach, describe, expect, it } from "vitest";
 import { CALL_RATE_LIMIT, CALL_RATE_MESSAGE } from "../../src/agent/limits.js";
 import { computePlan } from "../../src/agent/plan.js";
@@ -47,8 +48,9 @@ async function serve(opts: Parameters<typeof startServe>[2] = {}): Promise<InPro
 const hmac = (token: string, text: string) => createHmac("sha256", token).update(text, "utf8").digest("base64url");
 const proofOf = (token: string, nonce: string, pid: number, port: number) =>
   hmac(token, `cf-agent-hello\n${nonce}\n${pid}\n${port}`);
-const signatureOf = (token: string, nonce: string, body: string) =>
-  hmac(token, `cf-agent-resp\n${nonce}\n${createHash("sha256").update(body, "utf8").digest("hex")}`);
+// P3-5: the signed text covers the HTTP status
+const signatureOf = (token: string, nonce: string, status: number, body: string) =>
+  hmac(token, `cf-agent-resp\n${nonce}\n${status}\n${createHash("sha256").update(body, "utf8").digest("hex")}`);
 
 /** Headers with overrides (null drops one). */
 function headers(base: Record<string, string>, over: Record<string, string | null> = {}): Record<string, string> {
@@ -89,8 +91,43 @@ async function call(
   return { r, nonce };
 }
 
+/** An authenticated call that declares `length` bytes and sends none of them (the answer must not wait for them). */
+function declaredOnly(s: InProcessServe, length: number): Promise<{ r: RawResponse; nonce: string }> {
+  const nonce = newNonce();
+  return new Promise((resolve, reject) => {
+    const req = http.request({
+      host: "127.0.0.1",
+      port: s.port,
+      method: "POST",
+      path: AGENT_CALL_PATH,
+      agent: false,
+      headers: {
+        host: `127.0.0.1:${s.port}`,
+        authorization: `Bearer ${s.token}`,
+        "x-customer-finder-agent": "1",
+        "x-customer-finder-nonce": nonce,
+        "content-type": "application/json",
+        "content-length": String(length),
+      },
+    });
+    req.on("response", (res) => {
+      const chunks: Buffer[] = [];
+      res.on("data", (d: Buffer) => chunks.push(d));
+      res.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        resolve({
+          r: { status: res.statusCode ?? 0, headers: res.headers, text, json: <T>() => JSON.parse(text) as T },
+          nonce,
+        });
+      });
+    });
+    req.on("error", reject);
+    req.flushHeaders();
+  });
+}
+
 const signedBy = (s: InProcessServe, a: { r: RawResponse; nonce: string }) =>
-  a.r.headers[SIGNATURE] === signatureOf(s.token, a.nonce, a.r.text);
+  a.r.headers[SIGNATURE] === signatureOf(s.token, a.nonce, a.r.status, a.r.text);
 
 const createCall = (s: InProcessServe, name = "Routed Org"): Item => ({
   rpc: AGENT_RPC,
@@ -107,13 +144,8 @@ describe("A06 review fix S1 (D071) serve proves the agent token and signs its an
     const nonce = newNonce();
     const r = await hello(s, { rpc: AGENT_RPC, nonce });
     expect(r.status, r.text).toBe(200);
-    expect(r.json()).toEqual({
-      rpc: AGENT_RPC,
-      pid: process.pid,
-      port: s.port,
-      version: s.app.version,
-      proof: proofOf(s.token, nonce, process.pid, s.port),
-    });
+    // P3-6: the proof (bound to serve's pid and port) and the protocol number — nothing else
+    expect(r.json()).toEqual({ rpc: AGENT_RPC, proof: proofOf(s.token, nonce, process.pid, s.port) });
     expect(r.text).not.toContain(s.token);
     expect(r.headers[SIGNATURE]).toBeUndefined();
     // a fresh nonce, a fresh proof (nothing to replay)
@@ -158,8 +190,8 @@ describe("A06 review fix S1 (D071) serve proves the agent token and signs its an
     expect(ok.r.status, ok.r.text).toBe(200);
     expect(signedBy(s, ok)).toBe(true);
     // the signature binds the nonce and the body
-    expect(ok.r.headers[SIGNATURE]).not.toBe(signatureOf(s.token, newNonce(), ok.r.text));
-    expect(ok.r.headers[SIGNATURE]).not.toBe(signatureOf(s.token, ok.nonce, `${ok.r.text} `));
+    expect(ok.r.headers[SIGNATURE]).not.toBe(signatureOf(s.token, newNonce(), 200, ok.r.text));
+    expect(ok.r.headers[SIGNATURE]).not.toBe(signatureOf(s.token, ok.nonce, 200, `${ok.r.text} `));
     for (const [name, body, over, status] of [
       ["another app version", { ...createCall(s), version: "0.0.1-other" }, {}, 422],
       ["an unknown field", { ...createCall(s), extra: 1 }, {}, 422],
@@ -248,7 +280,9 @@ describe("A06 review fix S3 (D072) the agent route's own body cap", () => {
     });
     expect(web.status).toBe(413);
     expect(web.json<{ error: { message: string } }>().error.message).toBe("Body larger than 1048576 bytes");
-    const big = await call(s, { ...createCall(s), args: { items: [{ name: "x".repeat(24 * 1024 * 1024 + 1) }] } });
+    // P3-4: refused at the gate on the declared length, before the body is read — so declare it and send none (a
+    // client still writing when the refusal closes the connection may see a reset instead on macOS / Windows)
+    const big = await declaredOnly(s, 24 * 1024 * 1024 + 1);
     expect(big.r.status).toBe(413);
     expect(big.r.json()).toMatchObject({
       error: { kind: "payload_too_large", message: `Body larger than ${24 * 1024 * 1024} bytes` },

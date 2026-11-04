@@ -57,15 +57,24 @@ async function discardRest(reader: ReadableStreamDefaultReader<Uint8Array>, alre
 }
 
 /** A declared Content-Length above `limit`: refused without keeping anything (bounded drain first, see above). */
-async function refuseDeclared(c: Context, limit: number): Promise<never> {
+async function refuseDeclared(c: Context, limit: number, drain: boolean): Promise<never> {
   const body = c.req.raw.body;
-  if (body) await discardRest(body.getReader(), 0);
+  if (body && drain) await discardRest(body.getReader(), 0);
   throw tooLarge(limit);
 }
 
-async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
+/**
+ * Reading options. `drain: false` (the agent route, PR #3 review P3-4): a body over the cap is cut off where it
+ * crossed the cap — nothing more is read, and the caller's answer closes the connection — instead of the bounded
+ * lingering drain above (which reads up to DRAIN_LIMIT more so a browser sees its 413).
+ */
+export interface ReadOptions {
+  drain?: boolean;
+}
+
+async function readCapped(c: Context, limit: number, drain = true): Promise<Uint8Array> {
   const len = c.req.header("content-length");
-  if (len !== undefined && Number(len) > limit) await refuseDeclared(c, limit);
+  if (len !== undefined && Number(len) > limit) await refuseDeclared(c, limit, drain);
   const body = c.req.raw.body;
   if (!body) return new Uint8Array();
   const chunks: Uint8Array[] = [];
@@ -77,7 +86,8 @@ async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
     total += value.byteLength;
     if (total > limit) {
       chunks.length = 0; // nothing beyond the cap is kept
-      await discardRest(reader, total);
+      if (drain) await discardRest(reader, total);
+      else reader.releaseLock();
       throw tooLarge(limit);
     }
     chunks.push(value);
@@ -91,9 +101,39 @@ async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
   return out;
 }
 
-/** Parses and validates a JSON body; an absent body is `{}`. `limit`: the byte cap (default 1 MiB, spec-R156). */
-export async function readJson<T>(c: Context, schema: z.ZodType<T>, limit = JSON_LIMIT): Promise<T> {
-  const bytes = await readCapped(c, limit);
+/**
+ * P3-3: reads a body up to `limit` bytes and keeps none of it (a refused agent call whose answer must still arrive
+ * cleanly: its body is consumed, so closing the connection resets nothing). Stops at the cap.
+ */
+export async function discardBody(c: Context, limit: number): Promise<void> {
+  const body = c.req.raw.body;
+  if (!body) return;
+  const reader = body.getReader();
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return;
+      total += value.byteLength;
+      if (total > limit) break;
+    }
+  } catch {
+    return;
+  }
+  reader.releaseLock();
+}
+
+/**
+ * Parses and validates a JSON body; an absent body is `{}`. `limit`: the byte cap (default 1 MiB, spec-R156);
+ * `opts.drain`: see ReadOptions.
+ */
+export async function readJson<T>(
+  c: Context,
+  schema: z.ZodType<T>,
+  limit = JSON_LIMIT,
+  opts: ReadOptions = {},
+): Promise<T> {
+  const bytes = await readCapped(c, limit, opts.drain ?? true);
   let raw: unknown = {};
   if (bytes.byteLength > 0) {
     try {
@@ -117,7 +157,7 @@ export async function readJson<T>(c: Context, schema: z.ZodType<T>, limit = JSON
 /** Streams an upload into `dir` (mode 0600) with the 50 MiB cap; returns the file path and size. */
 export async function streamUpload(c: Context, dir: string): Promise<{ path: string; bytes: number }> {
   const len = c.req.header("content-length");
-  if (len !== undefined && Number(len) > CSV_LIMIT) await refuseDeclared(c, CSV_LIMIT);
+  if (len !== undefined && Number(len) > CSV_LIMIT) await refuseDeclared(c, CSV_LIMIT, true);
   const file = path.join(dir, `${randomUUID()}.csv`);
   const out = createWriteStream(file, { mode: 0o600, flags: "wx" });
   let writeError: Error | null = null;

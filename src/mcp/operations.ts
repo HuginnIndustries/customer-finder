@@ -6,7 +6,8 @@
 //   `{operationId → remote}` (the `serve` it ran in, and for an egress import the plan it executed, from which the
 //   §7.3 follow-up plan token is minted here — plan tokens never leave this process), so `operation_get` and
 //   `operation_cancel` forward to the agent route of that `serve`. At most MAX_REMOTE handles are kept (oldest
-//   dropped first); the remote state itself lives in `serve`.
+//   dropped first); the remote state itself lives in `serve` — each handle keeps only the last status an answer
+//   reported, so shutdown cancels exactly the ones still running (P3-1).
 
 import { OperationTable as AgentOperationTable } from "../agent/operation-table.js";
 import type { PlanRecord } from "../agent/plan.js";
@@ -33,6 +34,8 @@ export interface RemoteOperation {
   record?: PlanRecord;
   /** The follow-up plan token this process minted for it (once). */
   followUpToken?: string;
+  /** P3-1: the last status serve reported for it (`running` until an answer said otherwise). */
+  status?: string;
 }
 
 export class OperationTable extends AgentOperationTable {
@@ -52,6 +55,11 @@ export class OperationTable extends AgentOperationTable {
   /** The remote handle of `id`, or null when it is not an operation of a routed call. */
   remote(id: string): RemoteOperation | null {
     return this.#remote.get(id) ?? null;
+  }
+
+  /** P3-1: the remote handles last seen running (cancelled in serve when this process shuts down). */
+  liveRemote(): RemoteOperation[] {
+    return [...this.#remote.values()].filter((op) => op.status === undefined || op.status === "running");
   }
 
   /** Remote handles kept (tests: the bound). */

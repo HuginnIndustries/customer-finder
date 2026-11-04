@@ -226,11 +226,9 @@ describe.skipIf(process.platform === "win32")("A06 MS22b serve as a real process
       body: JSON.stringify({ rpc: AGENT_RPC, nonce }),
     });
     expect(hi.status, hi.text).toBe(200);
+    // P3-6: {rpc, proof} only — the proof binds the child's own pid and port
     expect(JSON.parse(hi.text)).toEqual({
       rpc: AGENT_RPC,
-      pid: info.pid,
-      port: info.port,
-      version: VERSION,
       proof: createHmac("sha256", token)
         .update(`cf-agent-hello\n${nonce}\n${info.pid}\n${info.port}`)
         .digest("base64url"),
