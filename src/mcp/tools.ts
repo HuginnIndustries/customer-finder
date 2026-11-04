@@ -204,6 +204,8 @@ const RECORD_TEXT = [
   "codes",
   // review R8: badges quote the import vintage (dataset metadata)
   "badges/*",
+  // PR #2 review P2-5: the statement quotes the import run's vintage too (dataset metadata, a PBF header string)
+  "statement",
 ] as const;
 export const under = (prefix: string, keys: readonly string[]) => keys.map((k) => `${prefix}/${k}`);
 /** Review R8: a type's catalogue texts (label, coverage note — possibly AI-suggested) and the sources' notes. */
@@ -230,13 +232,15 @@ const AppStatusSchema = z.strictObject({
   search: z.strictObject({ configured: z.boolean(), provider: z.string() }),
   profileComplete: z.boolean(),
   counts: z.record(z.enum(PROSPECT_STATUSES), z.number().int()),
+  /** D077: how many folders the user listed in `mcp.importDirs` (csv_import reads only inside them; never the list). */
+  csvImportDirs: z.number().int(),
 });
 
 const appStatus = tool({
   name: "app_status",
   title: "App status",
   description:
-    "Version, data directory, schema, egress mode, who holds the write lock, which secret slots are set (presence only, never values), AI / search configuration, profile completeness and prospect counts per status.",
+    "Version, data directory, schema, egress mode, who holds the write lock, which secret slots are set (presence only, never values), AI / search configuration, profile completeness, prospect counts per status and how many folders the user listed for csv_import (mcp.importDirs; 0 = csv_import reads nothing).",
   annotations: RO_I,
   input: NONE,
   data: AppStatusSchema,
@@ -278,6 +282,7 @@ const appStatus = tool({
           search: { configured: await ready(() => app.settings.search()), provider: cfg.search.provider },
           profileComplete: profileReady(cfg.business),
           counts: app.pipeline.stats(),
+          csvImportDirs: cfg.mcp.importDirs.length,
         },
       };
     });

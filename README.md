@@ -109,8 +109,9 @@ corepack pnpm@12.9.1 check             # lint + typecheck + the offline test sui
 Code or Hermes can work your pipeline directly. The agent does the reasoning: which organisations fit, who to
 contact, what to write. The app keeps the data and its rules: budgets, consent for network requests, licence
 attribution and redaction. The server talks to the agent over stdio only (no network listener). It serves 2026-07-28
-clients and 2025-era (`initialize`) clients. Every result comes back marked as untrusted data, and rows the agent
-writes show "Added by an agent" in the web UI.
+clients and 2025-era (`initialize`) clients. Every result comes back marked as untrusted data. In the web UI, rows
+the agent creates show "Added by an agent", and rows it changed last show "Edited by an agent". When an agent changes
+a contact's email or phone, the contact is no longer marked verified.
 
 **Network requests need a plan and your consent.** Read and local-write tools never touch the network. Five egress
 tools (`geocode`, `discover`, `contacts_find`, `datasets_import`, `osm_import`) run only with a token from the `plan`
@@ -123,9 +124,31 @@ minutes. The `--egress` option decides who approves each egress call:
 | `allow` | You consent in advance when you configure the server: a valid plan token is enough, and your client's own tool approval is the only prompt |
 | `off` | The egress tools are not offered; `plan` still works |
 
-**One writer at a time.** The server takes the data-directory lock only for the length of each write call. While
+**One writer at a time.** The server takes the data-directory lock for each write call and releases it when the call
+ends. The egress tools and `csv_import` (when it imports) hold the lock until the operation ends, which can be after
+their call returned `running`: a long OpenStreetMap import blocks `serve` and CLI writes for its whole run. While
 `customer-finder serve` or a CLI write command holds the lock, write tools are refused as busy (exit code 4, naming
 the holder). Read tools keep working. Stop the web app when you want the agent to write.
+
+**CSV imports read only folders you list.** `csv_import` reads a `.csv` or `.tsv` file only from a folder you listed
+in the `mcp.importDirs` setting, or from a folder inside it. No folder is listed by default, so the tool reads nothing
+until you add one:
+
+```bash
+customer-finder config set mcp.importDirs '["/home/you/prospect-lists"]'
+```
+
+You can also set it in the web app under Settings → AI agents (MCP). An agent cannot read or change this setting.
+Don't list a folder that holds password-manager or browser exports, such as `Downloads`: whatever the agent imports
+also goes to its model provider. The CLI's `import csv` is unchanged.
+
+**Destructive changes are capped.** These count as destructive:
+- clearing or replacing a stored value (`prospects_update`, `contacts_update`, `outreach_update`);
+- overwriting an export (`export` with `overwrite`);
+- trashing, merging, removing contacts and replacing notes.
+
+These tools are marked destructive for your client, and one server process accepts at most 200 destructive items per
+hour. Filling an empty field does not count.
 
 **Claude Code:**
 

@@ -1,6 +1,7 @@
 // A05 MS21c — T-MCP-19 (§8.2, §11 T4 / T10, D058): the per-call cap of every batch tool (whole-call `validation`,
 // `fields[0].path` = the array, nothing opened), the per-process rolling cap of 200 destructive items per hour across
-// trash / merge / contacts_remove / notes_replace (dry-run merges and failed items do not count) and the rolling cap of
+// trash / merge / contacts_remove / notes_replace (dry-run merges and failed items do not count; since PR #2 review
+// P2-3 also the edit-tool items that clear or overwrite a stored value) and the rolling cap of
 // 600 tool calls per minute over every tool — both on the shell's FakeClock, both refusing with `validation`, exit 2,
 // `details {limit, windowMs, retryAfterMs}`. Plus the units behind them: McpLimits and the shell's OperationTable.
 import { existsSync } from "node:fs";
@@ -67,15 +68,22 @@ describe("MS21c T-MCP-19 caps and rolling limits", () => {
     // at the cap the call runs (per-item refusals are not a whole-call error)
     await h.seed(seedPipeline);
     let destroyed = 0;
+    const deltas: Record<string, number> = {};
     for (const [name, key, max, entry] of CAPS) {
+      const before = h.handle?.shell.limits.destructiveInWindow ?? 0;
       const r = await h.call(name, { [key]: Array.from({ length: max }, (_, i) => entry(i)) });
       expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 200)}`).toBe(false);
       expect((r.data.results as Item[]).length, name).toBe(max);
       if (["notes_replace", "contacts_remove", "prospects_merge", "prospects_trash"].includes(name))
         destroyed += r.data.succeeded as number;
+      const delta = (h.handle?.shell.limits.destructiveInWindow ?? 0) - before;
+      if (delta !== 0) deltas[name] = delta;
     }
-    // only the destructive items that succeeded are counted; the rest were given back
-    expect(h.handle?.shell.limits.destructiveInWindow).toBe(destroyed);
+    // only the destructive items that succeeded are counted; the rest were given back. PR #2 review P2-3: of the edit
+    // tools only the item that overwrote a stored value counts — the seeded contact's title "Owner" → "x"; the
+    // addresses prospects_update set were all empty before (pure additions), the outreach ids do not exist
+    expect(deltas).toEqual({ notes_replace: 50, contacts_update: 1 });
+    expect(h.handle?.shell.limits.destructiveInWindow).toBe(destroyed + 1);
   });
 
   it("T-MCP-19 the rolling destructive cap: 200 items per hour across trash / merge / contacts_remove / notes_replace", async () => {

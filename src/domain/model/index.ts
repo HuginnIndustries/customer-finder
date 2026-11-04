@@ -27,6 +27,13 @@ export type CreatedVia = (typeof CREATED_VIA)[number];
 export const FIELD_EDITORS = ["manual", "agent"] as const;
 export type FieldEditor = (typeof FIELD_EDITORS)[number];
 /**
+ * PR #2 review P2-2: the `updated_via` value an edit records — the shell of the editor (`manual` edits come from the
+ * CLI or the web app, `agent` edits from an MCP client).
+ */
+export function editorShell(editor: FieldEditor): CreatedVia {
+  return editor === "agent" ? "agent" : "app";
+}
+/**
  * Editable prospect fields → their `field_sources_json` key: the snake_case column names discovery and the export use
  * (spec-R204). `status` is workflow state, not a sourced value, so it has no entry (A05 §9.1, §9.4).
  */

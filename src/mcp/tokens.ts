@@ -4,7 +4,8 @@
 // - **lifetime** 10 minutes on the shell clock (FakeClock in tests), at most 64 live tokens — expired ones are evicted
 //   first, then the oldest; the store dies with the process;
 // - **single use**: `take()` removes the token when execution starts (after consent — an InputRequired round only
-//   `peek()`s it, so asking the human does not consume it);
+//   `peek()`s it, so asking the human does not consume it); an operation refused at start before anything was sent
+//   gives it back (`restore()`, PR #2 review P2-7);
 // - **tool binding**: a token minted for `geocode` is unknown to `discover` (§6: `not_found`, "plan again");
 // - **drift check** (`planDrift`): at execution the plan is recomputed; a new host, a larger request cap, something new
 //   a host would receive (review R1: e.g. a same-host website URL swap), a larger estimate or a changed fingerprint
@@ -107,6 +108,22 @@ export class PlanTokenStore {
     const e = this.peek(token, tool);
     this.#entries.delete(token);
     return e;
+  }
+
+  /**
+   * PR #2 review P2-7 (the R6 / R10 rule): puts a taken entry back when its operation was refused at start (no AI
+   * provider, a busy per-kind lock, …) before anything was sent — the token stays valid until its own expiry. Nothing
+   * happens when the entry expired meanwhile or the token is live again.
+   */
+  restore(entry: PlanTokenEntry): void {
+    this.#prune();
+    if (entry.expiresAt <= this.#now() || this.#entries.has(entry.token)) return;
+    this.#entries.set(entry.token, entry);
+    while (this.#entries.size > MAX_PLAN_TOKENS) {
+      const oldest = [...this.#entries.values()].sort((a, b) => a.seq - b.seq)[0];
+      if (!oldest) break;
+      this.#entries.delete(oldest.token);
+    }
   }
 
   /** Drops a token (declined consent, a drifted plan). Idempotent. */

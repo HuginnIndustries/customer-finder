@@ -19,7 +19,8 @@
 //    - a zero-destination plan needs the token only.
 // 3. **No drift**: right before the operation starts, the plan is recomputed on the write slot's App; a new host, a
 //    larger request cap or estimate, or a changed opt-in / endpoint → `conflict` "the plan changed — plan again", and
-//    nothing is sent (the token is spent).
+//    nothing is sent (the token is spent). An operation the app refuses at start (a `config_error` such as no AI
+//    provider, an `operation_busy` per-kind lock) sends nothing and gives the token back (PR #2 review P2-7).
 // Each tool then runs the EXISTING operation (app.resolve / discovery.run sources mode with `confirm: true` folded in /
 // contacts.find / datasets.importDataset / datasets.importOsmRegion) holding the write slot through the operation, and
 // waits `waitMs` (default 25 000, max 100 000; §7.5): finished → the final OperationState (report + value), else
@@ -147,27 +148,14 @@ export const NOMINATIM_ATTRIBUTION: Attribution = {
 // ---------------------------------------------------------------- the consent message (§7.3)
 
 /**
- * Characters that could disguise a consent line (review R12): C0 / C1 controls (incl. a newline or tab inside a value),
- * bidi embeddings / overrides / isolates and marks, zero-width characters, the line and paragraph separators, the
- * Mongolian vowel separator and the BOM. Written as a visible `\u{…}` escape instead.
+ * Characters that could disguise a consent line (review R12, widened by PR #2 review P2-6): every control and format
+ * character (`\p{Cc}`: C0 / C1 incl. a newline or tab inside a value; `\p{Cf}`: bidi embeddings / overrides / isolates
+ * and marks, zero-width characters, the soft hyphen, the BOM, the tag characters U+E0000–E007F of "ASCII smuggling"),
+ * the line and paragraph separators (`\p{Zl}`, `\p{Zp}`) and every other default-ignorable code point (variation
+ * selectors, Hangul fillers, the Mongolian vowel separator, …) — all of them render as nothing or reorder text. Each
+ * is written as a visible `\u{…}` escape instead.
  */
-// built from code points: a regex literal with C0 controls trips the linter (noControlCharactersInRegex)
-const DISGUISING = new RegExp(
-  `[${[
-    [0x00, 0x1f],
-    [0x7f, 0x9f],
-    [0x61c, 0x61c],
-    [0x180e, 0x180e],
-    [0x200b, 0x200f],
-    [0x2028, 0x202e],
-    [0x2060, 0x2064],
-    [0x2066, 0x206f],
-    [0xfeff, 0xfeff],
-  ]
-    .map(([a, b]) => `\\u{${(a as number).toString(16)}}-\\u{${(b as number).toString(16)}}`)
-    .join("")}]`,
-  "gu",
-);
+const DISGUISING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu;
 
 /** One consent line built from stored data, made safe to show a human (review R12); the shell joins lines with \n. */
 export function consentLine(s: string): string {
@@ -287,7 +275,15 @@ async function execute(
     // review R10: at most MAX_RUNNING_OPERATIONS running at once in this process → operation_busy, nothing sent
     shell.operations.admit();
     const entry = shell.planTokens.take(token, def.name);
-    const op = await def.start(app, entry.request, entry.followUp !== undefined);
+    let op: Awaited<ReturnType<EgressDef["start"]>>;
+    try {
+      op = await def.start(app, entry.request, entry.followUp !== undefined);
+    } catch (e) {
+      // PR #2 review P2-7: refused at start (no AI provider, a busy per-kind lock, …) — no operation exists, nothing
+      // was sent, so the token (and the consent behind it) stays valid, as for R6 / R10
+      shell.planTokens.restore(entry);
+      throw e;
+    }
     const unpin = lease.hold();
     const { token: _t, expiresAt: _e, seq: _s, followUp: _f, ...rec } = entry;
     return shell.operations.track(

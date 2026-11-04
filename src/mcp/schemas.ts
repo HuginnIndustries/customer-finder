@@ -237,6 +237,8 @@ export const ProspectRowSchema = z.strictObject({
   fieldSources: z.record(z.string(), z.string()),
   searchRunId: nint,
   createdVia: z.enum(CREATED_VIA),
+  /** PR #2 review P2-2: who edited the row last (null = not edited since written). */
+  updatedVia: z.enum(CREATED_VIA).nullable(),
   deletedAt: nstr,
   createdAt: str,
   updatedAt: str,
@@ -263,6 +265,7 @@ export function prospectRow(p: ProspectRow): z.infer<typeof ProspectRowSchema> {
     fieldSources: { ...p.fieldSources },
     searchRunId: p.searchRunId,
     createdVia: p.createdVia,
+    updatedVia: p.updatedVia,
     deletedAt: p.deletedAt,
     createdAt: p.createdAt,
     updatedAt: p.updatedAt,
@@ -282,6 +285,8 @@ export const ContactRowSchema = z.strictObject({
   isPrimary: z.boolean(),
   notes: nstr,
   createdVia: z.enum(CREATED_VIA),
+  /** PR #2 review P2-2: who edited the row last (null = not edited since written). */
+  updatedVia: z.enum(CREATED_VIA).nullable(),
   createdAt: str,
   updatedAt: str,
 });
@@ -300,6 +305,7 @@ export function contactRow(c: ContactRow): z.infer<typeof ContactRowSchema> {
     isPrimary: c.isPrimary,
     notes: c.notes,
     createdVia: c.createdVia,
+    updatedVia: c.updatedVia,
     createdAt: c.createdAt,
     updatedAt: c.updatedAt,
   };
@@ -319,6 +325,8 @@ export const OutreachRowSchema = z.strictObject({
   sentAt: nstr,
   notes: nstr,
   createdVia: z.enum(CREATED_VIA),
+  /** PR #2 review P2-2: who edited the row last (null = not edited since written). */
+  updatedVia: z.enum(CREATED_VIA).nullable(),
   createdAt: str,
   updatedAt: str,
 });
@@ -338,6 +346,7 @@ export function outreachRow(o: OutreachRow): z.infer<typeof OutreachRowSchema> {
     sentAt: o.sentAt,
     notes: o.notes,
     createdVia: o.createdVia,
+    updatedVia: o.updatedVia,
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
   };

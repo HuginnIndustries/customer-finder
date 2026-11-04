@@ -2,8 +2,14 @@
 // (drafts-only: drafted → sent → replied | bounced), and the server-built `mailto:` hand-off (spec-R080…R086).
 // Nothing is ever sent by the app (D027). Layer S2.
 import { decodeOutreach, outcomeMessage } from "../../domain/decode/index.js";
-import type { CreatedVia, OperationReport, OutreachOrigin, OutreachStatus } from "../../domain/model/index.js";
-import { CREATED_VIA, outreachTransition, ServiceError } from "../../domain/model/index.js";
+import type {
+  CreatedVia,
+  FieldEditor,
+  OperationReport,
+  OutreachOrigin,
+  OutreachStatus,
+} from "../../domain/model/index.js";
+import { CREATED_VIA, editorShell, FIELD_EDITORS, outreachTransition, ServiceError } from "../../domain/model/index.js";
 import { deriveSlots, outreachPrompt } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
@@ -58,6 +64,16 @@ const blank = (v: string | null | undefined): string | null => {
   const t = v.trim();
   return t === "" ? null : t;
 };
+
+function outreachEditor(v: unknown): FieldEditor {
+  if (v === undefined) return "manual";
+  if (!(FIELD_EDITORS as readonly unknown[]).includes(v)) {
+    throw new ServiceError("validation", "editor must be manual or agent", {
+      fields: [{ path: "editor", message: "Invalid" }],
+    });
+  }
+  return v as FieldEditor;
+}
 
 export class OutreachService {
   constructor(
@@ -261,11 +277,16 @@ export class OutreachService {
     return this.#row(id);
   }
 
-  /** Edit in place (spec-R082): subject / body only while `drafted`; notes any time. */
+  /**
+   * Edit in place (spec-R082): subject / body only while `drafted`; notes any time. PR #2 review P2-2: a row whose
+   * values changed records the editor's shell (`manual` → `app`, `agent`) in `updated_via`.
+   */
   update(
     outreachId: number,
     patch: { subject?: string | null; body?: string | null; notes?: string | null },
+    opts: { editor?: FieldEditor } = {},
   ): OutreachRow {
+    const editor = outreachEditor(opts.editor);
     const cur = this.#row(outreachId);
     const upd: Partial<OutreachRow> = {};
     if (patch.subject !== undefined || patch.body !== undefined) {
@@ -279,6 +300,9 @@ export class OutreachService {
       upd.body = body;
     }
     if (patch.notes !== undefined) upd.notes = blank(patch.notes);
+    if ((["subject", "body", "notes"] as const).some((k) => upd[k] !== undefined && upd[k] !== cur[k])) {
+      upd.updatedVia = editorShell(editor);
+    }
     this.deps.store.repos.outreach.update(outreachId, upd, this.deps.clock.nowIso());
     return this.#row(outreachId);
   }
@@ -291,8 +315,16 @@ export class OutreachService {
     this.deps.store.repos.outreach.delete(outreachId);
   }
 
-  /** SM3 (spec-R083): drafted → sent (sets `sent_at`); sent → replied | bounced; anything else → 409. */
-  mark(outreachId: number, status: Exclude<OutreachStatus, "drafted">): OutreachRow {
+  /**
+   * SM3 (spec-R083): drafted → sent (sets `sent_at`); sent → replied | bounced; anything else → 409. PR #2 review
+   * P2-2: the marked row records the editor's shell in `updated_via`.
+   */
+  mark(
+    outreachId: number,
+    status: Exclude<OutreachStatus, "drafted">,
+    opts: { editor?: FieldEditor } = {},
+  ): OutreachRow {
+    const editor = outreachEditor(opts.editor);
     const cur = this.#row(outreachId);
     const event =
       status === "sent"
@@ -306,7 +338,7 @@ export class OutreachService {
     const next = outreachTransition(cur.status, event);
     if (next === null || next === "removed")
       throw new ServiceError("conflict", `Cannot mark a ${cur.status} message as ${status}`);
-    const patch: Partial<OutreachRow> = { status: next };
+    const patch: Partial<OutreachRow> = { status: next, updatedVia: editorShell(editor) };
     if (next === "sent") patch.sentAt = this.deps.clock.nowIso();
     this.deps.store.repos.outreach.update(outreachId, patch, this.deps.clock.nowIso());
     return this.#row(outreachId);

@@ -8,9 +8,19 @@
 // operation check (`prospectLock`) arrives as the injected `busy` predicate (the container wires it to the
 // OperationManager, which is S0 too and therefore not importable here). Review R5: a folded duplicate contact's notes
 // are appended to the kept contact's (refused beyond 10 000 characters), its `verified` flag carries over only when
-// the kept contact holds the same email / phone, and each fold is listed in the report's warnings.
+// the kept contact holds the same email / phone, and each fold is listed in the report's warnings. PR #2 review P2-4:
+// a field filled from a prospect an MCP client created (`created_via = agent`) is recorded as agent-written, so the
+// "an agent chose this website" warning of `plan contacts_find` survives the merge (an OSM-derived value keeps its
+// source for the ODbL licence). P2-2: the keeper, the loser and every folded-into contact record the editor's shell
+// in `updated_via`.
 import type { FieldEditor } from "../../domain/model/index.js";
-import { FIELD_EDITORS, FIELD_SOURCE_KEYS, ServiceError, type SourcedProspectField } from "../../domain/model/index.js";
+import {
+  editorShell,
+  FIELD_EDITORS,
+  FIELD_SOURCE_KEYS,
+  ServiceError,
+  type SourcedProspectField,
+} from "../../domain/model/index.js";
 import { appendNoteText, NOTE_MAX } from "../../domain/text/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { ContactRow, ProspectRow, Store, UnitOfWork } from "../../ports/store.js";
@@ -81,6 +91,21 @@ function foldWarning(f: ContactFold): string {
   else if (f.verifiedDropped)
     parts.push("verified flag dropped (the kept contact holds a different email or phone than the verified one)");
   return `Contact #${f.from.id} is the same person as #${f.into.id} and is folded into it: ${parts.join("; ")}`;
+}
+
+/** Sources whose per-field entry carries a licence (ODbL, spec-R253): a merge never rewrites them (P2-4). */
+const LICENSED_FIELD_SOURCES: ReadonlySet<string> = new Set(["osm_extract", "osm_overpass"]);
+
+/**
+ * The `field_sources` entry a merge gives a keeper field filled from the loser: the loser's own entry — or `agent`
+ * when an MCP client created the loser (PR #2 review P2-4: prospects_create, an MCP CSV import, an MCP promote), so
+ * the R1 / R4 agent-website warning still fires on the keeper. A licensed (OSM) entry is kept as is: it names where
+ * the value came from, not who chose it, and the export's ODbL notice depends on it.
+ */
+function filledEntry(loser: ProspectRow, key: string): string | undefined {
+  const entry = loser.fieldSources[key];
+  if (loser.createdVia !== "agent") return entry;
+  return entry !== undefined && LICENSED_FIELD_SOURCES.has(entry) ? entry : "agent";
 }
 
 /** Fields compared and filled by a merge, in report order (status and notes are handled apart). */
@@ -247,7 +272,7 @@ export class MergeService {
       const key = FIELD_SOURCE_KEYS[f];
       if (kept === null) {
         (keeperPatch as Record<string, unknown>)[f] = dropped;
-        const entry = loser.fieldSources[key];
+        const entry = filledEntry(loser, key);
         if (entry !== undefined) fieldSources[key] = entry;
         else delete fieldSources[key];
         filledFields.push(f);
@@ -267,6 +292,7 @@ export class MergeService {
     keeperPatch.notes = notes;
     fieldSources[FIELD_SOURCE_KEYS.notes] = editor;
     keeperPatch.fieldSources = fieldSources;
+    keeperPatch.updatedVia = editorShell(editor);
 
     return {
       report: {
@@ -307,10 +333,11 @@ export class MergeService {
         at,
       );
       // review R5: the duplicate's notes and (when it attests the same values) its verified flag are kept
-      const patch: Partial<ContactRow> = {};
+      // P2-2: the kept contact's values may change (filled fields, appended notes): it records the editor's shell
+      const patch: Partial<ContactRow> = { updatedVia: editorShell(plan.editor) };
       if (fold.notes !== null) patch.notes = fold.notes;
       if (fold.verified) patch.verified = true;
-      if (Object.keys(patch).length > 0) tx.contacts.update(into.id, patch, at);
+      tx.contacts.update(into.id, patch, at);
       tx.outreach.repointContact(from.id, into.id, at);
     }
     tx.outreach.moveAll(loser.id, keeper.id, at);
@@ -322,7 +349,11 @@ export class MergeService {
     tx.prospects.update(keeper.id, plan.keeperPatch, at);
     tx.prospects.update(
       loser.id,
-      { notes: plan.loserNotes, fieldSources: { ...loser.fieldSources, [FIELD_SOURCE_KEYS.notes]: plan.editor } },
+      {
+        notes: plan.loserNotes,
+        fieldSources: { ...loser.fieldSources, [FIELD_SOURCE_KEYS.notes]: plan.editor },
+        updatedVia: editorShell(plan.editor),
+      },
       at,
     );
     // 7. the loser goes to the trash; it keeps its dedupe key there (alias keys deferred, D061)

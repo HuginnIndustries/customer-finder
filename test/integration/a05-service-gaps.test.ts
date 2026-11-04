@@ -233,7 +233,7 @@ describe("A05 §9.3 created_via (MS21a)", () => {
     dirs.push(dir);
     const file = path.join(dir, "cf.sqlite3");
     const all = loadMigrations();
-    expect(all.map((m) => m.name).at(-1)).toBe("0003_created_via.sql");
+    expect(all.map((m) => m.name)[2]).toBe("0003_created_via.sql"); // 0004 (updated_via) follows since PR #2 P2-2
     (await openSqlite(file, { migrations: all.slice(0, 2) })).close();
     // v2 rows written the old way (no created_via column yet)
     const raw = new Database(file);
@@ -244,7 +244,7 @@ describe("A05 §9.3 created_via (MS21a)", () => {
     raw.close();
     const s = await openSqlite(file, { backupDir: path.join(dir, "backups") });
     try {
-      expect(s.schemaVersion).toBe(3);
+      expect(s.schemaVersion).toBe(all.length);
       expect(s.repos.prospects.get(1)?.createdVia).toBe("app");
       expect(s.repos.contacts.get(1)?.createdVia).toBe("app");
       expect(s.repos.outreach.get(1)?.createdVia).toBe("app");
@@ -313,13 +313,14 @@ describe("A05 §9.3 created_via (MS21a)", () => {
     t.contacts.add(id, { name: "Pat", email: "pat@a.example" }, { createdVia: "agent" });
     t.contacts.add(id, { name: "Sam" });
     t.outreach.save(id, { origin: "manual", body: "Hi" }, { createdVia: "agent" });
-    expect(CONTACT_CSV_COLUMNS.at(-1)).toBe("created_via");
+    // PR #2 review P2-2: updated_via is appended after created_via
+    expect(CONTACT_CSV_COLUMNS.slice(-2)).toEqual(["created_via", "updated_via"]);
     const [header = [], ...rows] = parse(t.exporter.contactsCsv()) as string[][];
     expect(header).toEqual([...CONTACT_CSV_COLUMNS]);
-    expect(header.slice(0, -1).join(",")).toBe(
+    expect(header.slice(0, -2).join(",")).toBe(
       "id,prospect_id,prospect_name,name,title,email,phone,provenance,verified,is_primary,source_url,notes,created_at,updated_at",
     );
-    expect(rows.map((r) => [r[3], r.at(-1)])).toEqual([
+    expect(rows.map((r) => [r[3], r.at(-2)])).toEqual([
       ["Pat", "agent"],
       ["Sam", "app"],
     ]);

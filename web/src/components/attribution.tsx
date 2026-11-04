@@ -2,7 +2,8 @@
 // OSM-derived rows (spec-R252), per-record OSM badges, source statements with publisher, vintage and licence
 // (spec-R241, R256), the IRS church caveats (spec-R242), "Unverified (2009 import)" and the coverage notes (R255),
 // the AI-knowledge marking and source badges of prospects (spec-R172), and the "Added by an agent" badge of rows an
-// MCP client wrote (A05 spec-R277, `createdVia: "agent"`).
+// MCP client wrote (A05 spec-R277, `createdVia: "agent"`) and the "Edited by an agent" badge of rows an MCP client
+// edited last (PR #2 review P2-2, `updatedVia: "agent"`).
 import type { ProspectRow, SourceStatement, TypeCoverage } from "../../../src/server/api-types.js";
 import { ExternalLink } from "./ui.js";
 
@@ -60,6 +61,21 @@ export function AgentBadge() {
   return (
     <span class="badge badge-agent" title={AGENT_BADGE_TITLE}>
       {AGENT_BADGE}
+    </span>
+  );
+}
+
+/** PR #2 review P2-2: rows an MCP client edited last (`updated_via = 'agent'`) carry this badge. */
+export const AGENT_EDIT_BADGE = "Edited by an agent";
+export const AGENT_EDIT_BADGE_TITLE =
+  "Last changed by an AI agent through the MCP server — check the values before you use them";
+
+/** The "Edited by an agent" badge, shown when `updatedVia` is `agent` (nothing otherwise). */
+export function AgentEditBadge(props: { updatedVia?: string | null | undefined }) {
+  if (props.updatedVia !== "agent") return null;
+  return (
+    <span class="badge badge-agent" title={AGENT_EDIT_BADGE_TITLE}>
+      {AGENT_EDIT_BADGE}
     </span>
   );
 }

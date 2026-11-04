@@ -230,6 +230,8 @@ export function fillNullFields(
   }
   if (filled.length === 0) return filled;
   patch.fieldSources = sources;
+  // PR #2 review P2-2: an MCP-run import that fills a prospect's fields is an agent edit of that row
+  if (opts.createdVia === "agent") patch.updatedVia = "agent";
   tx.prospects.update(p.id, patch, at);
   return filled;
 }

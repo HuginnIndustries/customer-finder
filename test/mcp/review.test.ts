@@ -222,8 +222,17 @@ describe("A05 review R2: the Nominatim limit and cache are process-wide", () => 
 // ---------------------------------------------------------------- R3 (D063)
 
 describe("A05 review R3 / D063: the MCP csv_import path rule", () => {
-  it("T-MCP-29 refused before any file or App is opened: dot-directories, links into them, other extensions, empty, oversized, system paths, the data directory", async () => {
+  it("T-MCP-29 inside a listed mcp.importDirs folder (D077) D063 still refuses before the file is opened: dot-directories, links into them, other extensions (.txt too), empty, oversized, system paths, the data directory", async () => {
     const h = harness();
+    // PR #2 review P2-1 / D077: csv_import reads only inside a listed folder — the harness base here (the data
+    // directory inside it stays refused by D063). Reading that setting opens an App; the file is only stat-ed.
+    const listDirs = (dirs: string[]) =>
+      h.seed((app) =>
+        app.settings.update((c) => {
+          c.mcp.importDirs = dirs;
+        }),
+      );
+    await listDirs([h.base]);
     await h.connect();
     const refused = async (p: string, re: RegExp) => {
       for (const dryRun of [true, false]) {
@@ -246,10 +255,10 @@ describe("A05 review R3 / D063: the MCP csv_import path rule", () => {
     const link = path.join(h.base, "list-link.csv");
     symlinkSync(hidden, link);
     await refused(link, /hidden \(dot\) directory/);
-    // other extensions
-    for (const name of ["id_rsa", "list.json", "credentials"]) {
+    // other extensions — `.txt` too since D077 (recovery-code files)
+    for (const name of ["id_rsa", "list.json", "credentials", "recovery-codes.txt"]) {
       writeFileSync(path.join(h.base, name), csv);
-      await refused(path.join(h.base, name), /reads only \.csv, \.tsv or \.txt/);
+      await refused(path.join(h.base, name), /reads only \.csv or \.tsv/);
     }
     // 1 B … 50 MiB (a sparse file one byte over the cap, never read)
     writeFileSync(path.join(h.base, "empty.csv"), "");
@@ -259,14 +268,8 @@ describe("A05 review R3 / D063: the MCP csv_import path rule", () => {
     ftruncateSync(fd, CSV_MAX_BYTES + 1);
     closeSync(fd);
     await refused(big, /larger than|50 MiB/i);
-    if (process.platform === "linux") {
-      await refused("/proc/self/environ", /\/proc, \/sys or \/dev/);
-      await refused("/dev/null", /\/proc, \/sys or \/dev/);
-    }
-    // nothing was opened: the first tool calls of this server opened no App (the data directory does not exist yet)
-    expect(existsSync(h.dir)).toBe(false);
-    // accepted: .csv / .tsv / .txt in any case
-    for (const name of ["LIST.CSV", "list.Tsv", "list.txt"]) {
+    // accepted: .csv / .tsv in any case
+    for (const name of ["LIST.CSV", "list.Tsv"]) {
       writeFileSync(path.join(h.base, name), name.toLowerCase().endsWith(".tsv") ? csv.replace(",", "\t") : csv);
       const ok = await h.call("csv_import", { path: path.join(h.base, name) });
       expect(ok.isError, `${name}: ${JSON.stringify(ok.sc)}`).toBe(false);
@@ -277,6 +280,12 @@ describe("A05 review R3 / D063: the MCP csv_import path rule", () => {
     writeFileSync(path.join(h.dir, "exports", "x.csv"), csv);
     await refused(path.join(h.dir, "exports", "x.csv"), /inside the customer-finder data directory/);
     await refused(dataPaths(h.dir).database, /data directory/);
+    if (process.platform === "linux") {
+      // system trees, even when the user listed the whole file system
+      await listDirs(["/"]);
+      await refused("/proc/self/environ", /\/proc, \/sys or \/dev/);
+      await refused("/dev/null", /\/proc, \/sys or \/dev/);
+    }
   });
 });
 
@@ -426,7 +435,7 @@ describe("A05 review R7: first opens and older schemas", () => {
     const [list, status] = await Promise.all([h.call("prospects_list"), h.call("app_status")]);
     expect(list.isError, JSON.stringify(list.sc)).toBe(false);
     expect((list.data.items as Item[]).map((p) => p.name)).toEqual(["Old Org"]);
-    expect(status.data.schemaVersion).toBe(3);
+    expect(status.data.schemaVersion).toBe(loadMigrations().length); // 4 since PR #2 review P2-2 (0004)
     expect(h.handle?.shell.slot.opens).toBe(1);
   });
 });
@@ -460,6 +469,7 @@ const TRUSTED_KEYS = new Set([
     "provenance",
     "origin",
     "createdVia",
+    "updatedVia", // PR #2 review P2-2: app / agent / null
     "role",
     "mode",
     "outcome",
@@ -488,7 +498,8 @@ const TRUSTED_POINTERS: Readonly<Record<string, readonly string[]>> = {
     "/items/*/attributionUrl",
     "/items/*/disclosure",
   ],
-  records_search: ["/items/*/statement", "/items/*/osm/label", "/items/*/osm/url"],
+  // PR #2 review P2-5: `statement` quotes the import vintage (external) — it is in `untrusted`, not whitelisted here
+  records_search: ["/items/*/osm/label", "/items/*/osm/url"],
   coverage: ["/items/*/message", "/items/*/actions/*"],
   plan: ["/coverage/*/message", "/coverage/*/actions/*"],
   outreach_brief: ["/promptVersion"], // the literal "outreach@2"
@@ -617,6 +628,12 @@ describe("A05 review R10: a bound on running operations (T-MCP-18 ext.)", () => 
   it("T-MCP-34 with 50 operations running, an egress tool and a csv_import commit are operation_busy and send nothing; the token stays valid", async () => {
     const h = harness();
     const seen = stubNominatim(h.agent);
+    // D077: the CSV list's folder is listed, so the commit reaches the running-operation bound
+    await h.seed((app) =>
+      app.settings.update((c) => {
+        c.mcp.importDirs = [h.base];
+      }),
+    );
     await h.connect({ egress: "allow" });
     const shell = h.handle?.shell;
     if (!shell) throw new Error("no shell");

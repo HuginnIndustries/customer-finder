@@ -1,5 +1,8 @@
 // spec-M21 settings — the config object (spec §Config object): zod schema with the documented defaults and bounds,
 // cross-field rules (spec-R012, R013, R014, A01 Overpass / NPI rules) and the pure, versioned migration (spec-R023).
+// D077 (PR #2 review P2-1): `mcp.importDirs`, the folders MCP `csv_import` may read — set in the CLI or the web app
+// only, never through MCP.
+import path from "node:path";
 import { z } from "zod";
 import { configuredEndpointProblem } from "../../domain/ip-policy/index.js";
 import { LLM_PROVIDERS, SEARCH_PROVIDERS } from "../../domain/model/index.js";
@@ -142,6 +145,30 @@ const PrivacySchema = z.strictObject({
 
 const SecretsSchema = z.strictObject({ backend: z.enum(["auto", "keychain", "file"]).default("auto") });
 
+/** D077: at most this many folders in `mcp.importDirs`. */
+export const MAX_IMPORT_DIRS = 20;
+export const IMPORT_DIR_MESSAGE = "Use an absolute folder path, such as /home/you/lists or C:\\Users\\you\\lists";
+
+/**
+ * D077 (PR #2 review P2-1): one folder MCP `csv_import` may read from — an absolute path (on this platform), stored
+ * normalised (`path.resolve`: no `.` / `..` segments, no trailing separator). The import resolves it with `realpath`
+ * at each call; a listed folder that does not exist admits nothing.
+ */
+const ImportDirSchema = z
+  .string()
+  .min(1)
+  .max(4_096)
+  .refine((v) => !v.includes("\0") && path.isAbsolute(v), IMPORT_DIR_MESSAGE)
+  .transform((v) => path.resolve(v));
+
+const McpSchema = z.strictObject({
+  importDirs: z
+    .array(ImportDirSchema)
+    .max(MAX_IMPORT_DIRS)
+    .default([])
+    .transform((dirs) => [...new Set(dirs)]),
+});
+
 const hostOf = (u: string | null): string | null => {
   if (!u) return null;
   const r = parseHttpUrl(u);
@@ -165,6 +192,7 @@ export const ConfigSchema = z
     npi: NpiSchema.prefault({}),
     privacy: PrivacySchema.prefault({}),
     secrets: SecretsSchema.prefault({}),
+    mcp: McpSchema.prefault({}),
   })
   .superRefine((c, ctx) => {
     if (c.crawler.enabled)

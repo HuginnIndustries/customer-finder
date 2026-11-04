@@ -86,13 +86,15 @@ export interface ProspectRow {
   dedupeKey: string;
   /** Which shell wrote the row (A05 migration 0003; spec-R277). */
   createdVia: CreatedVia;
+  /** Which shell made the last edit (PR #2 review P2-2, migration 0004); null = not edited since it was written. */
+  updatedVia: CreatedVia | null;
   deletedAt: Iso | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
 export type NewProspect = Omit<
   ProspectRow,
-  "id" | "status" | "deletedAt" | "createdAt" | "updatedAt" | "notes" | "createdVia"
+  "id" | "status" | "deletedAt" | "createdAt" | "updatedAt" | "notes" | "createdVia" | "updatedVia"
 > & {
   status?: ProspectStatus;
   notes?: string | null;
@@ -134,6 +136,8 @@ export interface ContactRow {
   dedupeKey: string;
   /** Which shell wrote the row (A05 migration 0003; spec-R277). */
   createdVia: CreatedVia;
+  /** Which shell made the last edit (PR #2 review P2-2, migration 0004); null = not edited since it was written. */
+  updatedVia: CreatedVia | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
@@ -153,6 +157,8 @@ export interface OutreachRow {
   notes: string | null;
   /** Which shell wrote the row (A05 migration 0003; spec-R277). */
   createdVia: CreatedVia;
+  /** Which shell made the last edit (PR #2 review P2-2, migration 0004); null = not edited since it was written. */
+  updatedVia: CreatedVia | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
@@ -480,7 +486,7 @@ export interface ContactsRepo {
   findByKey(prospectId: number, dedupeKey: string): ContactRow | null;
   /** `createdVia` defaults to `app`. */
   insert(
-    c: Omit<ContactRow, "id" | "createdAt" | "updatedAt" | "createdVia"> & { createdVia?: CreatedVia },
+    c: Omit<ContactRow, "id" | "createdAt" | "updatedAt" | "createdVia" | "updatedVia"> & { createdVia?: CreatedVia },
     at: Iso,
   ): number;
   /** Fills only null fields (manual edits are never overwritten, spec-R076); returns whether anything changed. */
@@ -497,14 +503,14 @@ export interface OutreachRepo {
   get(id: number): OutreachRow | null;
   /** `createdVia` defaults to `app`. */
   insert(
-    o: Omit<OutreachRow, "id" | "createdAt" | "updatedAt" | "status" | "sentAt" | "createdVia"> & {
+    o: Omit<OutreachRow, "id" | "createdAt" | "updatedAt" | "status" | "sentAt" | "createdVia" | "updatedVia"> & {
       createdVia?: CreatedVia;
     },
     at: Iso,
   ): number;
   update(
     id: number,
-    patch: Partial<Pick<OutreachRow, "subject" | "body" | "notes" | "status" | "sentAt">>,
+    patch: Partial<Pick<OutreachRow, "subject" | "body" | "notes" | "status" | "sentAt" | "updatedVia">>,
     at: Iso,
   ): boolean;
   delete(id: number): boolean;

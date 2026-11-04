@@ -11,6 +11,7 @@ import {
   type SourceState,
 } from "../../domain/catalogue/index.js";
 import type {
+  CreatedVia,
   NormalisedRecord,
   OperationStep,
   RegistrySourceId,
@@ -671,9 +672,11 @@ export class SourcesService {
 
   /**
    * "Add to pipeline" (spec-R208): the record becomes a prospect under the merge rules of spec-R204; a record already
-   * behind a prospect, or a dedupe key that exists, → `409 duplicate {existingId}`.
+   * behind a prospect, or a dedupe key that exists, → `409 duplicate {existingId}`. PR #2 review P2-8: `createdVia`
+   * names the shell (`app` by default; the MCP `records_promote` passes `agent`); the field sources stay the record's
+   * own (they carry the licence).
    */
-  promote(recordId: number, opts: { type?: string } = {}): { prospectId: number } {
+  promote(recordId: number, opts: { type?: string; createdVia?: CreatedVia } = {}): { prospectId: number } {
     const r = this.deps.store.repos.records.get(recordId);
     if (!r) throw new ServiceError("not_found", `Unknown record ${recordId}`);
     const known = new Set(this.deps.catalogue.list().map((t) => t.id));
@@ -689,7 +692,9 @@ export class SourcesService {
     return this.deps.store.transaction((tx) => {
       const linked = tx.prospects.linkedProspects([recordId])[0];
       if (linked) throw duplicate(linked.prospectId);
-      const res = insertGroup(tx, [{ recordId, record: r }], type, precedenceOf(tx.sources.list()), at);
+      const res = insertGroup(tx, [{ recordId, record: r }], type, precedenceOf(tx.sources.list()), at, {
+        ...(opts.createdVia === "agent" ? { createdVia: "agent" as const } : {}),
+      });
       if (res.kind === "duplicate") throw duplicate(res.prospectId);
       return { prospectId: res.prospectId };
     });

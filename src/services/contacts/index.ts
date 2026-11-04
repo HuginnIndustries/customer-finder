@@ -7,15 +7,16 @@ import { contactPageUrls, contactQueries, sniffFeed } from "../../domain/heurist
 import type {
   ContactProvenance,
   CreatedVia,
+  FieldEditor,
   OperationReport,
   OperationStep,
   SearchResult,
 } from "../../domain/model/index.js";
-import { CREATED_VIA, ServiceError } from "../../domain/model/index.js";
+import { CREATED_VIA, editorShell, FIELD_EDITORS, ServiceError } from "../../domain/model/index.js";
 import { contactPrompt, deriveSlots, type PromptPage } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
-import { codePointLength, normaliseEmail } from "../../domain/text/index.js";
+import { codePointLength, normaliseEmail, phoneDigits } from "../../domain/text/index.js";
 import { normaliseWebsite } from "../../domain/url/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { FetchBudgets, PageFetcher } from "../../ports/fetch.js";
@@ -36,6 +37,22 @@ import { NOT_FOUND_MESSAGE, WEBSITE_INVALID_MESSAGE } from "../pipeline/index.js
 import { type Config, type SettingsService, searchFailureMessage } from "../settings/index.js";
 
 export const NO_DATA_SOURCE_MESSAGE = "Add a website or configure web search";
+
+/** Options of a manual contact edit (PR #2 review P2-2). */
+export interface ContactEditOptions {
+  /** `manual` (CLI, web; default) or `agent` (MCP): the edited row records its shell in `updated_via`. */
+  editor?: FieldEditor;
+}
+
+function contactEditor(v: unknown): FieldEditor {
+  if (v === undefined) return "manual";
+  if (!(FIELD_EDITORS as readonly unknown[]).includes(v)) {
+    throw new ServiceError("validation", "editor must be manual or agent", {
+      fields: [{ path: "editor", message: "Invalid" }],
+    });
+  }
+  return v as FieldEditor;
+}
 export const NO_CONTACTS_MESSAGE = "No contacts found";
 export const MIN_PAGE_TEXT = 100;
 export const PAGE_BUDGET_MS = 2_000;
@@ -522,7 +539,13 @@ export class ContactsService {
     return this.#contact(id);
   }
 
-  update(contactId: number, patch: Partial<ContactInput>): ContactRow {
+  /**
+   * Edit in place (spec-R079). PR #2 review P2-2, every shell: a changed email or phone (the email as normalised, the
+   * phone by its digits) clears `verified` — verification attests the values it was made on (spec-R075, review R5) —
+   * and a row whose values changed records the editor's shell in `updated_via`.
+   */
+  update(contactId: number, patch: Partial<ContactInput>, opts: ContactEditOptions = {}): ContactRow {
+    const editor = contactEditor(opts.editor);
     const cur = this.#contact(contactId);
     this.activeProspect(cur.prospectId);
     const merged = this.#clean({
@@ -540,6 +563,13 @@ export class ContactsService {
     }
     const upd: Partial<ContactRow> = { ...merged, dedupeKey: key };
     if (patch.notes !== undefined) upd.notes = blank(patch.notes);
+    const emailChanged = merged.email !== cur.email;
+    const phoneChanged = phoneDigits(merged.phone) !== phoneDigits(cur.phone);
+    if (cur.verified && (emailChanged || phoneChanged)) upd.verified = false;
+    const changed =
+      (["name", "title", "email", "phone"] as const).some((k) => merged[k] !== cur[k]) ||
+      (upd.notes !== undefined && upd.notes !== cur.notes);
+    if (changed) upd.updatedVia = editorShell(editor);
     this.deps.store.repos.contacts.update(contactId, upd, this.deps.clock.nowIso());
     return this.#contact(contactId);
   }
@@ -551,11 +581,19 @@ export class ContactsService {
     this.deps.store.repos.contacts.delete(contactId);
   }
 
-  /** Atomic "set primary" (spec-R077): exactly one primary afterwards. */
-  setPrimary(contactId: number): ContactRow {
+  /**
+   * Atomic "set primary" (spec-R077): exactly one primary afterwards. PR #2 review P2-2: a contact that becomes primary
+   * records the editor's shell in `updated_via`.
+   */
+  setPrimary(contactId: number, opts: ContactEditOptions = {}): ContactRow {
+    const editor = contactEditor(opts.editor);
     const cur = this.#contact(contactId);
     this.activeProspect(cur.prospectId);
-    this.deps.store.transaction((tx) => tx.contacts.setPrimary(cur.prospectId, contactId, this.deps.clock.nowIso()));
+    const at = this.deps.clock.nowIso();
+    this.deps.store.transaction((tx) => {
+      tx.contacts.setPrimary(cur.prospectId, contactId, at);
+      if (!cur.isPrimary) tx.contacts.update(contactId, { updatedVia: editorShell(editor) }, at);
+    });
     return this.#contact(contactId);
   }
 

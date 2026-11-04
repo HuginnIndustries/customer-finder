@@ -4,7 +4,8 @@
 // closing it cancels, late answers are ignored — spec-R174, R179), outreach drafts with copy / email / mark sent
 // (spec-R085, SM3), trash. A05 (MS21d web part, prospect-actions.tsx): the field edit form, "Append a note", "Merge
 // into…" with a dry-run preview, and the "Added by an agent" badge on prospects, contacts and drafts an MCP client
-// wrote (spec-R275, R276, R277, R278).
+// wrote (spec-R275, R276, R277, R278); PR #2 review P2-2: the "Edited by an agent" badge on those an MCP client edited
+// last (`updatedVia`).
 import type { ComponentChildren } from "preact";
 import { useCallback, useEffect, useRef, useState } from "preact/hooks";
 import type {
@@ -18,6 +19,7 @@ import { errorText } from "../api.js";
 import {
   AGENT_BADGE,
   AgentBadge,
+  AgentEditBadge,
   AI_BADGE,
   Caveats,
   Labels,
@@ -128,6 +130,7 @@ function DetailBody(props: {
     <div class="detail">
       <div class="badges">
         <ProvenanceBadge provenance={p.provenance} createdVia={p.createdVia} />
+        <AgentEditBadge updatedVia={p.updatedVia} />
         {att.badges.map((b) => (
           <OsmBadge key={b.url} badge={b} />
         ))}
@@ -333,6 +336,7 @@ function Contacts(props: { prospectId: number; contacts: ContactRow[]; onChanged
             <span class={c.createdVia === "agent" ? "badge badge-agent" : "badge badge-origin"}>
               {contactOrigin(c)}
             </span>
+            <AgentEditBadge updatedVia={c.updatedVia} />
             <div class="contact-lines">
               {c.email && <span>{c.email}</span>} {c.phone && <span>{c.phone}</span>}
               {c.sourceUrl && <ExternalLink url={c.sourceUrl} label="source page" />}
@@ -593,6 +597,7 @@ function DraftCard(props: { o: OutreachRow; onChanged: () => void }) {
         <strong>{o.subject ?? "(no subject)"}</strong>{" "}
         <span class="badge">{OUTREACH_STATUS[o.status] ?? o.status}</span>
         {o.createdVia === "agent" && <AgentBadge />}
+        <AgentEditBadge updatedVia={o.updatedVia} />
         {o.recipientEmail && <span class="muted"> to {o.recipientEmail}</span>}
         {o.sentAt && <span class="muted"> · sent {formatDate(o.sentAt)}</span>}
       </header>

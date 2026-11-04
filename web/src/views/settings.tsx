@@ -1,6 +1,7 @@
 // spec-M35 web/views/settings — every settings section of spec-R177 (T-WEB-09): AI provider, web search, business
 // profile, organisation types (types, templates, source mappings, type suggestions → the Types view), location
-// endpoint, Sources & data (→ its view), privacy, secret storage, data (export / backup), usage and provider health.
+// endpoint, Sources & data (→ its view), privacy, AI agents (MCP: the D077 `mcp.importDirs` folders, PR #2 review
+// P2-1), secret storage, data (export / backup), usage and provider health.
 // Secrets are write-only: the UI shows "saved" / "not set" only (spec-R016).
 import type { ComponentChildren } from "preact";
 import { useState } from "preact/hooks";
@@ -51,6 +52,7 @@ export const SETTINGS_SECTIONS: { id: string; title: string }[] = [
   { id: "location", title: "Location lookup" },
   { id: "sources", title: "Sources & data" },
   { id: "privacy", title: "Privacy" },
+  { id: "mcp", title: "AI agents (MCP)" },
   { id: "secrets", title: "Secret storage" },
   { id: "data", title: "Data: export and backup" },
   { id: "usage", title: "Usage" },
@@ -103,6 +105,7 @@ export function SettingsView() {
             </p>
           </Section>
           <PrivacySection key={JSON.stringify(v.config.privacy)} v={v} onSaved={view.reload} />
+          <McpSection key={JSON.stringify(v.config.mcp)} v={v} onSaved={view.reload} />
           <SecretsSection key={JSON.stringify(v.secretsStatus)} v={v} onSaved={view.reload} />
         </>
       )}
@@ -492,6 +495,52 @@ function PrivacySection(props: { v: ConfigView; onSaved: () => void }) {
       </Field>
       <ActionButton action={act} kind="primary" pendingLabel="Saving…" onClick={() => save("privacy", p)}>
         Save privacy settings
+      </ActionButton>
+    </Section>
+  );
+}
+
+/** D077 (PR #2 review P2-1): one absolute folder per line → `mcp.importDirs` (blank lines dropped). */
+export function importDirsOf(text: string): string[] {
+  return text
+    .split(/\r?\n/)
+    .map((x) => x.trim())
+    .filter((x) => x !== "");
+}
+
+/**
+ * D077: the folders an MCP client's `csv_import` may read (`mcp.importDirs`). Settable here and with
+ * `customer-finder config set mcp.importDirs '[…]'` only — never through MCP.
+ */
+function McpSection(props: { v: ConfigView; onSaved: () => void }) {
+  const { v } = props;
+  const { act, save } = useSave(v, props.onSaved);
+  const [text, setText] = useState(v.config.mcp.importDirs.join("\n"));
+  return (
+    <Section id="mcp">
+      <p class="muted">
+        An AI agent connected with <code>customer-finder mcp</code> can import a CSV or TSV list only from the folders
+        below (and their subfolders). Leave it empty to let no agent read any file. Keep exports from password managers
+        or browsers out of these folders: whatever an agent imports also goes to its AI provider.
+      </p>
+      <Field label="Folders an agent may import lists from (one absolute path per line)">
+        {(id) => (
+          <textarea
+            id={id}
+            rows={3}
+            value={text}
+            placeholder="/home/you/prospect-lists"
+            onInput={(e) => setText((e.target as HTMLTextAreaElement).value)}
+          />
+        )}
+      </Field>
+      <ActionButton
+        action={act}
+        kind="primary"
+        pendingLabel="Saving…"
+        onClick={() => save("mcp", { ...v.config.mcp, importDirs: importDirsOf(text) })}
+      >
+        Save agent import folders
       </ActionButton>
     </Section>
   );
