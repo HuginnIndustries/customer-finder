@@ -1,8 +1,8 @@
 // MS18 (A01): CSV import of user lists (spec-M49 over the real TabularReader) — T-CSV-01, T-CSV-03…T-CSV-09.
-import { mkdtempSync, readFileSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { FILE_TOO_LARGE_MESSAGE, MAP_NAME_MESSAGE } from "../../src/domain/csv-import/index.js";
 import { isServiceError, type ServiceError } from "../../src/domain/model/index.js";
 import type { CommitRequest, CommitStart, CsvImportValue } from "../../src/services/csv-import/index.js";
@@ -23,7 +23,24 @@ async function setup(): Promise<TestServices> {
 
 const fx = (name: string) => ({ path: path.join(SOURCES_DIR, "csv", name), fileName: name });
 const UTF8 = fx("user-list-utf8-bom.csv");
-const tmp = () => mkdtempSync(path.join(tmpdir(), "cf-csv-"));
+const tmpDirs: string[] = [];
+const tmp = () => {
+  const d = mkdtempSync(path.join(tmpdir(), "cf-csv-"));
+  tmpDirs.push(d);
+  return d;
+};
+afterAll(() => {
+  // best effort: a failed removal (e.g. a handle left open by an already failing test on Windows) must not hide that
+  // test's own error or skip the remaining dirs
+  for (const d of tmpDirs.splice(0)) {
+    try {
+      rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (e) {
+      console.warn(`could not remove temp dir ${d}: ${(e as Error).message}`);
+    }
+  }
+});
+
 function tempCsv(name: string, text: string) {
   const p = path.join(tmp(), name);
   writeFileSync(p, text);
