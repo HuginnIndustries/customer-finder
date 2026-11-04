@@ -30,7 +30,15 @@ const tmp = () => {
   return d;
 };
 afterAll(() => {
-  for (const d of tmpDirs.splice(0)) rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // best effort: a failed removal (e.g. a handle left open by an already failing test on Windows) must not hide that
+  // test's own error or skip the remaining dirs
+  for (const d of tmpDirs.splice(0)) {
+    try {
+      rmSync(d, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    } catch (e) {
+      console.warn(`could not remove temp dir ${d}: ${(e as Error).message}`);
+    }
+  }
 });
 
 function tempCsv(name: string, text: string) {

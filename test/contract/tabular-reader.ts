@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { Artifact, TabularFailure, TabularReader } from "../../src/ports/sources.js";
 import { fixtureBytes, SOURCES_DIR, writeTemp, zipStored } from "../helpers/zip.js";
 
@@ -30,8 +30,14 @@ export async function tabularFailure(p: Promise<unknown>): Promise<TabularFailur
 
 export function tabularReaderContract(name: string, make: () => TabularReader): void {
   describe(`T-KIT-05 TabularReader contract: ${name}`, () => {
-    const tmp = mkdtempSync(path.join(tmpdir(), "cf-tab-"));
-    afterAll(() => rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+    // created when the tests run, not at collection, so a filter that runs none of them leaves nothing behind
+    let tmp = "";
+    beforeAll(() => {
+      tmp = mkdtempSync(path.join(tmpdir(), "cf-tab-"));
+    });
+    afterAll(() => {
+      if (tmp) rmSync(tmp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    });
 
     it("T-DS-12 ZIP entry chosen by regex past a SAS decoy; latin1 decoded (Escuela Peñasco Elementary)", async () => {
       const a: Artifact = {
