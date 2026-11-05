@@ -2,11 +2,13 @@
 // with `TextDecoder(<adapter encoding>)` (a UTF-8 BOM is stripped by the decoder), csv-parse with the adapter's
 // delimiter, header / field-count assertion (spec-R237; T-KIT-05, T-DS-05, T-DS-12). File-only: no network. The source
 // is a path or the bytes of a file a shell already read (D081, Q2-2), streamed in 64 KiB slices like a file.
+
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import path from "node:path";
 import { pipeline, Readable } from "node:stream";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import { parse } from "csv-parse";
 import yauzl from "yauzl";
 import { decodeWindows1252, isWindows1252Label } from "../../domain/text/index.js";
@@ -24,9 +26,21 @@ const SLICE_BYTES = 64 * 1024;
 
 const asBuffer = (b: Uint8Array): Buffer => Buffer.from(b.buffer, b.byteOffset, b.byteLength);
 
-function* slices(b: Uint8Array): Generator<Buffer> {
+/** Slices handed over between two turns of the event loop (256 KiB). */
+const SLICES_PER_TURN = 4;
+
+/**
+ * The bytes as slices, giving the event loop a turn every few slices. A file stream yields on every read by itself;
+ * a synchronous generator would hand all slices over in microtasks, so a 45 MiB parse in `serve` blocked the web
+ * app and the agent route for seconds (PR #3 final-review fixes, open item 1).
+ */
+async function* slices(b: Uint8Array): AsyncGenerator<Buffer> {
   const buf = asBuffer(b);
-  for (let i = 0; i < buf.length; i += SLICE_BYTES) yield buf.subarray(i, i + SLICE_BYTES);
+  let n = 0;
+  for (let i = 0; i < buf.length; i += SLICE_BYTES) {
+    yield buf.subarray(i, i + SLICE_BYTES);
+    if (++n % SLICES_PER_TURN === 0) await nextTurn();
+  }
 }
 
 /** A byte stream of the source: the file read by path, or the given bytes (never a path opened for them). */

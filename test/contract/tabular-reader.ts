@@ -170,6 +170,29 @@ export function tabularReaderContract(name: string, make: () => TabularReader): 
       expect(f.kind).toBe("cancelled");
     });
 
+    it("D081: parsing a file's bytes gives the event loop turns while it runs (serve keeps answering during a large import)", async () => {
+      const line = `${"x".repeat(60)},${"y".repeat(60)}\n`;
+      const bytes = new TextEncoder().encode(`a,b\n${line.repeat(40_000)}`); // ≈ 4.9 MiB
+      const a: Artifact = { url: "file:///big.csv", kind: "csv", raw: true, delimiter: "," };
+      let turns = 0;
+      let parsing = true;
+      const tick = (): void => {
+        if (!parsing) return;
+        turns++;
+        setImmediate(tick);
+      };
+      setImmediate(tick);
+      let rows = 0;
+      try {
+        for await (const _ of make().rows(bytes, a, sig())) rows++;
+      } finally {
+        parsing = false;
+      }
+      expect(rows).toBe(40_001);
+      // a synchronous slice source hands every slice over in microtasks: 0 turns for the whole parse
+      expect(turns).toBeGreaterThan(10);
+    });
+
     it("D081 (PR #2 second review Q2-2): a file's bytes in place of its path give the same rows and the same inspection (CSV, TSV, headerless, ZIP)", async () => {
       const r = make();
       const cases: [string, Artifact][] = [

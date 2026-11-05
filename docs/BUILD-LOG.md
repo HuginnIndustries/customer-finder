@@ -3831,3 +3831,14 @@ and the real code passes (5 of 5 runs of the file).
    `details.mode` and the router does not retry it; the message asks the agent to retry.
 5. Local Linux only; the OS matrix (CI) has not run on this tree. The blocked-loop test depends on libuv's phase order
    (timers → poll → check), which is the same on every platform.
+
+### Open item 1 resolved — byte-source parsing yields to the event loop
+
+Since D081 the tabular adapter streamed in-memory bytes through `Readable.from(<sync generator>)`, which hands every
+64 KiB slice over in microtasks, so a whole parse ran without one turn of the event loop and `serve` (web app and agent
+route) answered nothing meanwhile. The slice source is now an async generator that awaits `setImmediate` every 4 slices
+(256 KiB), the cadence a file stream gives by itself. Built adapter, 44.2 MiB CSV, 380 001 rows, a 10 ms interval timer
+alongside (`~/cf-reviews/loop-probe.mjs`): before — 0 timer ticks, longest stall **1038 ms**, total 1038 ms; after —
+89 ticks, longest stall **33 ms**, total 1029 ms (no throughput loss). Test: T-KIT-05 contract case "parsing a file's
+bytes gives the event loop turns while it runs" (≈ 4.9 MiB): RED on the previous adapter (`expected 0 to be greater
+than 10`), GREEN now.
