@@ -3589,3 +3589,98 @@ only); an orchestrator may want a decision entry — none was added (D077–D080
 changed between the MCP process's read and serve's write can make serve keep more than the MCP side reserved; the
 MCP side then under-counts by that difference (serve's own cap stays exact). (3) The OS matrix (CI) has not run on
 this tree.
+
+## PR #2 second-review follow-ups (Q2-1–Q2-3) and D081
+
+The second independent review of PR #2's fixes (`feat/mcp-server` @56d442a, verdict **MERGE**, report
+`cf-reviews/review2-pr2.md`) found three low / nit items, fixed here on `feat/mcp-route-serve`, where the code now lives
+in `src/agent`, `src/services/contacts` and `src/adapters/tabular`. First `feat/mcp-server` @5c9175b (one test-only
+commit: T-MCP-41's Linux case-sensitivity assertion only on POSIX hosts, because a Windows host's `path` is
+`path.win32`) was merged in (`test/mcp/review-pr2.test.ts`, no conflict). D081 also records the PR #3 `destructive`
+answer field that the previous section left open ("an orchestrator may want a decision entry"). Commits: the merge
+`b5b25c5`, code + tests `feb500d`, then these docs. Not pushed.
+
+**Q2-1 — a vanity number's letters (low).** `ContactsService.update` compared the phone by `phoneDigits`, so
+`1-800-FLOWERS` → `1-800-ATTACKR` (digits `1800` both) kept `verified`. Now `phoneAlphanumerics` (domain/text: letters
+and digits, `\p{L}\p{N}`, upper-cased) decides; spacing, punctuation and letter case still keep `verified`. Every shell
+(the service is shared; in `serve` too). A05 §17 (P2-2) wording updated.
+
+**Q2-2 — csv_import checked the path, then re-opened it by name (low, hardening; D081).**
+- `agent/files.ts`: `csvImportFile` (the D077 / D063 rule, `realpath` + `lstat` only — the pre-check that lets a refused
+  import take no lock) now `lstat`s the real path with `bigint` stats and refuses a link there ("changed while
+  opening") and **`nlink > 1`**. New `readCsvImportFile` runs the rule, then opens the file **once**: `O_RDONLY |
+  O_NOFOLLOW` where `constants.O_NOFOLLOW` exists (Linux, macOS; `ELOOP` / `EMLINK` → "The file changed while
+  csv_import was opening it …"); `fstat` must give a regular file with the checked `dev` / `ino`, one link, 1 B…50 MiB;
+  `stillAt`: on Linux `readlink(/proc/self/fd/N)` must be the real path, and everywhere `realpath(real) === real` and
+  `lstat(real)` must give the descriptor's `dev` / `ino`; then the content is read from the descriptor (positional, at
+  most 50 MiB — a file that grew past it is refused) and the descriptor closed. Every refusal is `validation` on
+  `path`; `EACCES` / `EPERM` at the open are now a `validation` "permission denied" (were an internal error).
+- **Port change** (`ports/sources.ts`): `TabularSource = string | Uint8Array`; `TabularReader.rows` / `inspect` take a
+  source. `adapters/tabular` streams bytes in 64 KiB slices (`Readable.from`, not object mode), ZIPs through
+  `yauzl.fromBufferPromise`, and `inspect` takes the size from the bytes. `src/agent` imports no adapter (rings
+  unchanged, T-ARCH-01 green). `services/csv-import`: `CsvFile.content?: Uint8Array`; `#inspect` / `#rows` read
+  `content ?? path`, so the preview, the dedupe review, `commit`'s header read and the operation's parse all use the
+  checked bytes (and the SHA-256 is of exactly what is imported).
+- `agent/write-tools.ts` csv_import: `fileOf` = `readCsvImportFile` (bytes to the service); the commit's read-App
+  pre-check calls only `csvImportFile` (nothing opened before the write slot). Routed, all of it runs in `serve`'s
+  core (A06 §11.12); the file never crosses the route.
+- **Windows:** no `O_NOFOLLOW`, so Node's open follows a final link; the `lstat` before and the `fstat` after are
+  compared (`bigint`: volume serial + 64-bit file index), which refuses a link swapped in (it resolves to another
+  file); `nlink` is NTFS's link count; there is no `/proc`, so `stillAt` is the portable `realpath` + `lstat` pair.
+  **Residual (macOS, Windows):** a directory on the path toggled between a link and the real directory in step with the
+  checks (a link at the `lstat` and the open, the real folder at the post-open `realpath`, a link again at the
+  post-open `lstat`) is not detected; on Linux the descriptor's own path refuses it. It needs write access to the
+  listed folder's tree, which can place files there anyway. Not run on macOS / Windows here (CI matrix).
+- **nlink rule:** a file with more than one hard link is refused for MCP imports even when every name lies inside a
+  listed folder — `realpath` cannot see where the other names are; copying the list is the remedy (the message says
+  so). The CLI and web uploads are unchanged.
+
+**Q2-3 — an existence oracle through a link inside a listed folder (nit).** When `realpath` fails, the decision used the
+lexical path, so `lists/dirlink/missing.csv` (dirlink → `~/Downloads`) answered "No such file" while an existing file
+there got the outside refusal. Now `wouldBeReal` locates where the path would lie: the real path of its deepest
+existing ancestor joined with the missing rest, following links on the way — a dangling link's target too (≤ 40 hops;
+a loop or unreadable link → outside). "No such file" only when that lies inside a listed real folder.
+
+**D081** (DECISIONS): the `destructive` field without an `rpc` bump (same-version peers only, §3.4), the open-once
+descriptor rule, the nlink rule, the missing-path rule, the vanity-number rule, and the residual. Docs: A05 §17 (P2-2
+wording + a "second-review follow-ups" subsection), A06 §11.11 (the no-bump rationale), §11.12 (new), §8 (T-RTE-16,
+T-RTE-17) and a closing subsection, privacy.md ("symbolic link", hard links, "anyone who can write in a listed folder
+can put files there"), architecture.md (`files.ts`), CHANGELOG (Security).
+
+**Tests** (17 new; all use literals, not the new exports):
+- `test/mcp/review2-pr2.test.ts` (11): T-MCP-50 (Q2-1); T-MCP-51 (Q2-2) — the final component swapped for a link right
+  before the open (dry run and import), swapped right after the folder check (before the file's `lstat`; the refusal
+  names the change), a directory on the path swapped for a link before the open (dry run and import), swapped at the
+  `lstat` and back right after the open, (Linux) toggled in step with all checks, swapped only for the open and the
+  second `lstat`, a stream open of the path after the read (never happens: `fired === false`, and the checked rows are
+  previewed and imported), a hard link (dry run and import), a final link that leads out + a normal file previewed and
+  imported; T-MCP-52 (Q2-3) — missing vs existing behind a directory link, dangling vs live file link, a nested missing
+  directory, and positive controls (missing inside, an inner dangling link, through a symlinked listed folder). The
+  swaps are real renames run from a hook on the `node:fs` call before the read (patched on the module object +
+  `syncBuiltinESMExports`; `realpathSync.native` patched in place); each asserts the hook fired.
+- `test/mcp/route-q2.test.ts` (3): T-RTE-16 — routed swap (dry run and import), hard link, normal preview + import, all
+  in `serve` (`agent.call` lines); missing vs existing behind a directory link in `serve`; T-RTE-17 — routed vanity edit.
+- `test/integration/review2-pr2.test.ts` (2): T-PIPE-12 (Q2-1, both editors), T-CSV-13 (`content` parsed for preview,
+  matches and commit while `path` holds other bytes).
+- `test/contract/tabular-reader.ts` (+1, T-KIT-05): bytes give the same rows and inspection as the path (CSV, TSV,
+  header, headerless, ZIP; an offset view; > 64 KiB with a multi-byte character across slices; the cap).
+
+**RED** at 54af5c7 (detached worktree `<scratch>/cf-red-q2`, `node_modules` linked, the four test files copied;
+removed afterwards): **16 of 17 fail**, 15 on their behaviour assertion — the dry runs show
+`headers ["name","url","username","password",…]` / `Tr0ub4dor&3xyz` (swaps, hard link), `{… verified: true}` for
+`1-800-ATTACKR`, `"No such file: …/lists/dirlink/missing.csv"` ≠ the outside refusal, T-CSV-13 previews the file at
+`path`. The contract case fails with `Unreadable file: ENOENT` (the old reader opens the bytes as a path name: the new
+port surface). Green on both: the final-link + normal-import test (a characterization / positive control).
+
+**Mutation check** (scratch harness, each mutant restored by content and verified by MD5; 4 test files): **killed** —
+phone by digits only (3 tests), lexical missing-path decision (2), nlink rule off at both sites (2), `stillAt` off (2),
+the `/proc` path check off (1), identity + `/proc` off — a host without `/proc` (2), identity + `stillAt` off (3),
+`O_NOFOLLOW` + identity + `stillAt` off (5), the check-time link test off (1), the service ignoring `content` (2), the
+tool not handing bytes over (1), the adapter opening bytes as a path (5). **Survivors, by construction:** the `fstat`
+nlink re-check alone (the identity check makes it the same inode the pre-check counted; a link added afterwards links
+the checked file itself), the identity check alone on Linux (the `/proc` path refuses the same states; on hosts without
+`/proc` it is load-bearing — killed with `/proc` off), `O_NOFOLLOW` alone (a final link resolves to another inode, which
+the identity check refuses — the Windows path; a link to the checked inode reads the checked file).
+
+**Counts.** `pnpm check` **858 passed + 4 skipped** (80 files; 54af5c7 841 + 4, +17). `pnpm build` ok.
+`node scripts/install-check.mjs` **PASS** (`npm_config_offline=true`, npm cache).

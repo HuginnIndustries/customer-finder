@@ -739,7 +739,8 @@ rest. The rule changes below override the sections they name. Implementation, te
 
   Trash, restore and the app's own automatic fills (discovery, contact search, CLI / web imports) leave it unchanged.
   In every shell, `ContactsService.update` clears `verified` when the email changes (as normalised) or the phone's
-  digits change: verification attests those values. The MCP tools pass `editor: agent`. The rows (`updatedVia`), the
+  letters or digits change (case-folded; punctuation and spacing are formatting — PR #2 second review Q2-1):
+  verification attests those values. The MCP tools pass `editor: agent`. The rows (`updatedVia`), the
   exports (`updated_via`, appended after `created_via` in `contacts.csv` and in the JSON) and the web UI ("Edited by an
   agent", next to "Added by an agent") show it.
 - **P2-3 — irreversible edits are destructive (§8.2, §11 T4).** `prospects_update`, `contacts_update`,
@@ -767,3 +768,26 @@ rest. The rule changes below override the sections they name. Implementation, te
 - **P2-9 — docs.** The README now says that egress tools and `csv_import` imports hold the lock until the operation
   ends. §11 T10 now states the code's bound: at most 50 running plus 50 finished operations (two constants, so the
   spec was fixed, not the code).
+
+### PR #2 second-review follow-ups (Q2-1–Q2-3, 2026-11-04, D081)
+
+The second independent review of the P2 fixes (verdict MERGE) found three low / nit items; all are fixed on
+`feat/mcp-route-serve` (where the code now lives in `src/agent`), each with a regression test that fails on 54af5c7.
+Detail and RED evidence: `docs/BUILD-LOG.md` §PR #2 second-review follow-ups (Q2-1–Q2-3) and D081.
+
+- **Q2-1 — a vanity number's letters count (P2-2).** The "phone changed" check compares letters and digits,
+  case-folded, so `1-800-FLOWERS` → `1-800-ATTACKR` (the same digits, `1800`) clears `verified`; `1 800 flowers` does
+  not.
+- **Q2-2 — csv_import opens the file once (D081; tightens D063 / D077, §11 T6).** After the path rule, the file is
+  opened once read-only, without following a final symbolic link (`O_NOFOLLOW` on Linux and macOS; on Windows the
+  `lstat` before and the `fstat` after the open are compared). The descriptor must be a regular file with the device
+  and inode the rule checked, one hard link, 1 B…50 MiB, and still the file at the checked real path reached without a
+  link (Linux: the descriptor's own path). The import reads the bytes read from that descriptor: the preview, the
+  dedupe review and the import parse them, and the path is never opened by name again. A file with more than one
+  hard link is refused for MCP imports (a hard link can make a file from outside the listed folder appear inside it;
+  `realpath` cannot see one). A file replaced while it is opened is refused with "The file changed while csv_import
+  was opening it …".
+- **Q2-3 — no existence oracle through a link inside a listed folder.** A path that does not resolve is "No such file"
+  only when it would lie inside a listed folder on real paths: the real path of its deepest existing ancestor, links
+  followed on the way (a dangling link's target included). A missing and an existing file behind a link that leads
+  out get the same outside refusal.

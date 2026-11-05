@@ -220,6 +220,8 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 | T-RTE-13 | P2-3 routed: edit-tool and export overwrites count on the MCP cap and `serve`'s per-token cap; additions count on neither; `serve`'s signed `destructive` settles the MCP side; a full window on either side refuses, nothing written |
 | T-RTE-14 | P2-7 routed: an operation `serve` refuses at start sends nothing, answers a signed `planSpent: false`, and the MCP token stays valid; a drifted plan stays spent |
 | T-RTE-15 | P2-3 / P2-5 / P2-6 with `serve` running: the same `tools/list` (destructive annotations), escaped consent text, `statement` untrusted (`test/mcp/route-p2.test.ts`) |
+| T-RTE-16 | PR #2 second review Q2-2 / Q2-3 (D081) routed: a file swapped for a link after the check is refused in `serve` or reads the checked file, never the target (dry run and import); a hard-linked file is refused; a normal file previews and imports; a missing and an existing file behind a directory link that leads out get the same refusal (`test/mcp/route-q2.test.ts`) |
+| T-RTE-17 | Q2-1 routed: a `contacts_update` that changes only a vanity number's letters unverifies in `serve`; spacing and case do not |
 
 All of A05's T-MCP tests must stay green unchanged after the move to `src/agent` (MS22a is behaviour-preserving).
 
@@ -305,7 +307,17 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
     `notes_replace` items that succeeded count too). The MCP process settles its reservation to that number, never
     above what it reserved; a peer without the field settles to the items that succeeded. A row changed between the
     MCP process's read and `serve`'s write can make `serve` keep more than the MCP side reserved; the MCP side then
-    under-counts that difference (`serve`'s own cap is exact).
+    under-counts that difference (`serve`'s own cap is exact). `destructive` is optional and was added without an
+    `rpc` bump (D081): both ends of the route always run the same app version — the version check (§3.4) refuses any
+    other pair before a tool runs — so a peer that lacks the field is never a supported pairing, and the fallback
+    (settle to the items that succeeded) only keeps the MCP side's cap conservative.
+12. **A routed `csv_import` is opened and read once, in `serve`** (PR #2 second review Q2-2, D081). The core's
+    `readCsvImportFile` runs in `serve`'s process: the D077 / D063 rule on `serve`'s settings, then one open without
+    following a final symbolic link, the descriptor's identity, single hard link and size checked, and the bytes read
+    from it; `serve`'s CsvImportService parses those bytes (the `TabularReader` port takes a path or bytes). Nothing
+    of the file crosses the route; the MCP process sends only the path. A hard-linked file is refused in `serve` as
+    locally; Q2-3's missing-path rule (the deepest existing ancestor's real path) is the core's, so it holds in
+    `serve` too.
 
 Also decided in the build:
 
@@ -368,3 +380,15 @@ regression test that fails on the reviewed tree 8cfb75b (BUILD-LOG "PR #3 review
 9. **P3-9** — this file: §2's diagram (the router looks before the write slot; the hello), §3.3 / §11.5 (which
    refusals count as failed attempts), §3.3a, §5 and §7 (A7–A9).
 10. **P3-10** — the missing tests, among them a real `serve` 5xx being signed.
+
+### PR #2 second-review follow-ups (Q2-1–Q2-3, D081)
+
+The second review of PR #2's fixes (verdict MERGE, three low / nit items) is fixed in this branch, where the code
+lives in `src/agent`, `src/services/contacts` and `src/adapters/tabular` (A05 §17 states the rules; BUILD-LOG "PR #2
+second-review follow-ups (Q2-1–Q2-3) and D081" has the tests and RED evidence):
+
+1. **Q2-1** — a phone edit is compared by letters and digits (case-folded) in every shell, `serve` included (T-RTE-17).
+2. **Q2-2** — MCP `csv_import` opens its file once, checks the descriptor and parses the bytes read from it; a file
+   with more than one hard link is refused (§11.12, T-RTE-16).
+3. **Q2-3** — a missing path is judged by where it would lie on real paths (T-RTE-16).
+4. **D081** also records that the `destructive` answer field (§11.11) needed no `rpc` bump.

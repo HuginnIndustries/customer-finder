@@ -137,8 +137,13 @@ about where the app itself sends data, but it adds one new recipient you should 
   `mcp.importDirs` setting, and from the folders inside them. No folder is listed by default, so an agent can read no
   file until you add one. You can add one with `customer-finder config set mcp.importDirs '["/home/you/lists"]'` or
   in the web app under Settings → AI agents (MCP). An agent can neither read nor change this list; `app_status` tells
-  it only how many folders are listed. The check uses the file's real path, so a link that leads out of a listed
-  folder is refused. Inside a listed folder, the tool reads only `.csv` or `.tsv` files of at most 50 MiB. It still
+  it only how many folders are listed. The check uses the file's real path, so a symbolic link that leads out of a
+  listed folder is refused. A file with more than one hard link is refused too: a hard link is a second name for the
+  same file, so one placed in a listed folder could make a file from elsewhere look as if it were inside. The tool
+  opens the file once and reads what it checked, so a file swapped for a link while it is being opened is refused,
+  never read. Anyone (or any program) that can write in a listed folder can still put files there, so list only
+  folders that you alone write to. Inside a listed folder, the tool reads only `.csv` or `.tsv` files of at most
+  50 MiB. It still
   refuses files inside a hidden (dot) directory such as `~/.ssh`, under `/proc`, `/sys` or `/dev`, and inside the
   app's data directory. **What the agent imports, including the dry-run preview of the first rows, goes to its model
   provider.** So don't list a folder that holds password-manager or browser exports, recovery codes or other

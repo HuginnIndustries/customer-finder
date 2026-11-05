@@ -93,7 +93,9 @@ While `serve` runs, `mcp/` sends its write and egress calls to `server/` over HT
     `plan.ts` (plans, the fingerprint, `planDrift`, what a plan token binds);
   - `files.ts`: like the CLI it owns its file-system edge — exports go only to `<data dir>/exports/`, and CSV paths
     are checked before a service reads them: inside a folder listed in `mcp.importDirs` (D077, on the settings of the
-    App that runs the call — `serve`'s when routed), then the D063 rules;
+    App that runs the call — `serve`'s when routed), then the D063 rules; the file is then opened once, checked on
+    the descriptor (D081) and handed to the service as bytes, which the `TabularReader` port accepts in place of a
+    path;
   - shared by both hosts: `limits.ts` (`RollingLimits`: the call-rate and rolling destructive caps) and
     `operation-table.ts` (the SDK-free operation-handle table);
   - the agent route's two halves (A06): `rpc.ts` (the wire format and its zod schemas, the `rpc` protocol number,

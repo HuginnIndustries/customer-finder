@@ -132,6 +132,12 @@ versions follow [Semantic Versioning](https://semver.org/).
   - The answer signature covers the HTTP status, so a status changed in transit is refused.
   - The handshake answer carries only the proof and the protocol number (no pid, port or app version for other local
     programs), and a handshake of another protocol gets a signed configuration error.
+- MCP `csv_import` (PR #2 second review Q2-2 / Q2-3, D081), locally and in `serve`: the file is opened once without
+  following a symbolic link in its place, checked on the open file (the same file the folder check saw, one hard
+  link, at most 50 MiB) and imported from what was read, so a file swapped for a link after the check is refused,
+  never read; a hard-linked file is refused; and a missing file behind a link that leads out of a listed folder gets
+  the same answer as an existing one (no existence check through it). A contact's phone edit that changes only the
+  letters of a vanity number (`1-800-FLOWERS` → `1-800-ATTACKR`) now unverifies the contact (Q2-1).
 
 ## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
 
