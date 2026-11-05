@@ -148,7 +148,9 @@ describe("PR #2 review P2-1 / D077: the containment helper", () => {
       expect(isWithin(path.join(root, "..foo", "b.csv"), root)).toBe(true);
       expect(isWithin(`${root}-old${path.sep}b.csv`, root)).toBe(false);
       expect(isWithin(path.dirname(root), root)).toBe(false);
-      expect(isWithin(path.join(path.dirname(root), "lists", "b.csv"), root)).toBe(false);
+      // case-sensitive only where the host's `path` is POSIX: on a Windows host `path` is `path.win32`, whose
+      // `relative()` already ignores case, so stubbing `process.platform` cannot make it case-sensitive (CI 41936603043)
+      if (real !== "win32") expect(isWithin(path.join(path.dirname(root), "lists", "b.csv"), root)).toBe(false);
       for (const platform of ["darwin", "win32"] as const) {
         on(platform);
         expect(isWithin(path.join(path.dirname(root), "lists", "b.csv"), root), platform).toBe(true);
