@@ -35,6 +35,12 @@
 //   of them may be larger than AGENT_LARGE_CALL_BYTES (1 MiB). A call past either bound reads and drops its body (≤
 //   the cap, so the answer arrives cleanly) and gets a signed 429 `operation_busy` with `planSpent: false`; nothing
 //   runs. The MCP client maps it to a retryable `operation_busy` tool error (exit 4).
+// - **Body timeouts** (PR #3 final review R3-3, D082): every agent-route body read (hello, call, and a busy call's
+//   discard) stops after AGENT_BODY_IDLE_MS (10 s) without a byte or AGENT_BODY_TOTAL_MS (60 s) after it began. A
+//   stalled hello or call gets a 408 `request_timeout` (the standard error body; a call's is signed with
+//   `planSpent: false`, a hello's counts as a failed attempt), a busy call its 429; every such answer closes the
+//   connection, and the call's in-flight lease is released with it. Before, a stalled body held its lease until
+//   Node's 300 s request timeout.
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import type { Context } from "hono";
 import { z } from "zod";
@@ -59,7 +65,7 @@ import { AgentRpcHost } from "../../agent/rpc-host.js";
 import type { App } from "../../app/container.js";
 import { isServiceError } from "../../domain/model/index.js";
 import type { Logger } from "../../ports/logger.js";
-import { discardBody, HttpError, JSON_LIMIT, readJson } from "../body.js";
+import { discardBody, HttpError, JSON_LIMIT, type ReadOptions, readJson } from "../body.js";
 import { type AgentGate, errorBody } from "../security.js";
 import type { Api } from "./common.js";
 
@@ -80,6 +86,10 @@ export const AGENT_MAX_LARGE_CALLS = 4;
 export const AGENT_LARGE_CALL_BYTES = JSON_LIMIT;
 export const AGENT_BUSY_MESSAGE =
   "customer-finder serve is busy with other large agent calls — nothing ran; retry in a moment";
+/** R3-3 (D082): an agent-route body read stops after this long without a byte (408; a busy call: its 429). */
+export const AGENT_BODY_IDLE_MS = 10_000;
+/** R3-3 (D082): an agent-route body read stops this long after it began, however it trickles. */
+export const AGENT_BODY_TOTAL_MS = 60_000;
 
 /** A fresh agent token (§3.1): 256 bits from the CSPRNG, base64url (43 characters). */
 export function mintAgentToken(): string {
@@ -193,6 +203,10 @@ export interface AgentEndpointOptions {
   version?: string;
   /** The pid serve answers for (default this process; tests simulate a serve of another pid). */
   pid?: number;
+  /** R3-3: the body read's idle timeout in ms (default AGENT_BODY_IDLE_MS; tests shorten it). */
+  bodyIdleMs?: number;
+  /** R3-3: the body read's overall deadline in ms (default AGENT_BODY_TOTAL_MS; tests shorten it). */
+  bodyTotalMs?: number;
 }
 
 /** The agent route: its gate (security.ts runs it) and the host that executes calls. */
@@ -210,6 +224,8 @@ export class AgentEndpoint implements AgentGate {
   readonly #port: () => number;
   /** D071: the nonce of each authenticated call (or rpc-refused hello, P3-6), until its answer is sealed. */
   readonly #nonces = new WeakMap<Request, string>();
+  /** R3-3: the timeouts of every body read on this route. */
+  readonly bodyTimeouts: Required<Pick<ReadOptions, "idleMs" | "totalMs">>;
 
   constructor(o: AgentEndpointOptions) {
     this.#app = o.app;
@@ -218,6 +234,7 @@ export class AgentEndpoint implements AgentGate {
     this.#now = o.now ?? Date.now;
     this.#port = o.port;
     this.refusals = new RefusalLog(o.app.logger, this.#now);
+    this.bodyTimeouts = { idleMs: o.bodyIdleMs ?? AGENT_BODY_IDLE_MS, totalMs: o.bodyTotalMs ?? AGENT_BODY_TOTAL_MS };
     this.host = new AgentRpcHost({
       app: o.app,
       now: this.#now,
@@ -227,7 +244,13 @@ export class AgentEndpoint implements AgentGate {
   }
 
   /** A failed attempt (§3.3): counted, logged at most once per class and window (D074), 429 past the limit. */
-  #refuse(c: Context, status: 401 | 403 | 413 | 415 | 422, kind: string, message: string, reason: string): Response {
+  #refuse(
+    c: Context,
+    status: 401 | 403 | 408 | 413 | 415 | 422,
+    kind: string,
+    message: string,
+    reason: string,
+  ): Response {
     const now = this.#now();
     while (this.#failures.length > 0 && now - (this.#failures[0] as number) > 60_000) this.#failures.shift();
     const limited = this.#failures.length >= AGENT_FAILURES_PER_MINUTE;
@@ -321,12 +344,19 @@ export class AgentEndpoint implements AgentGate {
     return this.#refuse(c, 422, "validation", "An agent hello is {rpc, nonce}", "hello");
   }
 
+  /** R3-3: a hello whose body stalled or ran past its deadline — a 408, counted as a failed attempt (no token). */
+  stalledHello(c: Context, e: HttpError): Response {
+    return this.#refuse(c, 408, e.kind, e.message, "hello-timeout");
+  }
+
   /**
    * P3-3: a call past the in-flight budget — its body read and dropped (≤ the cap: the answer then arrives cleanly),
-   * a signed 429 `operation_busy` with `planSpent: false`; nothing ran. Logged like a refusal (bounded, D074).
+   * a signed 429 `operation_busy` with `planSpent: false`; nothing ran. Logged like a refusal (bounded, D074). R3-3:
+   * a body that stalls (or runs past the deadline) stops the discard there — the 429 goes out and closes the
+   * connection within the idle timeout.
    */
   async busy(c: Context): Promise<Response> {
-    await discardBody(c, AGENT_BODY_LIMIT);
+    await discardBody(c, AGENT_BODY_LIMIT, this.bodyTimeouts);
     this.refusals.record("busy", { reason: "busy", status: 429 });
     const details = { limitBytes: AGENT_INFLIGHT_BYTES, maxLargeCalls: AGENT_MAX_LARGE_CALLS };
     return c.json({ ...errorBody("operation_busy", AGENT_BUSY_MESSAGE, { details }), planSpent: false }, 429);
@@ -357,9 +387,10 @@ export function agentRoutes(api: Api, endpoint: AgentEndpoint): void {
   api.post(AGENT_HELLO_PATH, async (c) => {
     let hello: { rpc: number; nonce: string };
     try {
-      // P3-4: cut off at the cap, never drained
-      hello = await readJson(c, AgentHelloSchema, HELLO_BODY_LIMIT, { drain: false });
-    } catch {
+      // P3-4: cut off at the cap, never drained; R3-3: a stalled body is a 408
+      hello = await readJson(c, AgentHelloSchema, HELLO_BODY_LIMIT, { drain: false, ...endpoint.bodyTimeouts });
+    } catch (e) {
+      if (e instanceof HttpError && e.status === 408) return endpoint.stalledHello(c, e);
       return endpoint.malformedHello(c);
     }
     // P3-6: another protocol is refused, signed over the hello's nonce
@@ -374,8 +405,9 @@ export function agentRoutes(api: Api, endpoint: AgentEndpoint): void {
       let call: AgentCall;
       try {
         // D072: the agent route's own cap (413), derived from the argument caps; JSON parsing (422); P3-4: a chunked
-        // body is cut off at the cap
-        const raw = await readJson(c, z.unknown(), AGENT_BODY_LIMIT, { drain: false });
+        // body is cut off at the cap; R3-3: a body that stalls or runs past its deadline is a 408 (the lease is
+        // released below, the answer closes the connection)
+        const raw = await readJson(c, z.unknown(), AGENT_BODY_LIMIT, { drain: false, ...endpoint.bodyTimeouts });
         // §3.4: protocol and app version first — a mismatch runs nothing
         endpoint.host.handshake(raw);
         const parsed = AgentCallSchema.safeParse(raw);

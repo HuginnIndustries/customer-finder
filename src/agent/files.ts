@@ -14,7 +14,9 @@
 //   second review Q2-2): the file is opened once, without following a final symbolic link, the descriptor is checked
 //   to be the file the rule admitted (and to have one hard link), and the import reads the bytes read from that
 //   descriptor — nothing re-opens the path by name. Q2-3: a missing path is "No such file" only where it would lie
-//   inside a listed folder on real paths.
+//   inside a listed folder on real paths. D082 (PR #3 final review R3-2): the bytes read are held in memory while the
+//   dry run or the import uses them, so at most CSV_IMPORT_CONTENTS_MAX (2) are held at once per process
+//   (`csvImportContents`, ≤ 2 × 50 MiB): a call past that is refused before its file is read (`operation_busy`).
 // Review R13: an overwrite also resets the file mode to 0600, removes a stale `.ATTRIBUTION.txt` when the new export
 // needs none, and checks every target (file + sidecar) before writing either, with or without `overwrite`.
 import {
@@ -362,6 +364,50 @@ export function csvImportFile(
   const f = checkCsvImportFile(given, dataDir, importDirs);
   return { path: f.path, fileName: f.fileName, bytes: f.bytes };
 }
+
+/**
+ * D082 (PR #3 final review R3-2): how many csv_import file contents (each ≤ 50 MiB, read whole by
+ * {@link readCsvImportFile}) one process holds in memory at once — ≤ 100 MiB, whoever calls: the MCP process's local
+ * calls and `serve`'s routed calls each share their process's one {@link csvImportContents}.
+ */
+export const CSV_IMPORT_CONTENTS_MAX = 2;
+/** D082: the refusal of a csv_import call past CSV_IMPORT_CONTENTS_MAX (retryable `operation_busy`, exit 4). */
+export const CSV_IMPORT_BUSY_MESSAGE = "another file import is being read; retry shortly";
+
+/**
+ * D082: a counting limit on the csv_import contents held in memory. `acquire()` takes one before the file is read (or
+ * refuses the call with `operation_busy` when `max` are held) and returns the release, which the caller runs once the
+ * content is no longer used — after the dry run's answer is built, or when the import operation ends — on every path
+ * (success, error, cancel, abort). The release is idempotent.
+ */
+export class ContentSlots {
+  #held = 0;
+
+  constructor(readonly max: number) {}
+
+  acquire(): () => void {
+    if (this.#held >= this.max) {
+      throw new ServiceError("operation_busy", CSV_IMPORT_BUSY_MESSAGE, {
+        details: { maxFiles: this.max, maxBytes: this.max * CSV_MAX_BYTES },
+      });
+    }
+    this.#held++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      this.#held--;
+    };
+  }
+
+  /** Contents held now (tests, diagnostics). */
+  get held(): number {
+    return this.#held;
+  }
+}
+
+/** D082: this process's csv_import content slots (module state: one per process, shared by every host in it). */
+export const csvImportContents = new ContentSlots(CSV_IMPORT_CONTENTS_MAX);
 
 /** A `csv_import` file read once from a checked descriptor (D081, Q2-2). */
 export interface CsvImportBytes {

@@ -36,7 +36,14 @@ import type { ExportNotice } from "../services/export/index.js";
 import { prospectLock } from "../services/operations/index.js";
 import type { AgentContext, DestructiveReservation } from "./context.js";
 import { BATCH_ERROR_UNTRUSTED, errorBody } from "./envelope.js";
-import { csvImportFile, EXPORT_FILENAME, exportReplaces, readCsvImportFile, writeExportFile } from "./files.js";
+import {
+  csvImportContents,
+  csvImportFile,
+  EXPORT_FILENAME,
+  exportReplaces,
+  readCsvImportFile,
+  writeExportFile,
+} from "./files.js";
 import { OPERATION_UNTRUSTED, operationOutcome, UNKNOWN_OPERATION_MESSAGE, WaitMsSchema } from "./operations.js";
 import { CONTACT_TEXT, OUTREACH_TEXT, prospectsAttribution, under } from "./read-tools.js";
 import {
@@ -802,7 +809,10 @@ const csvImport = tool({
     // serve's, so the check runs on serve's settings (the same config file: serve and the MCP process share the data
     // directory). D081 (PR #2 second review Q2-2): the file is then opened once, the descriptor checked (the same
     // file, one hard link) and read; the service parses those bytes and never opens the path by name, so a file
-    // swapped after the check is refused or never read
+    // swapped after the check is refused or never read. D082 (PR #3 final review R3-2): those bytes are held in memory
+    // while they are used, so the read takes one of the process's csv_import content slots first — past
+    // CSV_IMPORT_CONTENTS_MAX the call is refused `operation_busy` before anything is read — and every path gives it
+    // back: once the dry run's answer is built or the read / start failed, at the operation's end otherwise
     const fileOf = (app: App) => {
       const f = readCsvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
       return { path: f.path, fileName: f.fileName, content: f.content };
@@ -818,34 +828,40 @@ const csvImport = tool({
     };
     if (a.dryRun) {
       return ctx.access.read(async (app) => {
-        const file = fileOf(app);
-        const { preview, mapping } = await resolveMapping(app, file);
-        const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
-        const warnings: string[] = [];
+        // D082: a slot before the read; given back in `finally` (answer built, error, cancel)
+        const release = csvImportContents.acquire();
         try {
-          validateMapping(mapping, preview.headers);
-        } catch (e) {
-          const fields = e instanceof ServiceError && e.fields ? e.fields.map((x) => `${x.path}: ${x.message}`) : [];
-          warnings.push([e instanceof Error ? e.message : String(e), ...fields].join(" — "));
+          const file = fileOf(app);
+          const { preview, mapping } = await resolveMapping(app, file);
+          const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
+          const warnings: string[] = [];
+          try {
+            validateMapping(mapping, preview.headers);
+          } catch (e) {
+            const fields = e instanceof ServiceError && e.fields ? e.fields.map((x) => `${x.path}: ${x.message}`) : [];
+            warnings.push([e instanceof Error ? e.message : String(e), ...fields].join(" — "));
+          }
+          if (a.type !== undefined && !app.catalogue.list().some((t) => t.id === a.type))
+            warnings.push(`Unknown type ${a.type}`);
+          warnings.push("Dry run — nothing was imported. Call again with dryRun: false to import.");
+          return {
+            data: {
+              dryRun: true as const,
+              preview: csvPreview(preview),
+              mapping: headerMapping(mapping),
+              onDuplicate: a.onDuplicate,
+              matches: matches.map((m) => ({ row: m.row, name: m.name, prospectId: m.prospectId, by: m.by })),
+            },
+            // review R9: a match names an existing prospect, whose values may be OSM- or dataset-derived
+            attribution: attributionOf(
+              app,
+              matches.map((m) => m.prospectId),
+            ),
+            warnings,
+          };
+        } finally {
+          release();
         }
-        if (a.type !== undefined && !app.catalogue.list().some((t) => t.id === a.type))
-          warnings.push(`Unknown type ${a.type}`);
-        warnings.push("Dry run — nothing was imported. Call again with dryRun: false to import.");
-        return {
-          data: {
-            dryRun: true as const,
-            preview: csvPreview(preview),
-            mapping: headerMapping(mapping),
-            onDuplicate: a.onDuplicate,
-            matches: matches.map((m) => ({ row: m.row, name: m.name, prospectId: m.prospectId, by: m.by })),
-          },
-          // review R9: a match names an existing prospect, whose values may be OSM- or dataset-derived
-          attribution: attributionOf(
-            app,
-            matches.map((m) => m.prospectId),
-          ),
-          warnings,
-        };
       });
     }
     // a refused path takes no lock: checked on a read App first (the rule only, nothing opened), then again on the
@@ -855,27 +871,39 @@ const csvImport = tool({
     });
     // commit: the write access, held through the operation (§4); the import runs as the existing csv_import operation
     const started = await ctx.access.write(async (app, lease) => {
-      const file = fileOf(app);
-      const { mapping } = await resolveMapping(app, file);
-      // review R6: cancelled while the slot opened / the file was read → the import never starts
-      if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
-      // review R10: the running-operation cap of this process
-      ctx.operations.admit();
-      const start = await app.csvImport.commit({
-        ...file,
-        mapping,
-        onDuplicate: a.onDuplicate,
-        // review R4: rows an MCP-run import creates are agent-created (`created_via`, filled `field_sources`)
-        createdVia: ctx.editor,
-        ...(a.type ? { fixedType: a.type } : {}),
-        ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
-        ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
-      });
+      // D082: a slot before the read; the started operation holds the bytes, so its end gives the slot back — every
+      // failure before it starts gives it back at once
+      const release = csvImportContents.acquire();
+      let start: Awaited<ReturnType<App["csvImport"]["commit"]>>;
+      try {
+        const file = fileOf(app);
+        const { mapping } = await resolveMapping(app, file);
+        // review R6: cancelled while the slot opened / the file was read → the import never starts
+        if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
+        // review R10: the running-operation cap of this process
+        ctx.operations.admit();
+        start = await app.csvImport.commit({
+          ...file,
+          mapping,
+          onDuplicate: a.onDuplicate,
+          // review R4: rows an MCP-run import creates are agent-created (`created_via`, filled `field_sources`)
+          createdVia: ctx.editor,
+          ...(a.type ? { fixedType: a.type } : {}),
+          ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
+          ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
+        });
+      } catch (e) {
+        release();
+        throw e;
+      }
       if (start.kind === "needs_confirmation") {
+        release();
         throw new ServiceError("needs_confirmation", `${start.message} (pass confirmReimport: true)`, {
           details: { previousRunId: start.previousRunId },
         });
       }
+      // `done` never rejects: it settles when the operation ends (succeeded, failed, cancelled or past its deadline)
+      void start.done.then(release, release);
       const unpin = lease.hold();
       return ctx.operations.track(
         {

@@ -11,7 +11,14 @@ import type {
   UnparseableReason,
 } from "../model/index.js";
 import { TYPE_ID_RE } from "../model/index.js";
-import { codePointLength, collapseWhitespace, normaliseEmail, phoneDigits, truncateCodePoints } from "../text/index.js";
+import {
+  codePointLength,
+  collapseWhitespace,
+  normaliseEmail,
+  phoneAlphanumerics,
+  phoneDigits,
+  truncateCodePoints,
+} from "../text/index.js";
 import { parseHttpUrl } from "../url/index.js";
 
 // ---------------------------------------------------------------- step 1–2: extract + parse
@@ -294,7 +301,32 @@ export function phoneTokens(text: string): Set<string> {
   return out;
 }
 
-/** `verified` iff the lower-cased email or the phone digits (≥ 7) occur verbatim in the supplied content. */
+/** The longest letters-and-digits form of a phone whose letters are looked up (no phone number is longer). */
+const PHONE_LETTERS_MAX = 40;
+
+/**
+ * PR #3 final review R3-1 (the A05 R5 / Q2-1 rule — a vanity number's letters are part of it): whether a phone that
+ * carries letters (`1-620-555-FLOW`, an extension, a label) occurs in `content` with those letters — its letters and
+ * digits in order, case-folded, separated by formatting only (no letter or digit in between) and not inside a longer
+ * word or number; a leading `1` (the country code) may be absent there, as in the digit rule. A phone without letters
+ * passes (the digit rule alone decides). Without it, the digits `1620555` of `1-620-555-GROW` verify it against a page
+ * that shows `1-620-555-FLOW`.
+ */
+function phoneLettersOccur(phone: string, content: string): boolean {
+  const alnum = phoneAlphanumerics(phone);
+  if (!/\p{L}/u.test(alnum)) return true;
+  if (alnum.length > PHONE_LETTERS_MAX) return false;
+  const sep = "[^\\p{L}\\p{N}]*";
+  // only letters and digits: nothing in them is a regular-expression metacharacter
+  const [first, ...rest] = [...alnum];
+  const body = first === "1" ? `(?:1${sep})?${rest.join(sep)}` : [first, ...rest].join(sep);
+  return new RegExp(`(?<![\\p{L}\\p{N}])${body}(?![\\p{L}\\p{N}])`, "iu").test(content);
+}
+
+/**
+ * `verified` iff the lower-cased email or the phone digits (≥ 7) occur verbatim in the supplied content — a phone with
+ * letters only when its letters occur there too (PR #3 final review R3-1, {@link phoneLettersOccur}).
+ */
 export function isVerified(
   c: { email: string | null; phone: string | null },
   content: string,
@@ -304,7 +336,7 @@ export function isVerified(
   if (c.phone) {
     let d = phoneDigits(c.phone);
     if (d.length === 11 && d.startsWith("1")) d = d.slice(1);
-    if (d.length >= 7 && tokens.has(d)) return true;
+    if (d.length >= 7 && tokens.has(d) && phoneLettersOccur(c.phone, content)) return true;
   }
   return false;
 }

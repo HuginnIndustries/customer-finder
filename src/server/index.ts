@@ -35,6 +35,9 @@ export async function startServer(
     agentVersion?: string;
     /** Tests only: the pid the agent route answers for (an in-process serve posing as another process, D071). */
     agentPid?: number;
+    /** Tests only: the agent route's body idle timeout / overall deadline in ms (R3-3; defaults 10 s / 60 s). */
+    agentBodyIdleMs?: number;
+    agentBodyTotalMs?: number;
   } = {},
 ): Promise<RunningServer> {
   // A06 §3.1: the agent token — per start, redacted everywhere this App writes or answers
@@ -49,6 +52,8 @@ export async function startServer(
     ...(opts.now ? { now: opts.now } : {}),
     ...(opts.agentVersion !== undefined ? { version: opts.agentVersion } : {}),
     ...(opts.agentPid !== undefined ? { pid: opts.agentPid } : {}),
+    ...(opts.agentBodyIdleMs !== undefined ? { bodyIdleMs: opts.agentBodyIdleMs } : {}),
+    ...(opts.agentBodyTotalMs !== undefined ? { bodyTotalMs: opts.agentBodyTotalMs } : {}),
   });
   const sessions = new SessionStore(opts.now ? { now: opts.now } : {});
   const uploads = new UploadRegistry({ dir: app.paths.imports, ...(opts.now ? { now: opts.now } : {}) });

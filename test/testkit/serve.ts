@@ -42,7 +42,15 @@ export function logEvents(dir: string, event: string): Record<string, unknown>[]
 export async function startServe(
   dir: string,
   hooks: AppTestHooks,
-  opts: { now?: () => number; agentVersion?: string; serverJson?: boolean; pid?: number } = {},
+  opts: {
+    now?: () => number;
+    agentVersion?: string;
+    serverJson?: boolean;
+    pid?: number;
+    /** R3-3: the agent route's body idle timeout / overall deadline in ms (default 10 s / 60 s). */
+    bodyIdleMs?: number;
+    bodyTotalMs?: number;
+  } = {},
 ): Promise<InProcessServe> {
   const app = await createApp({ dataDir: dir, access: "write", lockMode: "serve", test: hooks });
   const srv = await startServer(app, {
@@ -50,6 +58,8 @@ export async function startServe(
     ...(opts.agentVersion !== undefined ? { agentVersion: opts.agentVersion } : {}),
     // D071: the pid the hello answers for (default this process)
     ...(opts.pid !== undefined ? { agentPid: opts.pid } : {}),
+    ...(opts.bodyIdleMs !== undefined ? { agentBodyIdleMs: opts.bodyIdleMs } : {}),
+    ...(opts.bodyTotalMs !== undefined ? { agentBodyTotalMs: opts.bodyTotalMs } : {}),
   });
   if (opts.serverJson !== false) {
     writeServerInfo(app.paths.serverJson, {
