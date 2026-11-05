@@ -150,6 +150,12 @@ export interface AgentPlans {
   peek(token: string, tool: PlanAction): PlanTokenEntry;
   /** Single use: removes and returns the entry when execution starts. */
   take(token: string, tool: PlanAction): PlanTokenEntry;
+  /**
+   * PR #2 review P2-7: puts a taken entry back when its operation was refused at start before anything was sent (no
+   * AI provider, a busy per-kind lock, …) — the handle stays valid until its own expiry. serve: the call's plan is
+   * then reported unused (`planSpent: false`, D073), so the MCP process restores its token too.
+   */
+  restore(entry: PlanTokenEntry): void;
   /** Drops a handle (declined consent, a drifted plan). Idempotent. */
   discard(token: string): void;
 }

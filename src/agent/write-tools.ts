@@ -4,7 +4,9 @@
 // contacts_update, contacts_remove, contacts_set_primary, outreach_save, outreach_update, outreach_mark,
 // prospects_merge, prospects_trash, prospects_restore, records_promote, csv_import, export, operation_cancel.
 // - **No network** (T-MCP-13): every tool is a local service call; `openWorldHint` false, `readOnlyHint` false;
-//   `destructiveHint` on notes_replace, contacts_remove, prospects_merge, prospects_trash; `idempotentHint` per §8.2.
+//   `destructiveHint` on notes_replace, contacts_remove, prospects_merge, prospects_trash and (PR #2 review P2-3) on
+//   prospects_update, contacts_update, outreach_update and export, which can clear or overwrite stored values;
+//   `idempotentHint` per §8.2.
 // - **Access** (§4, D051): `ctx.access.write` (MCP: the shared write slot — lock per call, shared by parallel calls of
 //   the process; another holder → `operation_busy`, exit 4) — except `export` (a read App; it writes a file only), a
 //   merge `dryRun` (read App, like the CLI's `merge --dry-run`), the `csv_import` dry run (read App, like
@@ -13,10 +15,16 @@
 //   transaction — per item; per-item results `{index, ok, value | error}` + `succeeded` / `failed`. Only a failure of
 //   the whole call is `isError`: invalid arguments (any item failing the schema), over the cap, a rolling limit, a busy
 //   lock, an internal error outside the items.
-// - **Agent marking** (§9.1, §9.3): every write passes editor `ctx.editor` (`agent`; field_sources) and createdVia
-//   `ctx.editor` (rows); evidence URLs per item on prospects_update / prospects_create (§9.6).
+// - **Agent marking** (§9.1, §9.3): every write passes editor `ctx.editor` (`agent`; field_sources, and `updated_via`
+//   on the rows it edits — PR #2 review P2-2) and createdVia `ctx.editor` (rows it creates, records_promote included —
+//   P2-8); evidence URLs per item on prospects_update / prospects_create (§9.6).
 // - **Rolling destructive cap** (§11 T4, D058): trash, merge (not dry runs), contacts_remove and notes_replace reserve
-//   their items in `ctx.limits` before the write access is touched; failed items are given back.
+//   their items in `ctx.limits` before the write access is touched; failed items are given back. PR #2 review P2-3: an
+//   item of prospects_update / contacts_update / outreach_update that would clear (null) or overwrite a stored
+//   non-empty value is reserved too — on the write access's App, from the current rows, before any item is written —
+//   and kept only when it really did (a pure addition, setting an empty field, never counts); an `export` with
+//   `overwrite: true` that replaces an existing non-empty file counts one item. The host's `ctx.limits` is the MCP
+//   process's per-process cap locally and serve's per-token cap on the agent route (A06 §5, D067).
 // - Results that echo stored rows list their free-text fields in `untrusted` and carry the export's `attribution`.
 import { z } from "zod";
 import type { App } from "../app/container.js";
@@ -26,9 +34,9 @@ import type { ProspectRow } from "../ports/store.js";
 import { type HeaderMapping, validateMapping } from "../services/csv-import/index.js";
 import type { ExportNotice } from "../services/export/index.js";
 import { prospectLock } from "../services/operations/index.js";
-import type { AgentContext } from "./context.js";
+import type { AgentContext, DestructiveReservation } from "./context.js";
 import { BATCH_ERROR_UNTRUSTED, errorBody } from "./envelope.js";
-import { csvImportFile, EXPORT_FILENAME, writeExportFile } from "./files.js";
+import { csvImportFile, EXPORT_FILENAME, exportReplaces, writeExportFile } from "./files.js";
 import { OPERATION_UNTRUSTED, operationOutcome, UNKNOWN_OPERATION_MESSAGE, WaitMsSchema } from "./operations.js";
 import { CONTACT_TEXT, OUTREACH_TEXT, prospectsAttribution, under } from "./read-tools.js";
 import {
@@ -68,11 +76,45 @@ const W_DI: ToolAnnotationFlags = { ...W, destructiveHint: true, idempotentHint:
 
 // ---------------------------------------------------------------- the batch runner (§5)
 
+/**
+ * PR #2 review P2-3: how a batch item edits one stored row, so the items that clear (null) or overwrite a stored
+ * non-empty value count against the rolling destructive cap (§11 T4) and pure additions do not.
+ */
+interface Overwrites<T> {
+  /** The stored row the item edits (null: none — the item fails without writing). */
+  row(app: App, item: T): Readonly<Record<string, unknown>> | null;
+  /** The values the item gives, by row key (`undefined` = not given). */
+  given(item: T): Readonly<Record<string, unknown>>;
+}
+
+const filled = (v: unknown): boolean => v !== null && v !== undefined && v !== "";
+
+/** An upper bound, before the write: a given value differs from a stored non-empty one. */
+function mayOverwrite(
+  row: Readonly<Record<string, unknown>> | null,
+  given: Readonly<Record<string, unknown>>,
+): boolean {
+  if (row === null) return false;
+  return Object.entries(given).some(([k, v]) => v !== undefined && filled(row[k]) && v !== row[k]);
+}
+
+/** After the write: a stored non-empty value the item gave a value for is gone or different. */
+function overwrote(
+  before: Readonly<Record<string, unknown>> | null,
+  after: Readonly<Record<string, unknown>> | null,
+  given: Readonly<Record<string, unknown>>,
+): boolean {
+  if (before === null || after === null) return false;
+  return Object.entries(given).some(([k, v]) => v !== undefined && filled(before[k]) && after[k] !== before[k]);
+}
+
 interface BatchOptions<T, V> {
   /** `write` (default): the write access; `read`: a read-only App (dry runs). */
   access?: "write" | "read";
   /** Counts every item against the rolling destructive cap (§11 T4). */
   destructive?: boolean;
+  /** Counts the items that clear or overwrite a stored non-empty value (PR #2 review P2-3). */
+  overwrites?: Overwrites<T>;
   /** One item: its own service call (and transaction). A throw is that item's error. */
   each(app: App, item: T): V;
   attribution?(app: App, values: readonly V[]): Attribution[];
@@ -86,8 +128,16 @@ async function batch<T, V>(
   // the destructive budget is reserved before the slot is touched (a refusal takes no lock), failures given back
   const reservation = o.destructive ? ctx.limits.reserveDestructive(items.length) : null;
   let kept = 0;
+  // P2-3: edits are judged on the current rows, so their reservation is made on the slot's App — synchronously,
+  // before any item is written (a refusal writes nothing; parallel calls cannot interleave inside this exec)
+  let edits: DestructiveReservation | null = null;
+  let destroyed = 0;
   try {
     const exec = (app: App): ToolOutput<BatchData<V>> => {
+      const ow = o.overwrites;
+      const before = ow ? items.map((it) => ow.row(app, it)) : [];
+      const may = ow ? items.map((it, i) => mayOverwrite(before[i] ?? null, ow.given(it))) : [];
+      if (ow) edits = ctx.limits.reserveDestructive(may.filter(Boolean).length);
       const results: BatchItemResult<V>[] = [];
       const values: V[] = [];
       items.forEach((item, index) => {
@@ -95,6 +145,7 @@ async function batch<T, V>(
           const value = o.each(app, item);
           values.push(value);
           results.push({ index, ok: true, value });
+          if (ow && may[index] && overwrote(before[index] ?? null, ow.row(app, item), ow.given(item))) destroyed++;
         } catch (e) {
           results.push({ index, ok: false, error: errorBody(e) });
         }
@@ -108,6 +159,7 @@ async function batch<T, V>(
     return o.access === "read" ? await ctx.access.read(exec) : await ctx.access.write(exec);
   } finally {
     reservation?.settle(kept);
+    (edits as DestructiveReservation | null)?.settle(destroyed);
   }
 }
 
@@ -244,14 +296,19 @@ const prospectsUpdate = tool({
   name: "prospects_update",
   title: "Edit prospect fields",
   description:
-    "Edits fields of up to 100 prospects; null clears a field. Each changed field is marked as set by an agent. name overwrites the display name (the source name stays on the record links). evidenceUrl stores the page backing the edit. Status and notes have their own tools.",
-  annotations: W_I,
+    "Edits fields of up to 100 prospects; null clears a field. Each changed field is marked as set by an agent, and the prospect as edited by an agent. name overwrites the display name (the source name stays on the record links). evidenceUrl stores the page backing the edit. Status and notes have their own tools. Destructive when it clears or replaces a stored value: such items count against the limit of 200 destructive items per hour (filling an empty field does not).",
+  annotations: W_DI,
   cap: { path: "items", max: 100 },
   input: items(UpdateItem, 100),
   data: batchSchema(z.strictObject({ prospect: ProspectSummarySchema, changed: z.array(z.enum(UPDATE_FIELDS)) })),
   untrusted: withBatchErrors(under("/results/*/value/prospect", SUMMARY_TEXT)),
   run: (a, ctx) =>
     batch(ctx, a.items, {
+      overwrites: {
+        row: (app, it) =>
+          app.store.repos.prospects.get(it.id, { includeTrashed: true }) as Record<string, unknown> | null,
+        given: (it) => it.fields,
+      },
       each: (app, it) => {
         const before = app.store.repos.prospects.get(it.id, { includeTrashed: true });
         const p = app.pipeline.patch(it.id, it.fields, {
@@ -361,8 +418,9 @@ const CONTACT_FIELDS = ["name", "title", "email", "phone", "notes"] as const;
 const contactsUpdate = tool({
   name: "contacts_update",
   title: "Edit contacts",
-  description: "Edits up to 100 contacts; null clears a field (the name stays required).",
-  annotations: W_I,
+  description:
+    "Edits up to 100 contacts; null clears a field (the name stays required). The contact is marked as edited by an agent; a changed email or phone is no longer verified. Destructive when it clears or replaces a stored value: such items count against the limit of 200 destructive items per hour (filling an empty field does not).",
+  annotations: W_DI,
   cap: { path: "items", max: 100 },
   input: items(
     someOf(
@@ -383,9 +441,13 @@ const contactsUpdate = tool({
   untrusted: withBatchErrors(CONTACT_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
+      overwrites: {
+        row: (app, it) => app.store.repos.contacts.get(it.contactId) as Record<string, unknown> | null,
+        given: ({ contactId: _c, ...patch }) => patch,
+      },
       each: (app, it) => {
         const { contactId, ...patch } = it;
-        return contactRow(app.contacts.update(contactId, patch));
+        return contactRow(app.contacts.update(contactId, patch, { editor: ctx.editor }));
       },
       attribution: (app, vs) =>
         attributionOf(
@@ -425,9 +487,9 @@ const contactsSetPrimary = tool({
   input: z.strictObject({ contactId: IdSchema }),
   data: z.strictObject({ contact: ContactRowSchema }),
   untrusted: under("/contact", CONTACT_TEXT),
-  run: (a, { access }) =>
+  run: (a, { access, editor }) =>
     access.write((app) => {
-      const c = app.contacts.setPrimary(a.contactId);
+      const c = app.contacts.setPrimary(a.contactId, { editor });
       return { data: { contact: contactRow(c) }, attribution: attributionOf(app, [c.prospectId]) };
     }),
 });
@@ -488,8 +550,9 @@ const outreachSave = tool({
 const outreachUpdate = tool({
   name: "outreach_update",
   title: "Edit drafts",
-  description: "Edits up to 50 outreach rows: subject and body of drafts only; notes on any row.",
-  annotations: W_I,
+  description:
+    "Edits up to 50 outreach rows: subject and body of drafts only; notes on any row. The row is marked as edited by an agent. Destructive when it clears or replaces a stored value: such items count against the limit of 200 destructive items per hour (filling an empty field does not).",
+  annotations: W_DI,
   cap: { path: "items", max: 50 },
   input: items(
     someOf(
@@ -503,9 +566,13 @@ const outreachUpdate = tool({
   untrusted: withBatchErrors(OUTREACH_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
+      overwrites: {
+        row: (app, it) => app.store.repos.outreach.get(it.outreachId) as Record<string, unknown> | null,
+        given: ({ outreachId: _o, ...patch }) => patch,
+      },
       each: (app, it) => {
         const { outreachId, ...patch } = it;
-        return outreachRow(app.outreach.update(outreachId, patch));
+        return outreachRow(app.outreach.update(outreachId, patch, { editor: ctx.editor }));
       },
       attribution: (app, vs) =>
         attributionOf(
@@ -530,7 +597,7 @@ const outreachMark = tool({
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
-        const o = app.outreach.mark(it.outreachId, it.status);
+        const o = app.outreach.mark(it.outreachId, it.status, { editor: ctx.editor });
         return { id: o.id, status: it.status, sentAt: o.sentAt };
       },
     }),
@@ -638,7 +705,9 @@ const recordsPromote = tool({
     batch(ctx, a.recordIds, {
       each: (app, recordId) => ({
         recordId,
-        prospectId: app.sources.promote(recordId, a.type ? { type: a.type } : {}).prospectId,
+        // P2-8: a prospect an MCP client promotes is agent-created (`created_via`), like prospects_create
+        prospectId: app.sources.promote(recordId, { createdVia: ctx.editor, ...(a.type ? { type: a.type } : {}) })
+          .prospectId,
       }),
       attribution: (app, vs) =>
         attributionOf(
@@ -692,7 +761,7 @@ const csvImport = tool({
   name: "csv_import",
   title: "Import a CSV list",
   description:
-    "Imports a CSV file of organisations (≤ 50 MiB) with the CLI's rules. Default dryRun: true shows the first 20 rows, the suggested column mapping and rows matching existing prospects; nothing is imported. mapping = a saved mapping's name, map = {field: column} overrides; type (one type for all rows) or typeColumn. dryRun: false imports as an operation and waits up to waitMs (default 25 000) — past that it returns the running operationId for operation_get.",
+    "Imports a CSV or TSV file of organisations (≤ 50 MiB) with the CLI's rules — only from a folder the user listed in the mcp.importDirs setting (set with the CLI or the web app, not through MCP). Default dryRun: true shows the first 20 rows, the suggested column mapping and rows matching existing prospects; nothing is imported. mapping = a saved mapping's name, map = {field: column} overrides; type (one type for all rows) or typeColumn. dryRun: false imports as an operation and waits up to waitMs (default 25 000) — past that it returns the running operationId for operation_get.",
   annotations: W,
   input: CsvImportInput,
   data: z.discriminatedUnion("dryRun", [
@@ -716,11 +785,16 @@ const csvImport = tool({
     ...OPERATION_UNTRUSTED.map((p) => `/operation${p}`),
   ],
   async run(a, ctx) {
-    // D063 (review R3), before any App opens and before the file is opened: a regular .csv / .tsv / .txt file of
-    // 1 B…50 MiB whose real path has no dot-directory and is not under /proc, /sys, /dev or the data directory
-    const f = csvImportFile(a.path, ctx.host.dataDir);
-    const file = { path: f.path, fileName: f.fileName };
-    const resolveMapping = async (app: App) => {
+    // D077 (PR #2 review P2-1), on the App's current settings, then D063 (review R3) — before the file is opened: the
+    // real path inside a folder listed in mcp.importDirs; a regular .csv / .tsv file of 1 B…50 MiB whose real path
+    // has no dot-directory and is not under /proc, /sys, /dev or the data directory. On the agent route the App is
+    // serve's, so the check runs on serve's settings (the same config file: serve and the MCP process share the data
+    // directory)
+    const fileOf = (app: App) => {
+      const f = csvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
+      return { path: f.path, fileName: f.fileName };
+    };
+    const resolveMapping = async (app: App, file: { path: string; fileName: string }) => {
       const preview = await app.csvImport.preview(file, ctx.signal);
       let mapping: HeaderMapping = a.mapping
         ? app.csvImport.mappingByName(a.mapping, preview.headers)
@@ -731,7 +805,8 @@ const csvImport = tool({
     };
     if (a.dryRun) {
       return ctx.access.read(async (app) => {
-        const { preview, mapping } = await resolveMapping(app);
+        const file = fileOf(app);
+        const { preview, mapping } = await resolveMapping(app, file);
         const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
         const warnings: string[] = [];
         try {
@@ -760,9 +835,12 @@ const csvImport = tool({
         };
       });
     }
+    // a refused path takes no lock: checked on a read App first, then again on the write access's App (its settings)
+    await ctx.access.read((app) => fileOf(app));
     // commit: the write access, held through the operation (§4); the import runs as the existing csv_import operation
     const started = await ctx.access.write(async (app, lease) => {
-      const { mapping } = await resolveMapping(app);
+      const file = fileOf(app);
+      const { mapping } = await resolveMapping(app, file);
       // review R6: cancelled while the slot opened / the file was read → the import never starts
       if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
       // review R10: the running-operation cap of this process
@@ -856,12 +934,12 @@ const exportTool = tool({
   name: "export",
   title: "Export to a file",
   description:
-    "Writes prospects.csv-, contacts.csv- or JSON-style exports to <data dir>/exports/<filename> only (a bare name ending .csv / .json; an existing file needs overwrite: true). A CSV with OpenStreetMap values gets <file>.ATTRIBUTION.txt beside it; keep the licence notice when sharing.",
-  annotations: W,
+    "Writes prospects.csv-, contacts.csv- or JSON-style exports to <data dir>/exports/<filename> only (a bare name ending .csv / .json; an existing file needs overwrite: true). A CSV with OpenStreetMap values gets <file>.ATTRIBUTION.txt beside it; keep the licence notice when sharing. Destructive with overwrite: replacing an existing file counts against the limit of 200 destructive items per hour.",
+  annotations: W_D,
   input: ExportInput,
   data: ExportResultSchema,
   untrusted: [],
-  run: (a, { access }) =>
+  run: (a, { access, limits }) =>
     access.read((app) => {
       const includeTrashed = a.includeTrashed === true;
       const excludeOsmValues = a.excludeOsm === true;
@@ -886,7 +964,18 @@ const exportTool = tool({
         attribution = env.attribution;
       }
       const csv = a.what.endsWith("_csv");
-      const w = writeExportFile(app.paths.root, a.filename, body, csv ? notice.attributionFile : null, a.overwrite);
+      // P2-3: replacing an existing non-empty export is one destructive item (refused past the rolling cap, before
+      // anything is written; given back when the write is refused)
+      const replaces = a.overwrite && exportReplaces(app.paths.root, a.filename);
+      const reservation = limits.reserveDestructive(replaces ? 1 : 0);
+      let w: ReturnType<typeof writeExportFile>;
+      try {
+        w = writeExportFile(app.paths.root, a.filename, body, csv ? notice.attributionFile : null, a.overwrite);
+      } catch (e) {
+        reservation.settle(0);
+        throw e;
+      }
+      reservation.settle(replaces ? 1 : 0);
       return {
         data: { file: w.file, bytes: w.bytes, attributionFile: w.attributionFile, warning: notice.warning },
         attribution,

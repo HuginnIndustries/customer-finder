@@ -246,12 +246,12 @@ describe("A05 review R7: a read on an older schema migrates instead of failing",
     const home = await v2Home();
     const app = await createApp({ dataDir: home, access: "read", test: { keyring: new MemoryKeyring() } });
     try {
-      expect(app.store.schemaVersion).toBe(3);
+      expect(app.store.schemaVersion).toBe(loadMigrations().length); // 4 since PR #2 review P2-2 (0004)
       expect(app.pipeline.list({}).map((p) => [p.name, p.createdVia])).toEqual([["Old Org", "app"]]);
     } finally {
       await app.close();
     }
-    expect(versionOf(home)).toBe(3);
+    expect(versionOf(home)).toBe(loadMigrations().length);
     expect(readdirSync(dataPaths(home).backups).filter((f) => /^pre-migration-v2-/.test(f))).toHaveLength(1);
     // the lock was released with the App: a later read opens read-only again
     const again = await createApp({ dataDir: home, access: "read", test: { keyring: new MemoryKeyring() } });
@@ -265,6 +265,6 @@ describe("A05 review R7: a read on an older schema migrates instead of failing",
     const r = await cli.run(["list", "--json"]);
     expect(r.code, r.err).toBe(0);
     expect(r.out).toContain("Old Org");
-    expect(versionOf(cli.dir)).toBe(3);
+    expect(versionOf(cli.dir)).toBe(loadMigrations().length);
   });
 });

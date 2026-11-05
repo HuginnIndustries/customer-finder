@@ -3,9 +3,11 @@
 // in tests):
 // - **call rate**: at most 600 tool calls per rolling minute, every tool counted at entry (reads included);
 // - **destructive items**: at most 200 destructive items per rolling hour across `prospects_trash`, `prospects_merge`
-//   (dry runs excluded), `contacts_remove` and `notes_replace`. A call reserves its whole batch before anything is
-//   written (so parallel calls cannot overshoot together) and gives back the items that failed afterwards — a refused
-//   item destroyed nothing.
+//   (dry runs excluded), `contacts_remove` and `notes_replace`, plus (PR #2 review P2-3, D078) the items of
+//   `prospects_update` / `contacts_update` / `outreach_update` that clear or overwrite a stored non-empty value and an
+//   `export` that replaces an existing non-empty file. A call reserves its whole batch (an edit call: its upper bound,
+//   from the current rows) before anything is written (so parallel calls cannot overshoot together) and gives back the
+//   items that failed (or did not overwrite) afterwards — a refused item destroyed nothing.
 // Past either limit the whole call fails `validation` (exit code 2) with `details {limit, windowMs, retryAfterMs}`,
 // before the write access is touched. Refused calls are not recorded, so `retryAfterMs` stays exact.
 // Hosts: the MCP process keeps one per process (`McpLimits`, mcp/limits); `serve` keeps one per agent token (A06 §5:

@@ -39,22 +39,22 @@ const CATALOGUE: readonly [string, boolean, boolean, boolean, boolean][] = [
   // §8.2 local writes (MS21c): never read-only, never open-world
   ["prospects_set_status", false, false, true, false],
   ["prospects_create", false, false, false, false],
-  ["prospects_update", false, false, true, false],
+  ["prospects_update", false, true, true, false], // PR #2 review P2-3: clears / overwrites stored values
   ["notes_append", false, false, false, false],
   ["notes_replace", false, true, true, false],
   ["contacts_add", false, false, false, false],
-  ["contacts_update", false, false, true, false],
+  ["contacts_update", false, true, true, false], // P2-3
   ["contacts_remove", false, true, false, false],
   ["contacts_set_primary", false, false, true, false],
   ["outreach_save", false, false, false, false],
-  ["outreach_update", false, false, true, false],
+  ["outreach_update", false, true, true, false], // P2-3
   ["outreach_mark", false, false, false, false],
   ["prospects_merge", false, true, false, false],
   ["prospects_trash", false, true, false, false],
   ["prospects_restore", false, false, false, false],
   ["records_promote", false, false, false, false],
   ["csv_import", false, false, false, false],
-  ["export", false, false, false, false],
+  ["export", false, true, false, false], // P2-3: overwrite replaces a file
   ["operation_cancel", false, false, true, false],
   // §8.3 egress (MS21d): open-world, never read-only or destructive; geocode is idempotent
   ["geocode", false, false, true, true],

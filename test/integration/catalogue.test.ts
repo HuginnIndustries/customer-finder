@@ -1,9 +1,9 @@
 // MS18 (A01): catalogue mappings, re-classification queue, coverage view, restore built-ins (spec-M22 extension) —
 // T-CAT-05…T-CAT-12 (service level; the pure parts of T-CAT-06 / T-CAT-12 are in test/unit/source-domain.test.ts).
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished } from "vitest";
 import { createDatasetAdapters } from "../../src/adapters/datasets/index.js";
 import { NAME_PATTERN_MESSAGE, NO_STRUCTURED_SOURCE, OSM_NOT_KEPT_MESSAGE } from "../../src/domain/catalogue/index.js";
 import { isServiceError, type ServiceError } from "../../src/domain/model/index.js";
@@ -261,6 +261,7 @@ describe("MS18 catalogue mappings (spec-M22 A01)", () => {
   it("T-CAT-11 mapping edit during an import: saved + queued (no 409), pending shown, runs after the import; a restart re-queues it", async () => {
     const t = await setup();
     const dir = mkdtempSync(path.join(tmpdir(), "cf-pending-"));
+    onTestFinished(() => rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
     const file = path.join(dir, "state", "reclassify-pending.json");
     const pending = new FilePendingStore(file);
     const catalogue = new CatalogueService({ store: t.store, ops: t.ops, pending });

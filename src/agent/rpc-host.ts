@@ -110,11 +110,14 @@ class FollowUps {
 
 /**
  * The plan handles of ONE routed egress call: the forwarded consent, seeded as the only entry. `take` / `discard`
- * mark it spent (the MCP process keeps its own token valid when serve did not use it); `issue` (the §7.3 follow-up,
- * at settle) records a descriptor for the MCP process.
+ * mark it spent (the MCP process keeps its own token valid when serve did not use it); `restore` (PR #2 review P2-7:
+ * the operation was refused at start, nothing was sent) marks it unused again, so the answer says `planSpent: false`
+ * and the MCP process restores its token, as a local call would; `issue` (the §7.3 follow-up, at settle) records a
+ * descriptor for the MCP process.
  */
 class RoutedPlans implements AgentPlans {
   #entry: PlanTokenEntry | null = null;
+  #seeded: string | null = null;
   spent = false;
 
   constructor(
@@ -125,6 +128,7 @@ class RoutedPlans implements AgentPlans {
   seed(rec: PlanRecord): string {
     const token = `rt_${randomBytes(16).toString("base64url")}`;
     this.#entry = { ...rec, token, expiresAt: this.now() + PLAN_TOKEN_TTL_MS, seq: 1 };
+    this.#seeded = token;
     return token;
   }
 
@@ -150,7 +154,15 @@ class RoutedPlans implements AgentPlans {
   discard(token: string): void {
     if (this.#entry?.token !== token) return;
     this.#entry = null;
+    this.#seeded = null;
     this.spent = true;
+  }
+
+  /** P2-7: the taken seed comes back (refused at start, nothing sent); a discarded (drifted) plan stays spent. */
+  restore(entry: PlanTokenEntry): void {
+    if (this.#entry !== null || entry.token !== this.#seeded) return;
+    this.#entry = entry;
+    this.spent = false;
   }
 }
 
@@ -166,6 +178,7 @@ const NO_PLANS: AgentPlans = {
     throw new ServiceError("not_found", UNKNOWN_PLAN_MESSAGE);
   },
   discard: () => undefined,
+  restore: () => undefined,
 };
 
 export interface AgentRpcHostOptions {

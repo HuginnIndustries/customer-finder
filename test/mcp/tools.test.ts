@@ -31,13 +31,15 @@ describe("MS21b MCP read tools (§8.1)", () => {
       version: h.handle?.shell.version,
       protocolEra: "modern",
       dataDir: h.dir,
-      schemaVersion: 3,
+      schemaVersion: 4, // PR #2 review P2-2: migration 0004 (updated_via)
       egressMode: "allow",
       lock: { held: false },
       profileComplete: true,
       llm: { configured: false, provider: null, model: null },
       search: { configured: false, provider: "none" },
       counts: { new: 2, researching: 0, contacted: 0, qualified: 0, converted: 0, lost: 0 },
+      // D077: the count of mcp.importDirs folders only (seedPipeline lists one), never the folders themselves
+      csvImportDirs: 1,
     });
     expect((s.secrets as Item).active).toBe("keychain");
     // a legacy connection reports its era; the search provider with its key counts as configured

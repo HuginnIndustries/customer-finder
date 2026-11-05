@@ -3446,3 +3446,47 @@ the 413 / 401 on macOS / Windows (the MCP client never sends a body over the cap
 so it arrives cleanly). A routed operation whose `serve` does not answer the shutdown cancel within 1 s keeps
 running there. The memory figures are single rough runs on one machine. The full OS matrix (CI) has not run on this
 tree.
+
+## PR #2 review fixes (P2-1–P2-9)
+
+The fixes for the second independent review of PR #2 (`b89dc6e`; report `review-pr2.md`). The owner ruled on P2-1
+(D077); the orchestrator approved the rest. Rule text: A05 §17 "PR #2 review fixes"; new decisions D078 and D079.
+
+New tests, ids continuing the tables:
+- `test/mcp/review-pr2.test.ts`: T-MCP-41–49;
+- `test/integration/review-pr2.test.ts`: T-PIPE-12, T-DB-10, T-EXP-09, T-MRG-08, T-SET-14, T-CLI-10;
+- `test/web/review-pr2.test.tsx`: T-WEB-20, T-WEB-21.
+
+The tests use literals, not the fix's new exports, so on `b89dc6e` they fail on the behaviour. The one exception is
+the `isWithin` unit test, which needs a helper that the fix exports. **RED:** the three new files were copied into a
+scratch worktree at `b89dc6e` (`~/cf-red-pr2`, `node_modules` linked, removed afterwards) and run there. Result:
+**23 of 24 failed on an assertion.** The one that passed is the intended control (T-MCP-47 drift: "a drifted plan
+still spends its token", unchanged behaviour). T-WEB-21 passed vacuously at first, because `undefined` is "not
+null". It was tightened to `toBeInstanceOf(HTMLElement)` and then failed too. The existing tests changed for P2-3
+and P2-5 also failed there on their assertions: T-MCP-04 annotations, T-MCP-19 deltas, and the T-MCP-09 property test
+(once the whitelist entry is gone). On the fixed tree all of them pass.
+
+| Finding | Fix | Tests | RED on `b89dc6e` |
+|---|---|---|---|
+| P2-1 (D077) | `mcp.importDirs` (config schema: absolute, `path.resolve`d, de-duplicated, ≤ 20, default `[]`). Set it with `config set` (CLI) or Settings → "AI agents (MCP)" (web, one folder per line). `csvImportFile(path, dataDir, importDirs)` first checks that the real path lies inside the real path of a listed folder, by whole segments (`isWithin`, case-folded on win32/darwin). The refusal is the same for missing files, and names the setting and `customer-finder config set mcp.importDirs`. D063 follows. `.txt` dropped. The check runs on the read App for a dry run, and again on the write slot's App for an import. `app_status.csvImportDirs` = the count | T-MCP-41 (×3), T-SET-14, T-CLI-10, T-WEB-21; T-MCP-29 / T-MCP-34 / the testkit list the harness base | `Chrome Passwords.csv` in `Downloads` previewed (`expected false to be true`, the preview carried `bank.example`); `Unrecognized key: "mcp"`; `expected undefined to deeply equal { importDirs: [] }`; no settings section |
+| P2-2 | Migration `0004_updated_via.sql`. `updatedVia` on the rows, set by `editor` on every edit path (pipeline patch / appendNote, contacts update / setPrimary, outreach update / mark, merge, MCP import fill). `ContactsService.update` clears `verified` when the email or phone changes (normalised; reformatting only keeps it). Exports `updated_via` (CSV last column, JSON). "Edited by an agent" badge | T-MCP-42, T-PIPE-12 (×3), T-DB-10, T-EXP-09, T-WEB-20 | `verified: true` after the agent changed the email; `expected undefined to be null` (no column); `0004_updated_via.sql` missing; CSV columns end at `created_via`; no badge |
+| P2-3 | `W_DI` on `prospects_update` / `contacts_update` / `outreach_update`, and `D` on `export`. `batch(…, {overwrites})` reserves the items that would clear or overwrite a stored non-empty value, on the write slot's App before any write, then settles to the items that really did. An export that replaces a non-empty file counts 1. Pure additions and same-value saves count 0 | T-MCP-43 (×2), T-MCP-04 (annotations), T-MCP-19 (deltas) | `destructiveHint` false; `expected +0 to be 1` for an overwrite; `{ notes_replace: 50 }` without `contacts_update: 1` |
+| P2-4 | `MergeService`: a field filled from a `created_via = agent` loser gets `field_sources = "agent"`, also over `csv_import`. OSM entries keep their source | T-MCP-44, T-MRG-08 | `expected { notes: 'agent' } to match { website: 'agent' }` (the warning disappeared); `csv_import` copied |
+| P2-5 | `records_search.untrusted` += `/items/*/statement`; the T-MCP-09 whitelist entry removed | T-MCP-45, T-MCP-09 (property) | `untrusted` lacked it; the property walk found the gap once the whitelist entry was gone |
+| P2-6 | `DISGUISING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu` | T-MCP-46 (table, property 500 runs, consent over the wire) | `U+00ad: expected 'a\u00adb'` (raw); tag characters reached the consent text |
+| P2-7 | `PlanTokenStore.restore(entry)`: when `def.start` throws, the token goes back (until its own expiry; trimmed by seq). Drift still spends the token | T-MCP-47 (×2, one a control) | second call `not_found "Unknown, used or expired plan token"` |
+| P2-8 | `SourcesService.promote(id, {createdVia})`; MCP passes `agent`. The testkit seeds a promotable record; the MS21c write sequence (T-MCP-02 / 13 egress spies) now requires `failed === 0` for every write tool | T-MCP-48, T-PIPE-12, MS21c | `createdVia: "app"` after an MCP promote |
+| P2-9 | README: write calls hold the lock per call, and egress tools / `csv_import` imports hold it until the operation ends. §11 T10: "≤ 50 running plus ≤ 50 finished" (`MAX_RUNNING_OPERATIONS`, `MAX_FINISHED` are two constants, so the spec was fixed, not the code) | T-MCP-49 | README still said "only for the length of each write call" |
+
+**Existing tests changed on purpose:**
+- T-MCP-04: four annotation rows (P2-3).
+- T-MCP-19 per-call caps: records the per-tool deltas; the `contacts_update` item that overwrote "Owner" now counts (P2-3).
+- T-MCP-09 property: the `statement` whitelist entry is removed, and `updatedVia` is an app-owned key (P2-5 / P2-2).
+- T-MCP-29: the base is listed; `.txt` moves to the refused extensions; `/` is listed for the `/proc` case (P2-1).
+- T-MCP-34: the base is listed (P2-1).
+- The `app_status` snapshot: `schemaVersion` 4 and `csvImportDirs: 1`.
+- Schema-version assertions use `loadMigrations().length`, and the migration-name check is at index 2 (P2-2).
+- T-EXP contacts CSV: `updated_via` is the last column (P2-2).
+- MS21c egress: every write must succeed (P2-8).
+- Web fixtures: `updatedVia: null`, `mcp`.
+

@@ -327,6 +327,7 @@ envelope and is listed in this order.
 - `llm {configured, provider, model}` and `search {configured, provider}`
 - `profileComplete`
 - `counts` per status
+- `csvImportDirs`: how many folders the user listed in `mcp.importDirs` (D077); never the folders themselves
 
 `outreach_brief` renders the app's own `outreach@2` system and user text, with the untrusted-block escaping of
 spec §Untrusted-block escaping. The client's model then writes in the app's voice. Nothing is sent anywhere.
@@ -349,22 +350,22 @@ The plan is computed as the CLI's `plan` does, so the CLI and web plans gain `de
 |---|---|---|---|---|
 | `prospects_set_status` | I | w | 100 | `{items: [{id, status}]}` |
 | `prospects_create` | — | w | 50 | `{items: [{name, type?, location?, description?, website?, mainEmail?, mainPhone?, address?, notes?, evidenceUrl?}]}`. `PipelineService.create` (provenance `manual`, `created_via "agent"`); a dedupe hit is a per-item `duplicate` with `details.existingId` |
-| `prospects_update` | I | w | 100 | `{items: [{id, fields: {name?, type?, location?, description?, website?, calendarFeedUrl?, mainEmail?, mainPhone?, address?, eventName?, eventDate?, eventDateText?}, evidenceUrl?}]}`. `null` clears. Sets `field_sources[f] = "agent"` (§9.1). `name` overwrites the display name; the source/legal name stays on the record links (D061) |
+| `prospects_update` | D I | w | 100 | `{items: [{id, fields: {name?, type?, location?, description?, website?, calendarFeedUrl?, mainEmail?, mainPhone?, address?, eventName?, eventDate?, eventDateText?}, evidenceUrl?}]}`. `null` clears. Sets `field_sources[f] = "agent"` (§9.1). `name` overwrites the display name; the source/legal name stays on the record links (D061) |
 | `notes_append` | — | w | 100 | `{items: [{id, text ≤ 5000}]}`. Atomic append, separator `\n\n`. Refused if the result would exceed 10 000 characters |
 | `notes_replace` | D I | w | 50 | `{items: [{id, notes: string\|null}]}` |
 | `contacts_add` | — | w | 100 | `{items: [{prospectId, name, title?, email?, phone?, notes?, sourceUrl?}]}`. `provenance "manual"`, `created_via "agent"`, `verified false`. `sourceUrl` must be a valid http(s) URL |
-| `contacts_update` | I | w | 100 | `{items: [{contactId, name?, title?, email?, phone?, notes?}]}` |
+| `contacts_update` | D I | w | 100 | `{items: [{contactId, name?, title?, email?, phone?, notes?}]}`. A changed email or phone clears `verified` (§17 P2-2) |
 | `contacts_remove` | D | w | 50 | `{contactIds: int[]}`. Drafts are detached (spec-R079) |
 | `contacts_set_primary` | I | w | 1 | `{contactId}` |
 | `outreach_save` | — | w | 50 | `{items: [{prospectId, subject?, body?, contactId?, notes?, promptVersion?}]}`. `origin "manual"`, `created_via "agent"`, saved as `drafted` |
-| `outreach_update` | I | w | 50 | `{items: [{outreachId, subject?, body?, notes?}]}` (drafts only for subject and body, SM3) |
+| `outreach_update` | D I | w | 50 | `{items: [{outreachId, subject?, body?, notes?}]}` (drafts only for subject and body, SM3) |
 | `outreach_mark` | — | w | 100 | `{items: [{outreachId, status: sent\|replied\|bounced}]}` (SM3). Marking only; nothing is ever sent (D027) |
 | `prospects_merge` | D | w | 10 | `{items: [{keepId, mergeId}], dryRun?: boolean = false}`. See §9.4 |
 | `prospects_trash` | D | w | 25 | `{ids}`. Reversible |
 | `prospects_restore` | — | w | 100 | `{ids}` |
-| `records_promote` | — | w | 100 | `{recordIds, type?}` (the CLI's `records add`) |
-| `csv_import` | — | w/op | 1 | `{path, mapping? \| map?: {field: column}, type? \| typeColumn?, onDuplicate?: skip\|merge\|keep, saveMapping?, dryRun?: boolean = true, confirmReimport?}`. Same rules as the CLI. The file is ≤ 50 MiB |
-| `export` | — | r | 1 | `{what: prospects_csv\|contacts_csv\|all_json\|prospect_json, prospectId?, filename, includeTrashed?, excludeOsm?, bom?, overwrite?: false}`. See §11 T6 |
+| `records_promote` | — | w | 100 | `{recordIds, type?}` (the CLI's `records add`); `created_via "agent"` (§17 P2-8) |
+| `csv_import` | — | w/op | 1 | `{path, mapping? \| map?: {field: column}, type? \| typeColumn?, onDuplicate?: skip\|merge\|keep, saveMapping?, dryRun?: boolean = true, confirmReimport?}`. Same rules as the CLI. The file is ≤ 50 MiB and lies inside a folder listed in `mcp.importDirs` (D077, §17 P2-1) |
+| `export` | D | r | 1 | `{what: prospects_csv\|contacts_csv\|all_json\|prospect_json, prospectId?, filename, includeTrashed?, excludeOsm?, bom?, overwrite?: false}`. See §11 T6 |
 | `operation_cancel` | I | — | 1 | `{operationId}` |
 
 ### 8.3 Egress (consent per §7)
@@ -516,13 +517,13 @@ customer-finder merge <keep-id> <merge-id> [--dry-run] [--yes]          (confirm
 | T1 | Injected instructions read as commands | Every result is wrapped in `<untrusted_data>` with `<` escaped, the fixed header and the `untrusted` paths (§5). Prompt text built by `outreach_brief` uses the existing untrusted-block escaping | T-MCP-09 |
 | T2 | Injection triggers network calls silently | Read and local tools have no egress at all. Egress needs a plan token **and** per-call human consent in `ask` mode, or the operator's launch-time `allow`. Opt-ins, endpoints and secrets are not writable through MCP (D056) | T-MCP-13, -15, -16, -20 |
 | T3 | Exfiltration through egress parameters (a planted website `https://evil/?d=…`, geocode text carrying data) | The consent message shows each host and the exact text sent. `plan` warns on agent-set websites. The fetch gate keeps its public-IP / port / redirect rules. Plans are bound server-side and checked for drift | T-MCP-14, -17 |
-| T4 | Mass destruction by a loop or injection | Purge, restore, removal and undo are not exposed. Trash is reversible. Per-call caps (§8.2) and a per-process rolling cap of 200 destructive items per hour (trash, merge, contacts_remove, notes_replace) are enforced; past it the call fails `validation` "destructive-change limit reached". `destructiveHint` is set where it applies | T-MCP-19 |
+| T4 | Mass destruction by a loop or injection | Purge, restore, removal and undo are not exposed. Trash is reversible. Per-call caps (§8.2) and a per-process rolling cap of 200 destructive items per hour (trash, merge, contacts_remove, notes_replace; since §17 P2-3 also each `prospects_update` / `contacts_update` / `outreach_update` item that clears or overwrites a stored non-empty value, and an `export` overwrite of an existing file) are enforced; past it the call fails `validation` "destructive-change limit reached". `destructiveHint` is set where it applies | T-MCP-19, -43 |
 | T5 | Secret disclosure | No tool reads, sets or lists secret values; `app_status` gives presence only. Redaction runs on every result and error. Keys never appear in arguments | T-MCP-10, -22 |
-| T6 | Filesystem misuse through paths | `export` writes only `<dataDir>/exports/<filename>`: a basename matching `^[A-Za-z0-9._-]{1,100}\.(csv\|json)$`, the directory is created `0700`, no overwrite unless `overwrite: true`, and the `.ATTRIBUTION.txt` is written beside it. `csv_import` reads the given path exactly as the CLI does: regular file, ≤ 50 MiB, parsed as CSV only. It never echoes raw file content beyond the dry-run preview rows | T-MCP-21 |
+| T6 | Filesystem misuse through paths | `export` writes only `<dataDir>/exports/<filename>`: a basename matching `^[A-Za-z0-9._-]{1,100}\.(csv\|json)$`, the directory is created `0700`, no overwrite unless `overwrite: true`, and the `.ATTRIBUTION.txt` is written beside it. `csv_import` reads the given path exactly as the CLI does: regular file, ≤ 50 MiB, parsed as CSV only — and (§17 R3 / D063, P2-1 / D077) only inside a folder the user listed in `mcp.importDirs`. It never echoes raw file content beyond the dry-run preview rows | T-MCP-21, -29, -41 |
 | T7 | `requestState` tampering or replay | SDK HMAC codec (`requestState.verify`), TTL 600 s, bound to `{tool, planToken}`. Single use is enforced by consuming the plan token | T-MCP-15 |
 | T8 | Protocol corruption | stdout carries the protocol only (console rebinding, a lint rule) | T-MCP-03 |
 | T9 | Confidentiality toward the client's model | Every result goes to whatever LLM the agent uses. `docs/privacy.md` says so (§13). With `privacy.verboseLog=false`, nothing personal goes to stderr or the logs | T-REL-03 ext., T-SEC-08 ext. |
-| T10 | Resource exhaustion | List caps, `waitMs` ≤ 100 s, ≤ 64 plan tokens, an operation table of ≤ 50 entries, a rolling cap of 600 tool calls per minute | T-MCP-19 |
+| T10 | Resource exhaustion | List caps, `waitMs` ≤ 100 s, ≤ 64 plan tokens, an operation table of ≤ 50 running plus ≤ 50 finished entries (§7.5, §17 R10, P2-9), a rolling cap of 600 tool calls per minute | T-MCP-19, -34 |
 
 ## 12. Dependencies and supply chain (D050)
 
@@ -709,3 +710,60 @@ rule changes below override the sections they name. Implementation, tests and RE
   would, because it asks the write slot's App about running operations on either prospect.
 - **R18 — error envelopes are marked.** Every error envelope carries `untrusted` pointers into `error` (`/message`,
   plus `/details` and `/fields/*/message` when present). Batch results list the per-item error fields.
+
+### PR #2 review fixes (P2-1–P2-9, 2026-11-04)
+
+A second independent review of PR #2 found nine issues. The owner ruled on P2-1 (D077); the orchestrator approved the
+rest. The rule changes below override the sections they name. Implementation, tests and RED evidence:
+`docs/BUILD-LOG.md` §PR #2 review fixes (P2-1–P2-9).
+
+- **P2-1 — csv_import reads only listed folders (D077; tightens R3 / D063, §8.2, §11 T6; MCP only).** A new setting
+  `mcp.importDirs` (an array of absolute folder paths, default empty, at most 20, stored normalised and de-duplicated;
+  `services/settings/config.ts`) lists the folders MCP `csv_import` may read. It is set with the CLI (`customer-finder
+  config set mcp.importDirs '["/path"]'`) or the web settings (Settings → AI agents (MCP)), never through MCP; no tool
+  returns it, and `app_status.csvImportDirs` gives only the count. The dry run and the import refuse a path unless its
+  real path (symlinks resolved) lies inside the real path of a listed folder, by whole path segments (case-insensitive
+  on Windows and macOS). Outside the listed folders the refusal is the same whether the file exists or not; it names the
+  setting and the CLI command. The check reads the setting on a read App, and again on the write slot's App before an
+  import. Inside a listed folder the D063 rules still apply. `.txt` is no longer accepted (`.csv` and `.tsv` remain).
+  The CLI's `import csv` is unchanged.
+- **P2-2 — edits are marked and unverify changed values (§9.1, §9.3).** Migration **`0004_updated_via.sql`** (schema
+  version 4) adds a nullable `updated_via TEXT CHECK (updated_via IS NULL OR updated_via IN ('app','agent'))` to
+  `contacts`, `outreach` and `prospects`; existing rows stay NULL ("not edited since written"). Every edit path records
+  the editor's shell (`editor: manual` → `app`, `agent` → `agent`) when it changes the row:
+  - `PipelineService.patch` / `appendNote`;
+  - `ContactsService.update` / `setPrimary`;
+  - `OutreachService.update` / `mark`;
+  - `MergeService` (the keeper, the loser and a folded-into contact);
+  - an MCP-run CSV import that fills an existing prospect.
+
+  Trash, restore and the app's own automatic fills (discovery, contact search, CLI / web imports) leave it unchanged.
+  In every shell, `ContactsService.update` clears `verified` when the email changes (as normalised) or the phone's
+  digits change: verification attests those values. The MCP tools pass `editor: agent`. The rows (`updatedVia`), the
+  exports (`updated_via`, appended after `created_via` in `contacts.csv` and in the JSON) and the web UI ("Edited by an
+  agent", next to "Added by an agent") show it.
+- **P2-3 — irreversible edits are destructive (§8.2, §11 T4).** `prospects_update`, `contacts_update`,
+  `outreach_update` and `export` are annotated `destructiveHint: true`. An item of the three edit tools that would
+  clear (null) or overwrite a stored non-empty value counts against the rolling destructive cap. The count is
+  reserved on the write slot's App from the current rows, before any item is written; a refused call writes nothing.
+  The items that turn out not to change such a value are given back, so filling an empty field, or saving the same
+  value again, never counts. An `export` with `overwrite: true` that replaces an existing non-empty file counts one
+  item. The per-call caps are unchanged.
+- **P2-4 — merge keeps the agent-website provenance (§9.4, R1 / R4).** A keeper field the merge fills from a
+  `created_via = agent` prospect gets `field_sources[f] = "agent"`, so `plan contacts_find` on the keeper still warns.
+  This covers prospects_create, an MCP CSV import (whose entry was `csv_import`) and an MCP promote. An OSM-sourced
+  entry is kept as it is: it names where the value came from, and the export's ODbL notice depends on it. A loser the
+  app created keeps the earlier rule (its entry is copied).
+- **P2-5 — `records_search` statement is untrusted (§5, R8).** `/items/*/statement` (it quotes the import run's vintage,
+  e.g. a PBF header string) is in `records_search.untrusted`; the T-MCP-09 property test no longer whitelists it.
+- **P2-6 — consent text (R12).** The escaping matches `[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]`. It
+  therefore also catches tag characters (U+E0000–E007F), the soft hyphen, Hangul fillers and variation selectors.
+- **P2-7 — a refusal at start keeps the token (§7.2, as R6 / R10).** When the existing operation refuses to start
+  before anything is sent (`config_error`, e.g. no AI provider; `operation_busy` from a per-kind lock), the plan
+  token taken for it is put back and stays valid until its own expiry. A drifted plan still spends its token.
+- **P2-8 — records_promote is agent-created (§8.2, §9.3).** `SourcesService.promote(…, {createdVia})`; the MCP tool
+  passes `agent`. The record's own field sources stay (licence). T-MCP-02 and T-MCP-13 now promote a real record and
+  require `failed === 0` for every batch tool, so the success path of every write tool is under the egress spies.
+- **P2-9 — docs.** The README now says that egress tools and `csv_import` imports hold the lock until the operation
+  ends. §11 T10 now states the code's bound: at most 50 running plus 50 finished operations (two constants, so the
+  spec was fixed, not the code).

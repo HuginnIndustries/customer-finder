@@ -177,7 +177,8 @@ trusts the caller's checks.
 
 ## 6. `serve` start-up while an MCP write is in flight (D068)
 
-The MCP process holds the lock only for a call. Today, `serve` starting at that moment fails with `operation_busy`. A06
+The MCP process holds the lock for a call — an egress operation or a `csv_import` import until the operation ends
+(A05 §4, corrected by PR #2 review P2-9). Today, `serve` starting at that moment fails with `operation_busy`. A06
 makes `serve` wait up to **10 s** for a lock held in mode `mcp` or `cli`, printing "waiting for … (pid N) to finish"
 and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder is never waited for.
 

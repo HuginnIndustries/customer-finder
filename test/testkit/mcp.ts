@@ -270,9 +270,15 @@ export interface SeededPipeline {
   manual: number;
   contactId: number;
   outreachId: number;
+  /** A seeded source record behind no prospect yet (`node/1001`): `records_promote` succeeds on it (P2-8). */
+  recordId: number;
 }
 
-/** The standard MCP fixture: profile, the secret, one OSM-backed and one manual prospect (T-MCP-08…T-MCP-12). */
+/**
+ * The standard MCP fixture: profile, the secret, one OSM-backed and one manual prospect (T-MCP-08…T-MCP-12). D077: the
+ * data directory's parent (the harness base, where the tests write their CSV lists) is the one `mcp.importDirs`
+ * folder; the data directory inside it stays refused (D063).
+ */
 export async function seedPipeline(app: App): Promise<SeededPipeline> {
   await app.settings.setSecret("search:serper", MCP_SECRET);
   app.settings.update((c) => {
@@ -280,9 +286,14 @@ export async function seedPipeline(app: App): Promise<SeededPipeline> {
     c.business.kind = "a sign and banner shop";
     c.business.offering = "custom signs and banners";
   });
+  app.settings.update((c) => {
+    c.mcp.importDirs = [path.dirname(app.paths.root)];
+  });
   seedRecords(app.store);
   const church = app.store.repos.records.findByKey("osm_extract", "node/1002");
   if (!church) throw new Error("seed: node/1002 missing");
+  const school = app.store.repos.records.findByKey("osm_extract", "node/1001");
+  if (!school) throw new Error("seed: node/1001 missing");
   const osm = app.sources.promote(church.id).prospectId;
   const manual = app.pipeline.create({
     name: "Manual Bakery",
@@ -315,7 +326,7 @@ export async function seedPipeline(app: App): Promise<SeededPipeline> {
       },
     ]),
   );
-  return { osm, manual, contactId: contact.id, outreachId: outreach.id };
+  return { osm, manual, contactId: contact.id, outreachId: outreach.id, recordId: school.id };
 }
 
 /** A small CSV list for `csv_import` (header + `rows` organisations). Returns the file path. */
@@ -381,7 +392,8 @@ export function everyWriteCall(ids: SeededPipeline, csvPath: string): [string, W
     ["prospects_merge", { items: [{ keepId: ids.manual, mergeId: ids.osm }], dryRun: true }],
     ["prospects_trash", { ids: [ids.osm] }],
     ["prospects_restore", { ids: [ids.osm] }],
-    ["records_promote", { recordIds: [999_999] }],
+    // P2-8: a promote that succeeds (an unknown id only ever produced a per-item not_found)
+    ["records_promote", { recordIds: [ids.recordId] }],
     ["prospects_merge", { items: [{ keepId: ids.manual, mergeId: ids.osm }] }],
     ["csv_import", { path: csvPath }],
     ["csv_import", { path: csvPath, dryRun: false, type: "business" }],

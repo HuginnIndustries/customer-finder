@@ -92,7 +92,8 @@ While `serve` runs, `mcp/` sends its write and egress calls to `server/` over HT
     and the error mapping), `operations.ts` (`OperationState`, the handle-table contract, the outcome rule),
     `plan.ts` (plans, the fingerprint, `planDrift`, what a plan token binds);
   - `files.ts`: like the CLI it owns its file-system edge — exports go only to `<data dir>/exports/`, and CSV paths
-    are checked with the CLI's rules before a service reads them;
+    are checked before a service reads them: inside a folder listed in `mcp.importDirs` (D077, on the settings of the
+    App that runs the call — `serve`'s when routed), then the D063 rules;
   - shared by both hosts: `limits.ts` (`RollingLimits`: the call-rate and rolling destructive caps) and
     `operation-table.ts` (the SDK-free operation-handle table);
   - the agent route's two halves (A06): `rpc.ts` (the wire format and its zod schemas, the `rpc` protocol number,

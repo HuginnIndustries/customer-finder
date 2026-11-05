@@ -4,7 +4,9 @@
 // - **lifetime** 10 minutes on the shell clock (FakeClock in tests), at most 64 live tokens — expired ones are evicted
 //   first, then the oldest; the store dies with the process;
 // - **single use**: `take()` removes the token when execution starts (after consent — an InputRequired round only
-//   `peek()`s it, so asking the human does not consume it);
+//   `peek()`s it, so asking the human does not consume it); an operation refused at start before anything was sent
+//   gives it back (`restore()`, PR #2 review P2-7), and so does the router when `serve` did not use a forwarded plan
+//   (A06 §2 / §5, D073);
 // - **tool binding**: a token minted for `geocode` is unknown to `discover` (§6: `not_found`, "plan again").
 // The store is the MCP process's `AgentPlans` (A06 D066); what a token binds (`PlanRecord`) and the drift check
 // (`planDrift`) are the tool core's (agent/plan). Plan tokens never leave this process (A06 §5): a routed egress call
@@ -84,19 +86,27 @@ export class PlanTokenStore implements AgentPlans {
     return e;
   }
 
+  /**
+   * Puts a taken entry back under its own token, valid until its own expiry: PR #2 review P2-7 (the R6 / R10 rule) —
+   * its operation was refused at start (no AI provider, a busy per-kind lock, …) before anything was sent; A06 §2 /
+   * §5 — the router took it before forwarding the execution to `serve`, and `serve` did not use it (not reachable,
+   * or its signed answer says `planSpent: false`), so the token stays valid exactly as for a local call. Nothing
+   * happens when the entry expired meanwhile or the token is live again; the 64-token cap trims by `seq`.
+   */
+  restore(entry: PlanTokenEntry): void {
+    this.#prune();
+    if (entry.expiresAt <= this.#now() || this.#entries.has(entry.token)) return;
+    this.#entries.set(entry.token, entry);
+    while (this.#entries.size > MAX_PLAN_TOKENS) {
+      const oldest = [...this.#entries.values()].sort((a, b) => a.seq - b.seq)[0];
+      if (!oldest) break;
+      this.#entries.delete(oldest.token);
+    }
+  }
+
   /** Drops a token (declined consent, a drifted plan). Idempotent. */
   discard(token: string): void {
     this.#entries.delete(token);
-  }
-
-  /**
-   * A06 §2 / §5: puts a taken entry back under its own token — the router took it before forwarding the execution to
-   * `serve`, and `serve` did not use it (it was not reachable, or refused before starting anything), so the token
-   * stays valid exactly as for a local call. An entry that expired meanwhile stays gone.
-   */
-  restore(entry: PlanTokenEntry): void {
-    if (entry.expiresAt <= this.#now()) return;
-    this.#entries.set(entry.token, entry);
   }
 
   #prune(): void {

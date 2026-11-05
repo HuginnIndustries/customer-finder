@@ -109,8 +109,9 @@ corepack pnpm@12.9.1 check             # lint + typecheck + the offline test sui
 Code or Hermes can work your pipeline directly. The agent does the reasoning: which organisations fit, who to
 contact, what to write. The app keeps the data and its rules: budgets, consent for network requests, licence
 attribution and redaction. The server talks to the agent over stdio only (no network listener). It serves 2026-07-28
-clients and 2025-era (`initialize`) clients. Every result comes back marked as untrusted data, and rows the agent
-writes show "Added by an agent" in the web UI.
+clients and 2025-era (`initialize`) clients. Every result comes back marked as untrusted data. In the web UI, rows
+the agent creates show "Added by an agent", and rows it changed last show "Edited by an agent". When an agent changes
+a contact's email or phone, the contact is no longer marked verified.
 
 **Network requests need a plan and your consent.** Read and local-write tools never send anything off your machine.
 Five egress tools (`geocode`, `discover`, `contacts_find`, `datasets_import`, `osm_import`) run only with a token from
@@ -123,23 +124,49 @@ lasts 10 minutes. The `--egress` option decides who approves each egress call:
 | `allow` | You consent in advance when you configure the server: a valid plan token is enough, and your client's own tool approval is the only prompt |
 | `off` | The egress tools are not offered; `plan` still works |
 
-**Next to the web app.** When the web app is not running, the MCP server takes the data-directory lock only for the
-length of each write call. While `customer-finder serve` runs, the agent's write and egress tools run inside the web
-app's process instead, over its local `127.0.0.1` listener, so you and the agent can both write and the web app shows
-the agent's changes on its next refresh. Read tools always run locally, and consent still happens in your client
-(details: [`docs/privacy.md`](docs/privacy.md#the-local-agent-route-while-serve-runs)). Before each routed call, a
-handshake checks that the listener really is `serve` (it must prove it holds the token from `server.json`), so a file
-left behind by a crashed `serve` never sends your data to another program.
+**Next to the web app.** When the web app is not running, the MCP server takes the data-directory lock for each write
+call and releases it when the call ends. The egress tools and `csv_import` (when it imports) hold the lock
+until the operation ends, which can be after their call returned `running`: a long OpenStreetMap import blocks CLI
+writes, and a `serve` started meanwhile, for its whole run. While `customer-finder serve` runs, the agent's write and
+egress tools run inside the web app's process instead, over its local `127.0.0.1` listener, so you and the agent can
+both write and the web app shows the agent's changes on its next refresh. Read tools always run locally, and consent
+still happens in your client (details: [`docs/privacy.md`](docs/privacy.md#the-local-agent-route-while-serve-runs)).
+Before each routed call, a handshake checks that the listener really is `serve` (it must prove it holds the token from
+`server.json`), so a file left behind by a crashed `serve` never sends your data to another program.
 
 - CLI write commands still fail as busy (exit code 4, naming the holder) while `serve` runs, and an agent write fails
   as busy while a CLI write is running.
-- If you start `serve` while an agent or CLI write is in flight, it waits up to 10 s for that write to finish.
+- If you start `serve` while an agent or CLI write is in flight, it waits up to 10 s for that write to finish. An
+  agent operation that runs longer (an import, a discovery run, a contact search) makes it fail as busy: start it
+  again when the operation has ended, or cancel the operation first (`operation_cancel`).
 - The MCP server and `serve` must be the same version. Otherwise write tools fail with an error naming both versions:
   restart one of them.
 - While `serve` is busy with other large agent calls (more than 64 MiB of call data, or more than four calls over
   1 MiB, at once), a routed call fails as busy (exit code 4) and nothing runs: retry it.
 - When the MCP server stops, it cancels the operations it started in `serve` (imports, discovery, contact searches),
   as it cancels its own.
+
+**CSV imports read only folders you list.** `csv_import` reads a `.csv` or `.tsv` file only from a folder you listed
+in the `mcp.importDirs` setting, or from a folder inside it. No folder is listed by default, so the tool reads nothing
+until you add one:
+
+```bash
+customer-finder config set mcp.importDirs '["/home/you/prospect-lists"]'
+```
+
+You can also set it in the web app under Settings → AI agents (MCP); while `serve` runs, use the web app (the CLI's
+`config set` is a write command and fails as busy then). An agent cannot read or change this setting.
+Don't list a folder that holds password-manager or browser exports, such as `Downloads`: whatever the agent imports
+also goes to its model provider. The CLI's `import csv` is unchanged.
+
+**Destructive changes are capped.** These count as destructive:
+- clearing or replacing a stored value (`prospects_update`, `contacts_update`, `outreach_update`);
+- overwriting an export (`export` with `overwrite`);
+- trashing, merging, removing contacts and replacing notes.
+
+These tools are marked destructive for your client, and one server process accepts at most 200 destructive items per
+hour. While `serve` runs, it also accepts at most 200 per hour from all the agents routing to it together. Filling an
+empty field does not count.
 
 **Claude Code:**
 

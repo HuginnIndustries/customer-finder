@@ -242,6 +242,8 @@ function toRun(r: Row): SearchRunRow {
 }
 /** `created_via` (migration 0003); `app` for a row read from an older schema in a test fixture. */
 const createdVia = (v: unknown): CreatedVia => (v === "agent" ? "agent" : "app");
+/** `updated_via` (migration 0004, PR #2 review P2-2); null = not edited since written (or an older schema). */
+const updatedVia = (v: unknown): CreatedVia | null => (v === "agent" ? "agent" : v === "app" ? "app" : null);
 
 function toProspect(r: Row): ProspectRow {
   return {
@@ -265,6 +267,7 @@ function toProspect(r: Row): ProspectRow {
     notes: str(r.notes),
     dedupeKey: r.dedupe_key as string,
     createdVia: createdVia(r.created_via),
+    updatedVia: updatedVia(r.updated_via),
     deletedAt: str(r.deleted_at),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -285,6 +288,7 @@ function toContact(r: Row): ContactRow {
     notes: str(r.notes),
     dedupeKey: r.dedupe_key as string,
     createdVia: createdVia(r.created_via),
+    updatedVia: updatedVia(r.updated_via),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -304,6 +308,7 @@ function toOutreach(r: Row): OutreachRow {
     sentAt: str(r.sent_at),
     notes: str(r.notes),
     createdVia: createdVia(r.created_via),
+    updatedVia: updatedVia(r.updated_via),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -899,6 +904,7 @@ const PROSPECT_COLS: Record<string, string> = {
   status: "status",
   notes: "notes",
   deletedAt: "deleted_at",
+  updatedVia: "updated_via",
 };
 
 function prospectsRepo(db: Db): ProspectsRepo {
@@ -1155,6 +1161,7 @@ function contactsRepo(db: Db): ContactsRepo {
         isPrimary: "is_primary",
         notes: "notes",
         dedupeKey: "dedupe_key",
+        updatedVia: "updated_via",
       });
       if (!s.sql) return db.prepare("SELECT 1 FROM contacts WHERE id = ?").get(id) !== undefined;
       return (
@@ -1222,6 +1229,7 @@ function outreachRepo(db: Db): OutreachRepo {
         notes: "notes",
         status: "status",
         sentAt: "sent_at",
+        updatedVia: "updated_via",
       });
       if (!s.sql) return db.prepare("SELECT 1 FROM outreach WHERE id = ?").get(id) !== undefined;
       return (

@@ -51,6 +51,8 @@ export const CONTACT_CSV_COLUMNS = [
   "updated_at",
   // A05 §9.3 (spec-R277): appended last, so readers of the v1 column order keep working
   "created_via",
+  // PR #2 review P2-2: who edited the row last (app / agent; empty = not edited), appended after created_via
+  "updated_via",
 ] as const;
 
 export const EXPORT_FORMAT = "customer-finder-export";
@@ -173,6 +175,7 @@ function prospectColumns(p: ProspectRow) {
     trashed_at: p.deletedAt,
     // JSON only: not in PROSPECT_CSV_COLUMNS (A05 §9.3 names contacts.csv and the JSON arrays)
     created_via: p.createdVia,
+    updated_via: p.updatedVia,
   };
 }
 
@@ -192,6 +195,7 @@ function contactColumns(c: ContactRow) {
     created_at: c.createdAt,
     updated_at: c.updatedAt,
     created_via: c.createdVia,
+    updated_via: c.updatedVia,
   };
 }
 
@@ -212,6 +216,7 @@ function outreachColumns(o: OutreachRow) {
     created_at: o.createdAt,
     updated_at: o.updatedAt,
     created_via: o.createdVia,
+    updated_via: o.updatedVia,
   };
 }
 

@@ -9,6 +9,7 @@ import { resolveProspectKey } from "../../domain/dedupe/index.js";
 import type { CreatedVia, FieldEditor, ProspectStatus } from "../../domain/model/index.js";
 import {
   CREATED_VIA,
+  editorShell,
   FIELD_EDITORS,
   FIELD_SOURCE_KEYS,
   PROSPECT_STATUSES,
@@ -40,7 +41,10 @@ export const NOTE_TOO_LONG_MESSAGE = "The note would be longer than 10 000 chara
 export const EVIDENCE_URL_MAX = 2_000;
 
 export interface PatchOptions {
-  /** Who edits (spec-R275): `manual` (CLI, web; default) or `agent` (MCP). Recorded in `field_sources`, nothing else. */
+  /**
+   * Who edits (spec-R275): `manual` (CLI, web; default) or `agent` (MCP). Recorded in `field_sources` and, when the
+   * patch changes the row, in `updated_via` (`app` / `agent`, PR #2 review P2-2); nothing else.
+   */
   editor?: FieldEditor;
   /** spec-R282: stored as a `page` source titled with the changed fields, in the same transaction. */
   evidenceUrl?: string | null;
@@ -304,6 +308,8 @@ export class PipelineService {
         const update: Partial<ProspectRow> = Object.fromEntries(changed);
         const sources = editedFieldSources(current.fieldSources, changed, editor);
         if (sources !== null) update.fieldSources = sources;
+        // PR #2 review P2-2: the row records which shell edited it last ("Edited by an agent")
+        update.updatedVia = editorShell(editor);
         tx.prospects.update(id, update, at);
       }
       if (evidence !== null) {
@@ -322,7 +328,8 @@ export class PipelineService {
   /**
    * spec-R276: appends `text` to the prospect's note in one store transaction (read-modify-write), separated by a
    * blank line (none when the note is empty). The text is 1…5 000 characters; a result over 10 000 characters is
-   * refused (422), never truncated; a trashed prospect is frozen (409). `field_sources.notes` becomes the editor.
+   * refused (422), never truncated; a trashed prospect is frozen (409). `field_sources.notes` becomes the editor and
+   * `updated_via` its shell (PR #2 review P2-2).
    */
   appendNote(id: number, text: string, editor: FieldEditor = "manual"): ProspectRow {
     const who = editorOf(editor);
@@ -344,7 +351,7 @@ export class PipelineService {
       }
       tx.prospects.update(
         id,
-        { notes: next, fieldSources: { ...current.fieldSources, notes: who } },
+        { notes: next, fieldSources: { ...current.fieldSources, notes: who }, updatedVia: editorShell(who) },
         this.deps.clock.nowIso(),
       );
       return tx.prospects.get(id) as ProspectRow;

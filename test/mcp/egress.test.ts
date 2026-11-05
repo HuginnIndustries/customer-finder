@@ -74,7 +74,14 @@ describe("MS21b MCP: no network on the read side", () => {
       await c.listTools();
       for (const [name, args] of everyReadCall(ids)) await h.call(name, args);
       // MS21c: every local write tool too (real adapters: the tabular reader for csv_import, the export writer)
-      await runWriteSequence(everyWriteCall(ids, writeCsvList(h.base, 3)), (name, args) => h.call(name, args));
+      const done = await runWriteSequence(everyWriteCall(ids, writeCsvList(h.base, 3)), (name, args) =>
+        h.call(name, args),
+      );
+      // PR #2 review P2-8: every write really ran (a per-item failure is no proof that the success path sends nothing)
+      for (const { name, r } of done) {
+        expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 300)}`).toBe(false);
+        expect((r.sc.data as { failed?: number } | undefined)?.failed ?? 0, name).toBe(0);
+      }
       await h.connectAnother("legacy");
       await h.handle?.close();
     } finally {
@@ -163,7 +170,11 @@ describe("MS21b MCP: no network on the read side", () => {
       await h.connect({ egress });
       const seq = everyWriteCall(ids, writeCsvList(h.base, 5));
       const done = await runWriteSequence(seq, (name, args) => h.call(name, args));
-      for (const { name, r } of done) expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 300)}`).toBe(false);
+      for (const { name, r } of done) {
+        expect(r.isError, `${name}: ${JSON.stringify(r.sc).slice(0, 300)}`).toBe(false);
+        // PR #2 review P2-8: no per-item failure either — every batch item took its success path (records_promote too)
+        expect((r.sc.data as { failed?: number } | undefined)?.failed ?? 0, name).toBe(0);
+      }
       expect(new Set(done.map((d) => d.name)).size).toBe(19);
       expect(h.agent.attempts, egress).toEqual([]);
       expect(h.resolver.lookups, egress).toEqual([]);

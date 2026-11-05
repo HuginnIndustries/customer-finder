@@ -1,8 +1,9 @@
-// A06 D068 server/startup — `serve` start-up while another process writes: the MCP process holds the instance lock only
-// for a call (A05 §4) and a CLI write only for its command, so `serve` starting at that moment waits for it instead
-// of failing — up to 10 s, retrying every 250 ms, with ONE stderr line "waiting for customer-finder <mode> (pid N)
-// to finish…". A `serve` holder (or an unknown mode) is never waited for: that is a second server, and the start
-// fails `operation_busy` at once as before. After the 10 s the last `operation_busy` is the answer (exit 4).
+// A06 D068 server/startup — `serve` start-up while another process writes: the MCP process holds the instance lock for
+// a call (A05 §4; an egress operation or a `csv_import` import until the operation ends — PR #2 review P2-9) and a CLI
+// write only for its command, so `serve` starting at that moment waits for it instead of failing — up to 10 s,
+// retrying every 250 ms, with ONE stderr line "waiting for customer-finder <mode> (pid N) to finish…". A `serve`
+// holder (or an unknown mode) is never waited for: that is a second server, and the start fails `operation_busy` at
+// once as before. After the 10 s the last `operation_busy` is the answer (exit 4), e.g. while an MCP operation runs.
 import { isServiceError } from "../domain/model/index.js";
 
 export const STARTUP_WAIT_MS = 10_000;
