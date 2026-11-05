@@ -3490,3 +3490,102 @@ and P2-5 also failed there on their assertions: T-MCP-04 annotations, T-MCP-19 d
 - MS21c egress: every write must succeed (P2-8).
 - Web fixtures: `updatedVia: null`, `mcp`.
 
+## Integrate PR #2 review fixes into A06
+
+`feat/mcp-server` @56d442a (the PR #2 review fixes P2-1–P2-9, `6f4eac0` / `9669e7f`, D077–D079, migration 0004, and
+the merge of origin/main PR #4) merged into `feat/mcp-route-serve` @91ad9fe: merge commit `ad59504`, then one
+follow-up commit "PR #3: route parity for PR #2 review fixes" (this section). Not pushed.
+
+**Conflicts and how they were resolved** (git detected the MS22a renames for write-tools / egress-tools / files, not
+for schemas / tools / tokens, whose old names still exist in `src/mcp` as protocol files):
+
+| File | Resolution |
+|---|---|
+| `src/agent/write-tools.ts` (7 hunks) | both: header docs combined; imports (`exportReplaces`, A06's operations / read-tools imports; `DestructiveReservation` from `./context.js`); `contacts_set_primary` on `ctx.access` with `{ editor }`; csv_import `fileOf` on `ctx.host.dataDir` + `app.settings.current().mcp.importDirs`, read then write access. The auto-merged P2 hunks were rewritten from `ctx.shell.*` / `"agent"` to `ctx.limits` / `ctx.editor` (batch `overwrites`, the export reservation, contacts / outreach update, outreach_mark, records_promote `createdVia`) |
+| `src/agent/egress-tools.ts` | both: A06's `operations` / `plans` + P2-7's try/catch around `def.start` with `plans.restore(entry)` |
+| `src/mcp/schemas.ts`, `src/mcp/tools.ts` | A06's protocol-only files kept; the P2 hunks ported: `updatedVia` on the three row schemas / projections → `src/agent/schemas.ts`; `statement` in `RECORD_TEXT` and `app_status.csvImportDirs` (+ description) → `src/agent/read-tools.ts` |
+| `src/mcp/tokens.ts` | header combined; the auto-merge had left TWO `restore()` methods (A06's router restore and P2-7's) — unified into one with P2-7's body (prune, no-op when live, 64-cap trim by `seq`) and both rationales |
+| `README.md` | A06's "Next to the web app" with P2-9's lock wording ("for each write call … egress tools and `csv_import` (when it imports) hold the lock until the operation ends"); #2's "While serve … holds the lock, write tools are refused as busy … Stop the web app when you want the agent to write" dropped (untrue with routing); the serve-start bullet says an agent operation running longer than 10 s makes `serve` fail busy |
+| `docs/decisions/DECISIONS.md` | D064–D076, D077–D079, D080 in numeric order |
+| `docs/BUILD-LOG.md` | both: "PR #2 review fixes (P2-1–P2-9)" after "PR #3 review fixes (P3-1–P3-10)"; this section at the end |
+
+Auto-merged cleanly and checked: CHANGELOG (one heading per type: Added, Changed, Fixed, Security), privacy.md,
+A05 (§17, §11 T10), `src/agent/files.ts` (identical to 56d442a's `src/mcp/files.ts` but for the header), the services,
+migrations (`0001`–`0004`, `0004_updated_via.sql` once; schema 4 = `loadMigrations().length`), web, testkit. Ported in
+the merge commit because the core needs it to compile: `AgentPlans.restore(entry)` (agent/plan), serve's
+`RoutedPlans.restore` (puts the taken seed back and clears `spent`; a discarded seed is not restored) and
+`NO_PLANS.restore` (no-op). `test/mcp/review-pr2.test.ts` imports `consentLine` / `isWithin` from `src/agent`. Doc
+statements the merge made untrue, fixed: A06 §6 and `src/server/startup.ts` ("the MCP process holds the lock only for
+a call"), `src/agent/limits.ts` (the destructive tool list), architecture.md (`files.ts`: "the CLI's rules"), README
+(`config set` is a write and fails busy while serve runs; serve's per-token cap).
+
+**Where each P2 fix lives after the merge**
+
+| Fix | Local (core) | Over the route |
+|---|---|---|
+| P2-1 (D077) | `agent/files.ts` `csvImportFile(path, dataDir, importDirs)`, `isWithin`, `.csv`/`.tsv` only, `IMPORT_DIRS_*`; `agent/write-tools.ts` csv_import `fileOf` (read App, then write App); `services/settings/config.ts` `mcp.importDirs`; `agent/read-tools.ts` `app_status.csvImportDirs`; web settings | the same core in serve, on serve's App settings (one stored config per data dir) |
+| P2-2 | migration 0004, repos / ports / domain, services (`updatedVia`, contacts unverify), export column; `agent/schemas.ts` `updatedVia`; `agent/write-tools.ts` `{ editor: ctx.editor }` on contacts update / set-primary, outreach update / mark | serve's core: `ctx.editor = "agent"` (rpc-host; the route accepts only `editor: "agent"`) |
+| P2-3 | `agent/write-tools.ts`: `W_DI` on the three update tools, `W_D` on export; `batch(…, {overwrites})` reserving on `ctx.limits`; the export reservation (`exportReplaces`) | serve's core reserves in its per-token limits; **follow-up:** the MCP side reserves `overwriteItems(app, tool, args)` on its read-only App and settles to serve's signed `destructive` |
+| P2-4 | `services/merge` | service-level, so the same in serve |
+| P2-5 | `agent/read-tools.ts` `RECORD_TEXT` `statement` | records_search is a read: local |
+| P2-6 | `agent/egress-tools.ts` `DISGUISING` | consent runs in the MCP process (PREPARE) |
+| P2-7 | `agent/egress-tools.ts` `execute` → `plans.restore(entry)`; `agent/plan.ts` `AgentPlans.restore`; `mcp/tokens.ts` `PlanTokenStore.restore` | `agent/rpc-host.ts` `RoutedPlans.restore` → the answer's `planSpent: false` → the router's existing `plans.restore(entry)` (D073) |
+| P2-8 | `agent/write-tools.ts` records_promote `createdVia: ctx.editor`; `services/sources` | serve's core |
+| P2-9 | README, A05 §11 T10 | A06 §6, `server/startup.ts` |
+
+**Route parity (the follow-up commit).**
+- **P2-3 on the MCP side.** The edit tools' destructive count depends on the stored rows, so `destructiveItems`
+  (arguments only) could not see it: a routed overwrite counted only in serve. Now `#forwardWrite` adds
+  `overwriteItems` for `OVERWRITE_TOOLS` (the three update tools + export) — the core's own rule (`EDITS`, the same
+  `Overwrites` objects the batch uses; `mayOverwrite`; `exportReplaces` for export) — judged on the MCP process's
+  read-only App, reserved before anything is sent (a full window refuses, nothing forwarded). The settle needs what
+  serve kept, so serve's answer gained **`destructive`** (`CallLimits` in rpc-host wraps the per-token limits per call
+  and counts the settled items; every answer, 0 when none). The MCP side settles to it (never above its
+  reservation); a peer without the field settles to `succeeded` as before. A06 §11.11 documents it. It is an
+  additive, optional field inside `rpc: 1`; both ends must run the same app version anyway (§3.4).
+- **P2-7** needed no router change: the router already restores on a signed `planSpent: false`.
+- **P2-1 / P2-2 / P2-8** needed none: the core runs in serve with serve's App and `ctx.editor`.
+- Docs: A06 §5 (four rows), §8 (T-RTE-11–15), §11.3, §11.11; privacy.md ("The same rules in `serve`");
+  architecture.md (consent, limits); CHANGELOG (Fixed); `agent/rpc.ts` header.
+
+**Tests** — `test/mcp/route-p2.test.ts`, 12 tests, an in-process MCP shell against a real in-process serve:
+- T-RTE-11 (P2-1): no folder listed in serve → passwords export, missing file, dry run and import all refused in
+  serve (6 `agent.call` lines, `validation`), nothing read or imported; a listed folder admits its file (the import
+  is serve's operation, rows `created_via agent`); a prefix-named sibling and `.txt` are refused.
+- T-RTE-12 (P2-2 / P2-4 / P2-8): every routed edit leaves `updated_via agent` on serve's rows; the changed email
+  unverifies; records_promote is agent-created with OSM sources kept; a merge marks the website from the agent loser.
+- T-RTE-13 (P2-3): per call, the MCP window and serve's window move by the same amount (0 for additions, same value
+  and an email that only differs in case — the MCP upper bound says 1, serve keeps 0 and its count settles it;
+  1 per overwrite / clear / export overwrite; 8 and 8 in total); the signed `destructive` on the wire (an addition
+  0, overwrite + addition 1, a trash with one unknown id 1); a full MCP window → refused before forwarding, nothing
+  written, additions still forwarded; a full serve window → refused in serve, the export file unchanged, the MCP
+  reservation given back.
+- T-RTE-14 (P2-7): contacts_find with no AI provider in serve → `config_error` twice (not `not_found`), both in
+  serve, nothing sent, the token live; the signed answer says `planSpent: false`, a forged fingerprint `true`; a
+  plan that drifted in serve stays spent.
+- T-RTE-15: tools/list byte-equal with and without serve (destructiveHint on the four tools); the routed geocode's
+  consent shows tag characters and the soft hyphen escaped; records_search lists `/items/*/statement`.
+
+**RED.** At the merge commit `ad59504` (the core ports done, the MCP-side parity not yet) 3 of the 12 fail, all
+T-RTE-13 (`expected [ +0, 1 ] to deeply equal [ 1, 1 ]`, no `destructive` on the wire, an overwrite admitted past a
+full MCP window). **Mutation check** (each change undone in turn, the file restored and its SHA-256 verified): all 8
+killed — `RoutedPlans.restore` a no-op (T-RTE-14), the router's `overwriteItems` term (T-RTE-13 ×2), the settle to
+`res.destructive` (T-RTE-13), serve's `CallLimits` count (T-RTE-13 ×2), the core's edit reservation (T-RTE-13 ×3),
+the core's export reservation (T-RTE-13 ×2), the core's P2-7 restore (T-RTE-14), csv_import ignoring
+`mcp.importDirs` (T-RTE-11 ×2).
+
+**tools/list evidence (scratch script, not committed).** Built `dist/mcp/main.js` over real stdio (2025-11-25
+`initialize` + `tools/list`) on a temp home with the file secret backend: without serve and with a built `serve
+--no-open` child on the same home, and the built 56d442a (a temporary worktree, removed): **byte-identical**, 150 927
+bytes, 37 tools, SHA-256 `eb413d7353c15a17…`; destructiveHint true on prospects_update, contacts_update,
+outreach_update, export.
+
+**Counts.** Merge commit: `pnpm check` **829 passed + 4 skipped** (76 files; 91ad9fe 804 + 4, PR #2 +25). After the
+follow-up: **841 passed + 4 skipped** (77 files; +12). `pnpm build` ok. `node scripts/install-check.mjs` **PASS**
+(run with `npm_config_offline=true`, from the npm cache).
+
+**Open / uncertain.** (1) `destructive` is a new optional answer field without an `rpc` bump (same-version peers
+only); an orchestrator may want a decision entry — none was added (D077–D080 were kept as they are). (2) A row
+changed between the MCP process's read and serve's write can make serve keep more than the MCP side reserved; the
+MCP side then under-counts by that difference (serve's own cap stays exact). (3) The OS matrix (CI) has not run on
+this tree.

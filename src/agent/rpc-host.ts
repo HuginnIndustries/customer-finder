@@ -11,7 +11,10 @@
 //   lifetime); operations run in serve's OperationManager (the web app shows them) and are tracked in this host's
 //   operation table, shared by every MCP client of this serve.
 // - **Limits** (§5, D067): one rolling call-rate and destructive cap per agent token — one token per serve launch, so
-//   every MCP client routing to this serve shares it; the MCP side keeps its own per-process caps in addition.
+//   every MCP client routing to this serve shares it; the MCP side keeps its own per-process caps in addition. The
+//   core reserves and settles in it as locally (PR #2 review P2-3: edit items that clear or overwrite a stored value,
+//   an export that replaces a file); the answer reports what the call kept (`destructive`) so the MCP process can
+//   settle its own reservation to it.
 // - **Egress — EXECUTE phase only** (§5): the forwarded consent `{request, plan, planFingerprint, followUp?}` becomes
 //   the call's one plan handle; the core's execute phase recomputes the plan for `request` on serve's own config and
 //   compares (`planDrift`) — a mismatch is `conflict` "the plan changed — plan again" and nothing is sent; the
@@ -25,7 +28,14 @@ import type { App } from "../app/container.js";
 import { instanceLockHolder } from "../app/lock.js";
 import { type ErrorKind, ServiceError } from "../domain/model/index.js";
 import type { ProgressEvent } from "../services/operations/index.js";
-import { type AgentAccess, type AgentContext, type AgentLease, isNeedsConsent } from "./context.js";
+import {
+  type AgentAccess,
+  type AgentContext,
+  type AgentLease,
+  type AgentLimits,
+  type DestructiveReservation,
+  isNeedsConsent,
+} from "./context.js";
 import { EGRESS_TOOLS, executeEgress, isEgressTool } from "./egress-tools.js";
 import { argumentError, errorEnvelope, okEnvelope, redactDeep } from "./envelope.js";
 import { RollingLimits } from "./limits.js";
@@ -166,6 +176,28 @@ class RoutedPlans implements AgentPlans {
   }
 }
 
+/**
+ * One call's view of the per-token destructive cap (PR #2 review P2-3): reserves in serve's limits and counts what the
+ * call kept, which the answer reports as `destructive` (the MCP process settles its own reservation to it).
+ */
+class CallLimits implements AgentLimits {
+  kept = 0;
+  constructor(readonly limits: AgentLimits) {}
+
+  reserveDestructive(n: number): DestructiveReservation {
+    const r = this.limits.reserveDestructive(n);
+    let settled = false;
+    return {
+      settle: (kept) => {
+        if (settled) return;
+        settled = true;
+        r.settle(kept);
+        this.kept += Math.min(Math.max(0, n), Math.max(0, Math.trunc(kept)));
+      },
+    };
+  }
+}
+
 /** serve has no plan tokens (A06 §5): a routed non-egress call never needs one. */
 const NO_PLANS: AgentPlans = {
   issue: () => {
@@ -274,6 +306,7 @@ export class AgentRpcHost {
     const events: ProgressEvent[] = [];
     const seen: { id: string | null; started: boolean } = { id: null, started: false };
     let plans: RoutedPlans | null = null;
+    const limits = new CallLimits(this.limits);
     let envelope: Record<string, unknown>;
     try {
       // §5: the per-token call-rate cap counts every routed call
@@ -281,7 +314,7 @@ export class AgentRpcHost {
       let out: Awaited<ReturnType<ToolSpec["run"]>>;
       if (call.consent) {
         plans = new RoutedPlans(this.#followUps, this.#now);
-        const ctx = this.#context(signal, plans, events, seen);
+        const ctx = this.#context(signal, plans, limits, events, seen);
         const token = plans.seed(this.#record(spec.name as PlanAction, call.consent));
         out = await executeEgress(spec.name, { planToken: token, waitMs: call.waitMs ?? DEFAULT_WAIT_MS }, token, ctx);
       } else {
@@ -290,7 +323,7 @@ export class AgentRpcHost {
         if (over) throw over;
         const parsed = spec.input.safeParse(call.args);
         if (!parsed.success) throw argumentError(spec.name, parsed.error);
-        out = await spec.run(parsed.data, this.#context(signal, NO_PLANS, events, seen));
+        out = await spec.run(parsed.data, this.#context(signal, NO_PLANS, limits, events, seen));
       }
       if (isNeedsConsent(out)) throw new ServiceError("internal", "customer-finder serve cannot ask for consent");
       envelope = okEnvelope({
@@ -322,6 +355,8 @@ export class AgentRpcHost {
     // D073 (review S2): explicit on every answer — a refusal before execution (the per-token call-rate cap included,
     // which runs before the consent is seeded) is `false`, so the MCP process keeps its plan token valid
     res.planSpent = plans?.spent ?? false;
+    // P2-3: what this call kept against the per-token destructive cap (the MCP process settles its reservation to it)
+    res.destructive = limits.kept;
     const error = envelope.ok === false ? (envelope.error as { kind?: ErrorKind } | undefined) : undefined;
     this.#app.logger.info("agent.call", {
       tool: spec.name,
@@ -359,6 +394,7 @@ export class AgentRpcHost {
   #context(
     signal: AbortSignal,
     plans: AgentPlans,
+    limits: AgentLimits,
     events: ProgressEvent[],
     seen: { id: string | null; started: boolean },
   ): AgentContext {
@@ -392,7 +428,7 @@ export class AgentRpcHost {
       access: this.#access,
       operations,
       plans,
-      limits: this.limits,
+      limits,
       // the human was asked in the MCP process; serve can never ask (§5)
       consent: { canAsk: false, accepted: () => null },
       host: {

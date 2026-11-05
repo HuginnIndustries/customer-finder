@@ -148,11 +148,12 @@ trusts the caller's checks.
 | Plan token single use, tool binding, expiry | MCP process (unchanged). `serve` never sees plan tokens |
 | Human consent (`ask` mode) | MCP process. The forward happens only after `accept` |
 | **Plan drift check** | **Recomputed in `serve`** on its own config: it recomputes the plan for `consent.request` and compares fingerprints. A mismatch is `conflict` "the plan changed — plan again", and nothing is sent |
-| Rolling destructive cap, call-rate cap | MCP process (per agent). `serve` adds its own per-token cap with the same limits, so a second MCP client cannot double the budget |
+| Rolling destructive cap, call-rate cap | MCP process (per agent). `serve` adds its own per-token cap with the same limits, so a second MCP client cannot double the budget. The edit tools and an export overwrite (A05 §17, PR #2 review P2-3, D078) count on both: the MCP process reserves its upper bound from the current rows on its read-only App, `serve`'s core reserves and settles on its App, and its signed answer's `destructive` count settles the MCP reservation (§11.11) |
 | Redaction | Both sides. `serve` redacts with its redactor before replying; the MCP envelope redacts again |
-| `created_via` / editor `agent` | Set by the core from `editor`. `serve` accepts only `"agent"` on this route |
+| `created_via` / `updated_via` / editor `agent` | Set by the core from `editor` (`updated_via` on every row an edit changes, records_promote agent-created, a changed email / phone unverified — PR #2 review P2-2 / P2-8, D078). `serve` accepts only `"agent"` on this route |
 | Shared Nominatim/NPI pacing (review R2) | The routed calls use `serve`'s single App, so its adapters pace them. Local calls use the MCP process's shared state. Both run only when they hold or route through the lock, so they cannot run at the same time |
-| Export / CSV path rules (D059/D063) | Enforced by the core, so the same in both processes. Paths are resolved by `serve`, which runs as the same user on the same host |
+| Export / CSV path rules (D059/D063/D077) | Enforced by the core, so the same in both processes. Paths are resolved by `serve`, which runs as the same user on the same host. The D077 `mcp.importDirs` check of `csv_import` runs in `serve`'s core on `serve`'s settings — the same stored config, since both processes use one data directory (while `serve` runs, the user changes it in the web app; the CLI's `config set` is a write and fails busy) |
+| Plan token given back when the start is refused (A05 §17, PR #2 review P2-7) | `serve`'s core gives its one-call plan back when the operation is refused at start (nothing sent), so its signed answer says `planSpent: false` and the MCP process restores its token (§11.3) |
 
 **Operations.**
 - A routed egress or `csv_import` operation runs in `serve`'s OperationManager, so the web app shows its progress too.
@@ -214,6 +215,11 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 | T-REL-03 ext. | privacy.md documents the agent route (local only, token in `server.json` `0600`, same-user trust, the D071 handshake) — `test/release.test.ts` (added with the review fixes) |
 | Review S1–S9 | `test/mcp/route-review.test.ts`, `test/server/agent-route-review.test.ts`, `test/server/agent-body-cap.test.ts` (impostor, signatures, planSpent, body-cap parity, refusal-log bound, redaction, start-up poll, path variants, consent ordering, declined second round) |
 | PR #3 review P3-1–P3-10 | `test/mcp/route-p3.test.ts`, `test/server/agent-route-p3.test.ts` (shutdown cancel, abort during the hello, in-flight budget, oversized bodies and bytes read, status in the signature, the hello's shape and `rpc`, remote-handle retries, the stderr rate limit, reservations on ambiguous failures, a real 5xx signed) |
+| T-RTE-11 | PR #2 review P2-1 (D077) routed: `csv_import` (dry run and import) is checked in `serve` against `serve`'s `mcp.importDirs` — none listed → refused, nothing read; a listed folder admits its files; a sibling and `.txt` refused |
+| T-RTE-12 | P2-2 / P2-4 / P2-8 routed: `updated_via = agent` on every edited row in `serve`, a changed email unverifies, `records_promote` agent-created, a merge marks a field from an agent-created loser |
+| T-RTE-13 | P2-3 routed: edit-tool and export overwrites count on the MCP cap and `serve`'s per-token cap; additions count on neither; `serve`'s signed `destructive` settles the MCP side; a full window on either side refuses, nothing written |
+| T-RTE-14 | P2-7 routed: an operation `serve` refuses at start sends nothing, answers a signed `planSpent: false`, and the MCP token stays valid; a drifted plan stays spent |
+| T-RTE-15 | P2-3 / P2-5 / P2-6 with `serve` running: the same `tools/list` (destructive annotations), escaped consent text, `statement` untrusted (`test/mcp/route-p2.test.ts`) |
 
 All of A05's T-MCP tests must stay green unchanged after the move to `src/agent` (MS22a is behaviour-preserving).
 
@@ -256,7 +262,10 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
    signature-verified answer says `planSpent: false`. Every serve refusal before execution says so explicitly (the
    per-token call-rate cap included, and the HTTP refusals such as the version check); a 5xx, an unsigned or an
    ambiguous answer keeps the token spent. These are A05's "the token stays valid" cases. (The first build restored
-   on any non-200 answer and dropped `planSpent` on the call-rate refusal; the review found both.)
+   on any non-200 answer and dropped `planSpent` on the call-rate refusal; the review found both.) PR #2 review P2-7
+   (A05 §17) adds one: an operation refused at start (no AI provider, a busy per-kind lock in `serve`) sent nothing,
+   so `serve`'s core gives its one-call plan back (`AgentPlans.restore`) and the answer says `planSpent: false`; a
+   drifted plan stays spent (`planSpent: true`).
 4. **The §7.3 follow-up is sent without summary text.** serve answers a follow-up as `{tool, request,
    planFingerprint, message}`. The MCP process builds A05's consent text itself (`consentMessage`) from the plan it
    forwarded and serve's size `message`, and mints its own follow-up plan token from that plan, once per handle. The
@@ -286,6 +295,17 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
 10. **The start-up wait covers `mcp` and `cli` only.** A `serve` holder, a lock of unknown mode (e.g. an older
     build's unreadable file) and any other error are not waited for. The wait prints one stderr line and, after 10 s,
     the last busy error is the answer (exit 4, as before).
+11. **The answer reports the destructive items `serve` kept** (with PR #2's review fixes, A05 §17). For the edit tools
+    (`prospects_update`, `contacts_update`, `outreach_update`) and an `export` with `overwrite: true` the destructive
+    count depends on the stored rows (P2-3, D078), so the MCP process cannot know it from the arguments. It reserves
+    an upper bound in its own cap — the items whose given value differs from a stored non-empty value, judged on its
+    read-only App with the core's own rule (`overwriteItems`; an export replacing a non-empty file is 1) — before it
+    forwards. `serve`'s core reserves and settles in its per-token cap as locally, and the answer carries
+    `destructive`: the items the call kept there (every answer; 0 when none; trash / merge / `contacts_remove` /
+    `notes_replace` items that succeeded count too). The MCP process settles its reservation to that number, never
+    above what it reserved; a peer without the field settles to the items that succeeded. A row changed between the
+    MCP process's read and `serve`'s write can make `serve` keep more than the MCP side reserved; the MCP side then
+    under-counts that difference (`serve`'s own cap is exact).
 
 Also decided in the build:
 

@@ -32,7 +32,7 @@
 //   (§7.3). serve recomputes the plan for `request` on its own config and refuses drift (`conflict`, nothing sent).
 //
 // Response (HTTP 200; a refusal of the call itself is an HTTP error with the server's standard error body):
-//   {rpc: 1, envelope, progress, operation?, followUp?, planSpent?}
+//   {rpc: 1, envelope, progress, operation?, followUp?, planSpent?, destructive?}
 // - `envelope`: the tool's A05 §5 / §6 envelope (`{ok: true, data, untrusted, attribution, warnings}` or
 //   `{ok: false, error, untrusted}`), redacted by serve; the MCP process wraps it (text block, its own redaction).
 // - `progress`: the operation progress events serve saw while the call waited (relayed by the MCP process as
@@ -43,7 +43,13 @@
 // - `planSpent`: whether serve used a forwarded consent (execution started, or drift refused it) — present on every
 //   answer (false for a call without consent). Every refusal before execution says `planSpent: false` explicitly,
 //   the HTTP refusals of the call too (`{error, planSpent: false}`). The MCP process restores its plan token only
-//   on a signature-verified `planSpent: false` (or when no connection was made); anything else keeps it spent.
+//   on a signature-verified `planSpent: false` (or when no connection was made); anything else keeps it spent. An
+//   operation refused at start (PR #2 review P2-7: no AI provider, a busy per-kind lock in serve) sent nothing and
+//   answers `planSpent: false` too, like a local call that gives its token back.
+// - `destructive` (PR #2 review P2-3): the destructive items the call kept against serve's per-token cap (every
+//   answer; 0 when none) — trash / merge / contacts_remove / notes_replace items that succeeded, edit items that
+//   really cleared or overwrote a stored value, an export that replaced a file. The MCP process settles its own
+//   reservation for the call to it (never above what it reserved).
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import { DEFAULT_WAIT_MS, MAX_WAIT_MS } from "./operations.js";
@@ -180,6 +186,7 @@ export const AgentCallResponseSchema = z.strictObject({
     .optional(),
   followUp: FollowUpWireSchema.optional(),
   planSpent: z.boolean().optional(),
+  destructive: z.number().int().min(0).optional(),
 });
 export type AgentCallResponse = z.infer<typeof AgentCallResponseSchema>;
 

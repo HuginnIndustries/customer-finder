@@ -203,6 +203,11 @@ write at the same time. Read tools keep running in the MCP server.
   accepted, refuses the call and sends nothing.
 - **Same version only.** `serve` refuses calls from an MCP server of another version, with an error naming both;
   nothing runs.
+- **The same rules in `serve`.** A routed `csv_import` reads only from the folders listed in `mcp.importDirs`, checked
+  by `serve` on its settings (the same setting: both use your data directory; while `serve` runs, change it in the
+  web app). Rows the agent creates or changes through `serve` are marked as the agent's, a contact whose email or
+  phone it changes is no longer verified, and its destructive changes (including clearing or replacing a value and
+  overwriting an export) count against both the MCP server's cap and `serve`'s.
 - **Logs.** `serve` logs one line per routed call in your data directory (the tool, its outcome and duration),
   never the arguments or the token. Results are redacted by `serve` and again by the MCP server.
 - **Size.** A routed call may be as large as the largest call the tools accept (the route's limit is 24 MiB, derived

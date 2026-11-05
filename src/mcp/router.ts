@@ -37,10 +37,13 @@
 //   running is cancelled in its serve (`cancelRemote`: in parallel, ≤ 1 s in total, through the signed path), so a
 //   routed operation ends like a local one (A05 §3).
 // - **Limits** (D067): this process's call-rate cap counted the call at entry (server.ts); a forwarded destructive
-//   call reserves its items in this process's cap first (serve then applies its own per-token cap) and keeps the
-//   items that succeeded; a refusal that sent nothing (or serve's signed refusal) gives them all back, an ambiguous
-//   failure after the connection (a 5xx, an unsigned, cut-off or timed-out answer — the call may have run) keeps them
-//   all (P3-8).
+//   call reserves its items in this process's cap first (serve then applies its own per-token cap) and keeps what
+//   serve's signed answer says it kept (`destructive`: the items that succeeded); a refusal that sent nothing (or
+//   serve's signed refusal) gives them all back, an ambiguous failure after the connection (a 5xx, an unsigned,
+//   cut-off or timed-out answer — the call may have run) keeps them all (P3-8). PR #2 review P2-3: for
+//   prospects_update / contacts_update / outreach_update the reserved items are those that would clear or overwrite
+//   a stored non-empty value, judged on this process's read-only App (`overwriteItems`), and an `export` with
+//   `overwrite: true` that would replace a non-empty file reserves one; serve's count settles them.
 // - Arguments are forwarded as the client sent them (validated and cap-checked here; serve validates again). A
 //   relative `csv_import` path is made absolute against this process's working directory first, so it names the same
 //   file in serve.
@@ -67,7 +70,7 @@ import {
 } from "../agent/rpc.js";
 import type { ErrorBody } from "../agent/schemas.js";
 import type { ToolOutput, ToolSpec } from "../agent/tool.js";
-import { destructiveItems, WRITE_TOOLS } from "../agent/write-tools.js";
+import { destructiveItems, OVERWRITE_TOOLS, overwriteItems, WRITE_TOOLS } from "../agent/write-tools.js";
 import { instanceLockHolder } from "../app/lock.js";
 import { readServerInfo } from "../app/server-info.js";
 import { isServiceError, ServiceError } from "../domain/model/index.js";
@@ -302,8 +305,14 @@ export class Router {
     target: RouteTarget,
     busy: unknown,
   ): Promise<ToolOutput<unknown> | NeedsConsent | Forwarded> {
-    // D067: this process's destructive cap first (a refusal sends nothing); serve applies its per-token cap
-    const n = destructiveItems(spec.name, raw);
+    // D067: this process's destructive cap first (a refusal sends nothing); serve applies its per-token cap. PR #2
+    // review P2-3: edit items that would clear or overwrite a stored value (and an export replacing a file) count
+    // too — judged here on a read-only App over the shared data, the same upper bound serve's core reserves, and
+    // settled to what serve's signed answer says it kept (`destructive`)
+    const edits = OVERWRITE_TOOLS.has(spec.name)
+      ? await ctx.access.read((app) => overwriteItems(app, spec.name, args))
+      : 0;
+    const n = destructiveItems(spec.name, raw) + edits;
     let reservation = n > 0 ? this.#shell.limits.reserveDestructive(n) : null;
     let kept = 0;
     try {
@@ -328,7 +337,8 @@ export class Router {
         reservation = null;
         return await spec.run(args as never, ctx);
       }
-      kept = keptItems(res.envelope);
+      // P2-3: serve's count of what it kept (an older peer without it: the items that succeeded); never above n
+      kept = res.destructive ?? keptItems(res.envelope);
       return this.#forwarded(spec, res, target, ctx, null, null);
     } finally {
       reservation?.settle(kept);

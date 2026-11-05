@@ -213,7 +213,8 @@ agent ─stdio─► mcp/server.ts (call-rate cap, batch cap, zod) ─► mcp/ro
   re-validates, recomputes the plan on its own config and runs the drift check (`conflict`, nothing sent), and runs
   the execute phase in `allow` mode. The token is put back only when nothing was sent (no connection, a failed
   hello, a cancel during the hello — D080) or when `serve`'s signed answer says `planSpent: false` (every refusal
-  before execution says so, D073); a 5xx, an unsigned or a cut-off answer keeps it spent.
+  before execution says so, D073, and so does an operation refused at start — PR #2 review P2-7: the core gives
+  `serve`'s one-call plan back with `AgentPlans.restore`); a 5xx, an unsigned or a cut-off answer keeps it spent.
 - **Operations** a routed call starts run in `serve`'s OperationManager, so the web app shows them; the MCP table
   keeps them as remote handles, and `operation_get` / `operation_cancel` are forwarded (progress comes back in the
   answer, no SSE). A handle whose `serve` is gone answers `not_found` ("the server that ran this operation has
@@ -223,7 +224,9 @@ agent ─stdio─► mcp/server.ts (call-rate cap, batch cap, zod) ─► mcp/ro
 - **Limits:** the MCP process counts the call and reserves destructive items in its own caps first; `serve` applies
   its own per-token caps with the same limits, so two MCP clients cannot double the budget. A failure after the
   connection keeps the reserved items (they may have been destroyed in `serve`, D080); nothing sent or a signed
-  refusal gives them back.
+  refusal gives them back. The edit tools and an export overwrite (PR #2 review P2-3, D078) reserve an upper bound
+  judged on the MCP process's read-only App (`overwriteItems`, the core's rule); `serve`'s answer reports what its
+  core kept (`destructive`) and the MCP side settles to it.
 - **Failures:** a forward that never connected (or whose hello failed) is retried once locally; a failure after the
   call was sent is an `internal` error naming `serve`'s pid, never a local re-run (the call may have run there).
 

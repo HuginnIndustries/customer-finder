@@ -99,6 +99,10 @@ versions follow [Semantic Versioning](https://semver.org/).
   - An egress operation the app refuses at start (no AI provider, a busy lock) no longer spends its plan token.
   - `records_promote` through MCP marks the prospect as agent-created.
   - The README and spec now describe the lock and the operation-table bounds correctly.
+- The PR #2 review fixes also hold for agent calls routed to `serve` (A06): `serve` checks `csv_import` paths against
+  `mcp.importDirs` and marks the rows the agent edits; clearing or replacing a value and overwriting an export count
+  against both the MCP server's and `serve`'s destructive caps (`serve`'s answer reports the count it kept); an
+  egress operation `serve` refuses at start no longer spends the plan token.
 
 ### Security
 

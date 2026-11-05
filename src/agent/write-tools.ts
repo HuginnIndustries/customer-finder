@@ -108,13 +108,34 @@ function overwrote(
   return Object.entries(given).some(([k, v]) => v !== undefined && filled(before[k]) && after[k] !== before[k]);
 }
 
+type StoredRow = Readonly<Record<string, unknown>> | null;
+
+/** P2-3: the stored row each edit tool's item changes (the batch reservation, and `overwriteItems` for the route). */
+const PROSPECT_EDITS: Overwrites<{ id: number; fields: Readonly<Record<string, unknown>> }> = {
+  row: (app, it) => app.store.repos.prospects.get(it.id, { includeTrashed: true }) as StoredRow,
+  given: (it) => it.fields,
+};
+const CONTACT_EDITS: Overwrites<{ contactId: number }> = {
+  row: (app, it) => app.store.repos.contacts.get(it.contactId) as StoredRow,
+  given: ({ contactId: _c, ...patch }) => patch,
+};
+const OUTREACH_EDITS: Overwrites<{ outreachId: number }> = {
+  row: (app, it) => app.store.repos.outreach.get(it.outreachId) as StoredRow,
+  given: ({ outreachId: _o, ...patch }) => patch,
+};
+const EDITS: ReadonlyMap<string, Overwrites<never>> = new Map<string, Overwrites<never>>([
+  ["prospects_update", PROSPECT_EDITS],
+  ["contacts_update", CONTACT_EDITS],
+  ["outreach_update", OUTREACH_EDITS],
+]);
+
 interface BatchOptions<T, V> {
   /** `write` (default): the write access; `read`: a read-only App (dry runs). */
   access?: "write" | "read";
   /** Counts every item against the rolling destructive cap (§11 T4). */
   destructive?: boolean;
   /** Counts the items that clear or overwrite a stored non-empty value (PR #2 review P2-3). */
-  overwrites?: Overwrites<T>;
+  overwrites?: Overwrites<NoInfer<T>>;
   /** One item: its own service call (and transaction). A throw is that item's error. */
   each(app: App, item: T): V;
   attribution?(app: App, values: readonly V[]): Attribution[];
@@ -304,11 +325,7 @@ const prospectsUpdate = tool({
   untrusted: withBatchErrors(under("/results/*/value/prospect", SUMMARY_TEXT)),
   run: (a, ctx) =>
     batch(ctx, a.items, {
-      overwrites: {
-        row: (app, it) =>
-          app.store.repos.prospects.get(it.id, { includeTrashed: true }) as Record<string, unknown> | null,
-        given: (it) => it.fields,
-      },
+      overwrites: PROSPECT_EDITS,
       each: (app, it) => {
         const before = app.store.repos.prospects.get(it.id, { includeTrashed: true });
         const p = app.pipeline.patch(it.id, it.fields, {
@@ -441,10 +458,7 @@ const contactsUpdate = tool({
   untrusted: withBatchErrors(CONTACT_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
-      overwrites: {
-        row: (app, it) => app.store.repos.contacts.get(it.contactId) as Record<string, unknown> | null,
-        given: ({ contactId: _c, ...patch }) => patch,
-      },
+      overwrites: CONTACT_EDITS,
       each: (app, it) => {
         const { contactId, ...patch } = it;
         return contactRow(app.contacts.update(contactId, patch, { editor: ctx.editor }));
@@ -566,10 +580,7 @@ const outreachUpdate = tool({
   untrusted: withBatchErrors(OUTREACH_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
-      overwrites: {
-        row: (app, it) => app.store.repos.outreach.get(it.outreachId) as Record<string, unknown> | null,
-        given: ({ outreachId: _o, ...patch }) => patch,
-      },
+      overwrites: OUTREACH_EDITS,
       each: (app, it) => {
         const { outreachId, ...patch } = it;
         return outreachRow(app.outreach.update(outreachId, patch, { editor: ctx.editor }));
@@ -1012,9 +1023,10 @@ const operationCancel = tool({
 // ---------------------------------------------------------------- destructive items (§11 T4)
 
 /**
- * A06 §5 (D067): how many items of a call count against the rolling destructive cap — what the tool's batch reserves
- * (trash, merge without `dryRun`, contacts_remove, notes_replace; every other tool 0). The MCP process reserves them
- * in its own limits before it forwards a call to `serve` (whose core then reserves them in its per-token limits).
+ * A06 §5 (D067): how many items of a call count against the rolling destructive cap from its arguments alone — what
+ * the tool's batch reserves (trash, merge without `dryRun`, contacts_remove, notes_replace; every other tool 0; the
+ * edit tools and export depend on the stored data: `overwriteItems`). The MCP process reserves them in its own limits
+ * before it forwards a call to `serve` (whose core then reserves them in its per-token limits).
  */
 export function destructiveItems(tool: string, args: unknown): number {
   const a = (args ?? {}) as Record<string, unknown>;
@@ -1031,6 +1043,28 @@ export function destructiveItems(tool: string, args: unknown): number {
     default:
       return 0;
   }
+}
+
+/** PR #2 review P2-3: the tools whose destructive items depend on the stored data (`overwriteItems`). */
+export const OVERWRITE_TOOLS: ReadonlySet<string> = new Set([...EDITS.keys(), "export"]);
+
+/**
+ * PR #2 review P2-3 over the agent route (A06 §5, D067): the upper bound a call of an `OVERWRITE_TOOLS` tool reserves
+ * — the items of prospects_update / contacts_update / outreach_update that would clear or overwrite a stored non-empty
+ * value, judged on `app`'s current rows exactly as the tool's batch judges them, or 1 for an `export` with `overwrite:
+ * true` that would replace an existing non-empty file; every other tool 0. The MCP process reserves it in its own
+ * limits on a read-only App over the shared data directory before it forwards the call, and settles it to the count
+ * serve's signed answer reports (`destructive`; serve's core reserves and settles in its per-token limits itself).
+ * `args` are the parsed arguments.
+ */
+export function overwriteItems(app: App, tool: string, args: unknown): number {
+  const a = (args ?? {}) as Record<string, unknown>;
+  if (tool === "export") {
+    return a.overwrite === true && typeof a.filename === "string" && exportReplaces(app.paths.root, a.filename) ? 1 : 0;
+  }
+  const ow = EDITS.get(tool) as Overwrites<unknown> | undefined;
+  if (!ow || !Array.isArray(a.items)) return 0;
+  return (a.items as unknown[]).filter((it) => mayOverwrite(ow.row(app, it), ow.given(it))).length;
 }
 
 // ---------------------------------------------------------------- the catalogue
