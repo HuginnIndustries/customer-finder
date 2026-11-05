@@ -1,10 +1,12 @@
-// A05 spec-M51 mcp/plan — the `plan` read tool (§7.1, §7.4, §8.1; D052): what each of the five egress actions would
-// send, to which host, how often — computed locally from the config in force and the request, without any network
-// call (T-MCP-13). `discover` (sources mode only) is the CLI's plan (`DiscoveryService.plan`, spec-R050 / R279); the
-// other four come from the pure planner builders (domain/planner `geocodePlan` … `osmImportPlan`).
+// A06 D066 agent/plan — plan computation (A05 §7.1, §7.2, §7.4, §8.1; D052; moved from mcp/plan and mcp/tokens in
+// MS22a): what each of the five egress actions would send, to which host, how often — computed locally from the config
+// in force and the request, without any network call (T-MCP-13). `discover` (sources mode only) is the CLI's plan
+// (`DiscoveryService.plan`, spec-R050 / R279); the other four come from the pure planner builders (domain/planner
+// `geocodePlan` … `osmImportPlan`).
 // MS21d (spec-R268): `computePlan` also returns the normalised request the egress tool will run and the fingerprint of
-// the opt-ins and endpoints in force; the `plan` tool stores both behind a plan token (tokens.ts), and the egress
-// tools call `computePlan` again at execution for the drift check.
+// the opt-ins and endpoints in force; the `plan` tool stores both behind a plan token (the host's `AgentPlans`: the
+// MCP shell's plan-token store), and the egress tools call `computePlan` again at execution for the drift check
+// (`planDrift`).
 // Review R1 / R17: the fingerprint also covers everything else that changes what is sent — `network.contact` (the
 // User-Agent), `fetch.maxRedirects`, and for contacts_find the exact website URL, the prospect's name and location
 // (sent to the search provider and the AI), where the website came from and the business profile (sent to the AI).
@@ -34,6 +36,10 @@ import type { DiscoveryRequest } from "../services/discovery/index.js";
 import { providerHosts } from "../services/discovery/index.js";
 import { GeocodeService } from "../services/geocode/index.js";
 import { IdSchema, type PlanSchema, ResolvedLocationSchema, typeCoverage } from "./schemas.js";
+
+/** §7.2: how long a plan token stays valid (the egress tool descriptions promise it; the host's store enforces it). */
+export const PLAN_TOKEN_TTL_MS = 600_000;
+export const PLAN_CHANGED_MESSAGE = "The plan changed — plan again";
 
 const typeIds = z.array(z.string().min(1).max(40)).max(50);
 
@@ -103,6 +109,55 @@ export interface PlanComputation {
   plan: Plan;
   request: PlannedRequest;
   fingerprint: string;
+}
+
+export type PlanAction = Plan["action"];
+
+/** What a token binds (§7.2): the planned request, the plan the agent saw and the config fingerprint behind it. */
+export interface PlanRecord {
+  action: PlanAction;
+  /** The `plan` arguments (normalised): recomputed at execution for the drift check. */
+  input: PlanInput;
+  /** The request the egress tool runs. */
+  request: PlannedRequest;
+  /** The plan as `plan` returned it (without the token). */
+  plan: Plan;
+  /** The opt-ins and endpoints in force at plan time (`planFingerprint`). */
+  fingerprint: string;
+  /**
+   * §7.3 second consent round: a follow-up token for the confirmed re-run of a dataset / OSM import whose download is
+   * above `datasets.maxDownloadBytes`. Its consent message is `followUp.message`; the run passes `confirm: true`.
+   */
+  followUp?: { message: string };
+}
+
+export interface PlanTokenEntry extends PlanRecord {
+  token: string;
+  /** Host-clock ms. */
+  expiresAt: number;
+  /** Mint order (eviction of the oldest). */
+  seq: number;
+}
+
+/**
+ * The host's plan handles (§7.2; the MCP shell's `PlanTokenStore`): single use, bound to their tool. `peek` / `take`
+ * of an unknown, used, expired or foreign handle throw `not_found` "plan again".
+ */
+export interface AgentPlans {
+  /** Mints a handle for `rec` (bound to `rec.action`). */
+  issue(rec: PlanRecord): { planToken: string; expiresAt: string };
+  /** The live entry of `token` for `tool`, without consuming it. */
+  peek(token: string, tool: PlanAction): PlanTokenEntry;
+  /** Single use: removes and returns the entry when execution starts. */
+  take(token: string, tool: PlanAction): PlanTokenEntry;
+  /**
+   * PR #2 review P2-7: puts a taken entry back when its operation was refused at start before anything was sent (no
+   * AI provider, a busy per-kind lock, …) — the handle stays valid until its own expiry. serve: the call's plan is
+   * then reported unused (`planSpent: false`, D073), so the MCP process restores its token too.
+   */
+  restore(entry: PlanTokenEntry): void;
+  /** Drops a handle (declined consent, a drifted plan). Idempotent. */
+  discard(token: string): void;
 }
 
 /** The egress mode as the plan reports it (§7.3). */
@@ -293,4 +348,75 @@ export function computePlan(app: App, input: PlanInput, egress: EgressMode): Pla
       };
     }
   }
+}
+
+/**
+ * §7.2 drift check: why the recomputed plan `now` is not covered by the consented plan `was` (null = covered). A new
+ * host, a larger (or no longer bounded) request cap on a host, a larger estimate field or a changed opt-in / endpoint
+ * fingerprint is drift; fewer or smaller destinations are not.
+ */
+export function planDrift(
+  was: { plan: Plan; fingerprint: string },
+  now: { plan: Plan; fingerprint: string },
+): string | null {
+  const before = new Map(was.plan.destinations.map((d) => [d.host, d] as const));
+  for (const d of now.plan.destinations) {
+    const old = before.get(d.host);
+    if (!old) return `a new destination: ${d.host}`;
+    const cap = old.maxRequests;
+    if (cap !== null && (d.maxRequests === null || d.maxRequests > cap)) return `more requests to ${d.host}`;
+    // review R1: what a host receives is part of the consent (a same-host URL swap is drift)
+    const sent = new Set(old.sends ?? []);
+    const added = (d.sends ?? []).find((x) => !sent.has(x));
+    if (added !== undefined) return `${d.host} would receive something else: ${added}`;
+  }
+  for (const [k, v] of Object.entries(now.plan.estimate) as [keyof Plan["estimate"], number][]) {
+    if (v > was.plan.estimate[k]) return `the estimate grew (${k})`;
+  }
+  if (was.fingerprint !== now.fingerprint) return fingerprintDrift(was.fingerprint, now.fingerprint);
+  return null;
+}
+
+/** Fingerprint sections (`planFingerprint`) and what their change means to the human who consented. */
+const SECTION_DRIFT: Readonly<Record<string, string>> = {
+  contact: "network.contact changed (it is sent in the User-Agent)",
+  redirects: "fetch.maxRedirects changed",
+};
+const SUBJECT_DRIFT: Readonly<Record<string, string>> = {
+  website: "the prospect's website changed",
+  name: "the prospect's name changed (it is sent)",
+  location: "the prospect's location changed (it is sent)",
+  agent: "where the prospect's website came from changed",
+  profile: "the business profile changed (it is sent to the AI provider)",
+};
+const ENDPOINT_DRIFT = "a source opt-in or a configured endpoint changed";
+
+function parseObject(s: string): Record<string, unknown> | null {
+  try {
+    const v: unknown = JSON.parse(s);
+    return v !== null && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, unknown>) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Names the first fingerprint section that differs (review R17); an unreadable fingerprint is an endpoint change. */
+function fingerprintDrift(was: string, now: string): string {
+  const a = parseObject(was);
+  const b = parseObject(now);
+  if (!a || !b) return ENDPOINT_DRIFT;
+  const same = (x: unknown, y: unknown) => JSON.stringify(x) === JSON.stringify(y);
+  for (const k of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    if (same(a[k], b[k])) continue;
+    if (k === "subject") {
+      const sa = (a[k] ?? {}) as Record<string, unknown>;
+      const sb = (b[k] ?? {}) as Record<string, unknown>;
+      for (const f of new Set([...Object.keys(sa), ...Object.keys(sb)])) {
+        if (!same(sa[f], sb[f])) return SUBJECT_DRIFT[f] ?? "what the run sends changed";
+      }
+      return "what the run sends changed";
+    }
+    return SECTION_DRIFT[k] ?? ENDPOINT_DRIFT;
+  }
+  return ENDPOINT_DRIFT;
 }

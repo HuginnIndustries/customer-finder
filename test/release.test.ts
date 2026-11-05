@@ -3,7 +3,8 @@
 // T-REL-03 (docs/privacy.md documents every egress class and destination: spec-R120 classes, every networked row of
 // the `sources` seed, the fixed hosts, the default configured endpoints and every offered AI provider host; A05 ext.:
 // the "MCP clients (AI agents)" section — stdio, no listener, the five egress tools, the client's model provider,
-// `--egress` — and the README's agent setup), and the packaging metadata (bin, engines, files). T-REL-02 (clean install of the packed tarball) needs the registry and
+// `--egress` — and the README's agent setup; A06 ext.: the agent route subsection — 127.0.0.1 only, the token in
+// `server.json` (0600), same-user trust, the D071 handshake — and the README's handshake sentence), and the packaging metadata (bin, engines, files). T-REL-02 (clean install of the packed tarball) needs the registry and
 // runs as `scripts/install-check.mjs` (CI job `install-check`, BUILD-LOG §MS16) — tests never touch the internet.
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
@@ -12,10 +13,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { DATASET_HOSTS } from "../src/adapters/datasets/index.js";
 import { FETCH_REFUSING_PROVIDERS } from "../src/adapters/llm-pi/index.js";
 import { SEARCH_ORIGINS } from "../src/adapters/search/index.js";
+import { EGRESS_TOOLS } from "../src/agent/egress-tools.js";
+import { READ_TOOLS } from "../src/agent/read-tools.js";
+import { WRITE_TOOLS } from "../src/agent/write-tools.js";
 import { LLM_PROVIDERS } from "../src/domain/model/index.js";
-import { EGRESS_TOOLS } from "../src/mcp/egress-tools.js";
-import { READ_TOOLS } from "../src/mcp/tools.js";
-import { WRITE_TOOLS } from "../src/mcp/write-tools.js";
 import { DEFAULT_CONFIG, PUBLIC_OVERPASS_HOST } from "../src/services/settings/index.js";
 import { type StagedPackage, stagePackage } from "./testkit/build-package.js";
 import { tempDb } from "./testkit/temp-db.js";
@@ -225,5 +226,38 @@ describe("MS16 release hardening", () => {
     expect(readme).toContain("customer-finder serve");
     for (const t of [...READ_TOOLS, ...WRITE_TOOLS, ...EGRESS_TOOLS]) expect(readme, t.name).toContain(`\`${t.name}\``);
     expect(readme).toContain("docs/privacy.md#mcp-clients-ai-agents");
+  });
+
+  it("T-REL-03 (A06 ext.) privacy.md documents the agent route: 127.0.0.1 only, the token in server.json (0600), same-user trust, the handshake", () => {
+    const doc = readFileSync(path.join(ROOT, "docs/privacy.md"), "utf8");
+    const heading = /^### The local agent route \(while `serve` runs\)$/m;
+    const m = heading.exec(doc);
+    expect(m, String(heading)).not.toBeNull();
+    const rest = doc.slice((m?.index ?? 0) + (m?.[0].length ?? 0));
+    const end = rest.search(/^#{2,3} /m);
+    const route = (end < 0 ? rest : rest.slice(0, end)).toLowerCase();
+    for (const s of [
+      "`127.0.0.1`",
+      "`post /api/v1/agent/call`",
+      "no new egress",
+      "`server.json`",
+      "`0600`",
+      "`0700`",
+      "same-user trust",
+      // review S1 / D071: serve proves it holds the token before anything is sent, and signs its answers
+      "handshake",
+      "`post /api/v1/agent/hello`",
+      "signed",
+      "neither the token nor",
+    ])
+      expect(route, s).toContain(s);
+    // the claim the review found false (a crash leftover was trusted while its pid looked alive) is gone
+    expect(route).not.toContain("a file left behind by a crash is ignored");
+    // README: the agent section says the same in one plain sentence
+    const readme = readFileSync(path.join(ROOT, "README.md"), "utf8");
+    const r = /^## Use it from an AI agent \(MCP\)$/m.exec(readme);
+    expect(r).not.toBeNull();
+    const agent = readme.slice(r?.index ?? 0);
+    expect(agent.slice(0, agent.slice(3).search(/^## /m) + 3).toLowerCase()).toContain("handshake");
   });
 });

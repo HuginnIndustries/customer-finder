@@ -57,27 +57,95 @@ async function discardRest(reader: ReadableStreamDefaultReader<Uint8Array>, alre
 }
 
 /** A declared Content-Length above `limit`: refused without keeping anything (bounded drain first, see above). */
-async function refuseDeclared(c: Context, limit: number): Promise<never> {
+async function refuseDeclared(c: Context, limit: number, drain: boolean): Promise<never> {
   const body = c.req.raw.body;
-  if (body) await discardRest(body.getReader(), 0);
+  if (body && drain) await discardRest(body.getReader(), 0);
   throw tooLarge(limit);
 }
 
-async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
+/**
+ * Reading options. `drain: false` (the agent route, PR #3 review P3-4): a body over the cap is cut off where it
+ * crossed the cap — nothing more is read, and the caller's answer closes the connection — instead of the bounded
+ * lingering drain above (which reads up to DRAIN_LIMIT more so a browser sees its 413). `idleMs` / `totalMs` (the
+ * agent route, PR #3 final review R3-3, D082): no byte for `idleMs`, or the body not complete `totalMs` after the read
+ * began, stops the read (the reader is released, nothing more is read) with a 408 `request_timeout`; the caller's
+ * answer closes the connection.
+ */
+export interface ReadOptions {
+  drain?: boolean;
+  idleMs?: number;
+  totalMs?: number;
+}
+
+/** R3-3: the 408 of a body read that stalled (`idle`) or ran past its deadline (`total`). */
+export function bodyTimeout(which: "idle" | "total", ms: number): HttpError {
+  return new HttpError(
+    408,
+    "request_timeout",
+    which === "idle"
+      ? `No body data for ${ms} ms — the request was dropped`
+      : `The body did not arrive within ${ms} ms — the request was dropped`,
+  );
+}
+
+const TIMED_OUT = Symbol("timed out");
+
+/**
+ * R3-3: `reader.read()` bounded by the idle timeout and the overall deadline of the read (either absent = unbounded).
+ * On a timeout the reader's lock is released (its pending read is rejected; nothing more is read) and the 408 thrown.
+ * An expired timer decides only after the event loop has polled for I/O once more (`setImmediate`): when the loop was
+ * blocked past the timeout (a long synchronous step elsewhere in the process), bytes that arrived meanwhile are read
+ * first instead of the body being judged stalled.
+ */
+function boundedReader(
+  reader: ReadableStreamDefaultReader<Uint8Array>,
+  opts: ReadOptions,
+): () => Promise<Awaited<ReturnType<typeof reader.read>>> {
+  const { idleMs, totalMs } = opts;
+  const deadline = totalMs === undefined ? null : Date.now() + totalMs;
+  return async () => {
+    const left = deadline === null ? Number.POSITIVE_INFINITY : deadline - Date.now();
+    // past the deadline nothing more is read, even when bytes are waiting
+    if (left <= 0) {
+      reader.releaseLock();
+      throw bodyTimeout("total", totalMs as number);
+    }
+    const wait = Math.min(idleMs ?? Number.POSITIVE_INFINITY, left);
+    if (wait === Number.POSITIVE_INFINITY) return reader.read();
+    const which = idleMs !== undefined && idleMs <= left ? "idle" : "total";
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeout = new Promise<typeof TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => setImmediate(() => resolve(TIMED_OUT)), wait);
+    });
+    try {
+      const r = await Promise.race([reader.read(), timeout]);
+      if (r !== TIMED_OUT) return r;
+    } finally {
+      clearTimeout(timer);
+    }
+    reader.releaseLock();
+    throw bodyTimeout(which, which === "idle" ? (idleMs as number) : (totalMs as number));
+  };
+}
+
+async function readCapped(c: Context, limit: number, opts: ReadOptions = {}): Promise<Uint8Array> {
+  const drain = opts.drain ?? true;
   const len = c.req.header("content-length");
-  if (len !== undefined && Number(len) > limit) await refuseDeclared(c, limit);
+  if (len !== undefined && Number(len) > limit) await refuseDeclared(c, limit, drain);
   const body = c.req.raw.body;
   if (!body) return new Uint8Array();
   const chunks: Uint8Array[] = [];
   let total = 0;
   const reader = body.getReader();
+  const read = boundedReader(reader, opts);
   for (;;) {
-    const { done, value } = await reader.read();
+    const { done, value } = await read();
     if (done) break;
     total += value.byteLength;
     if (total > limit) {
       chunks.length = 0; // nothing beyond the cap is kept
-      await discardRest(reader, total);
+      if (drain) await discardRest(reader, total);
+      else reader.releaseLock();
       throw tooLarge(limit);
     }
     chunks.push(value);
@@ -91,9 +159,46 @@ async function readCapped(c: Context, limit: number): Promise<Uint8Array> {
   return out;
 }
 
-/** Parses and validates a JSON body; an absent body is `{}`. */
-export async function readJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> {
-  const bytes = await readCapped(c, JSON_LIMIT);
+/**
+ * P3-3: reads a body up to `limit` bytes and keeps none of it (a refused agent call whose answer must still arrive
+ * cleanly: its body is consumed, so closing the connection resets nothing). Stops at the cap and — R3-3, with
+ * `opts.idleMs` / `opts.totalMs` — when the body stalls or runs past its deadline (the reader is released; the
+ * caller's answer then goes out and closes the connection).
+ */
+export async function discardBody(
+  c: Context,
+  limit: number,
+  opts: Pick<ReadOptions, "idleMs" | "totalMs"> = {},
+): Promise<void> {
+  const body = c.req.raw.body;
+  if (!body) return;
+  const reader = body.getReader();
+  const read = boundedReader(reader, opts);
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await read();
+      if (done) return;
+      total += value.byteLength;
+      if (total > limit) break;
+    }
+  } catch {
+    return;
+  }
+  reader.releaseLock();
+}
+
+/**
+ * Parses and validates a JSON body; an absent body is `{}`. `limit`: the byte cap (default 1 MiB, spec-R156);
+ * `opts.drain`: see ReadOptions.
+ */
+export async function readJson<T>(
+  c: Context,
+  schema: z.ZodType<T>,
+  limit = JSON_LIMIT,
+  opts: ReadOptions = {},
+): Promise<T> {
+  const bytes = await readCapped(c, limit, opts);
   let raw: unknown = {};
   if (bytes.byteLength > 0) {
     try {
@@ -117,7 +222,7 @@ export async function readJson<T>(c: Context, schema: z.ZodType<T>): Promise<T> 
 /** Streams an upload into `dir` (mode 0600) with the 50 MiB cap; returns the file path and size. */
 export async function streamUpload(c: Context, dir: string): Promise<{ path: string; bytes: number }> {
   const len = c.req.header("content-length");
-  if (len !== undefined && Number(len) > CSV_LIMIT) await refuseDeclared(c, CSV_LIMIT);
+  if (len !== undefined && Number(len) > CSV_LIMIT) await refuseDeclared(c, CSV_LIMIT, true);
   const file = path.join(dir, `${randomUUID()}.csv`);
   const out = createWriteStream(file, { mode: 0o600, flags: "wx" });
   let writeError: Error | null = null;

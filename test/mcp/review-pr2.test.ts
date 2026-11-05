@@ -17,9 +17,9 @@
 import { mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import { consentLine } from "../../src/agent/egress-tools.js";
+import { isWithin } from "../../src/agent/files.js";
 import type { App } from "../../src/app/container.js";
-import { consentLine } from "../../src/mcp/egress-tools.js";
-import { isWithin } from "../../src/mcp/files.js";
 import { MAX_FINISHED, MAX_RUNNING_OPERATIONS } from "../../src/mcp/operations.js";
 import { FakeClock } from "../testkit/fake-clock.js";
 import { McpHarness, seedPipeline, stubNominatim, type ToolCall } from "../testkit/mcp.js";

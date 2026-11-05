@@ -136,6 +136,105 @@ describe("architecture (MS0)", () => {
     ).toEqual([]);
   });
 
+  it("T-ARCH-01 (A06 D066) the agent ring: app / services / domain / ports types; zod; node:fs/path/crypto; no shell", () => {
+    const plant = (p: string, source: string) => checkRings([{ path: p, source }]).map((v) => v.rule);
+    const agent = "src/agent/write-tools.ts";
+    expect(plant(agent, 'import { a } from "../adapters/sqlite/db.js";')).toEqual(["agent must not import adapters"]);
+    expect(plant(agent, 'import { a } from "../mcp/shell.js";')).toEqual(["agent must not import mcp"]);
+    expect(plant(agent, 'import { a } from "../server/app.js";')).toEqual(["agent must not import server"]);
+    expect(plant(agent, 'import { a } from "../server/routes/agent.js";')).toEqual(["agent must not import server"]);
+    expect(plant(agent, 'import { a } from "../cli/output.js";')).toEqual(["agent must not import cli"]);
+    expect(plant(agent, 'import { a } from "../../web/src/main.js";')).toEqual(["agent must not import web"]);
+    expect(plant(agent, 'import { Store } from "../ports/store.js";')).toEqual([
+      "agent may import ports types only (use `import type`)",
+    ]);
+    // never the SDK (any subpath), the client, another package
+    for (const sdk of ["@modelcontextprotocol/server", "@modelcontextprotocol/server/stdio"]) {
+      expect(plant(agent, `import type { X } from "${sdk}";`)).toEqual([
+        "agent may not import @modelcontextprotocol/server",
+      ]);
+    }
+    expect(plant(agent, 'import { Client } from "@modelcontextprotocol/client";')).toEqual([
+      "agent may not import @modelcontextprotocol/client",
+    ]);
+    expect(plant(agent, 'import { Hono } from "hono";')).toEqual(["agent may not import hono"]);
+    expect(plant(agent, 'import { fetch } from "undici";')).toEqual(["agent may not import undici"]);
+    // built-ins: node:fs / node:path / node:crypto only (no network, no process or code loading)
+    for (const b of ["node:net", "node:http", "node:child_process", "node:worker_threads", "node:fs/promises", "os"]) {
+      expect(plant(agent, `import x from "${b}";`)).toEqual([
+        `agent may import only node:fs, node:path and node:crypto among built-ins (got ${b})`,
+      ]);
+    }
+    // a module load the static check cannot follow
+    expect(plant(agent, "const name = 'node:' + 'net';\nconst m = await import(name);")).toEqual([
+      "agent must not load modules dynamically (import(<non-literal>))",
+    ]);
+    // permitted forms stay quiet
+    expect(
+      plant(
+        agent,
+        [
+          'import { z } from "zod";',
+          'import { createHash } from "node:crypto";',
+          'import { statSync } from "node:fs";',
+          'import path from "node:path";',
+          'import type { App } from "../app/container.js";',
+          'import { prospectLock } from "../services/operations/index.js";',
+          'import { ServiceError } from "../domain/model/index.js";',
+          'import type { ProspectRow } from "../ports/store.js";',
+          'import { tool } from "./tool.js";',
+        ].join("\n"),
+      ),
+    ).toEqual([]);
+  });
+
+  it("T-ARCH-01 (A06 D066) who imports agent: mcp and src/server/routes/agent.ts only", () => {
+    const plant = (p: string, source: string) => checkRings([{ path: p, source }]).map((v) => v.rule);
+    expect(plant("src/cli/commands/mcp.ts", 'import { catalogue } from "../../agent/catalogue.js";')).toEqual([
+      "cli must not import agent (only src/server/routes/agent.ts may)",
+    ]);
+    expect(plant("src/server/app.ts", 'import { catalogue } from "../agent/catalogue.js";')).toEqual([
+      "server must not import agent (only src/server/routes/agent.ts may)",
+    ]);
+    expect(plant("src/server/routes/pipeline.ts", 'import type { ToolSpec } from "../../agent/tool.js";')).toEqual([
+      "server must not import agent (only src/server/routes/agent.ts may)",
+    ]);
+    expect(plant("src/app/container.ts", 'import { catalogue } from "../agent/catalogue.js";')).toEqual([
+      "app must not import agent",
+    ]);
+    expect(plant("src/services/pipeline/index.ts", 'import { a } from "../../agent/plan.js";')[0]).toMatch(
+      /services may import only/,
+    );
+    expect(plant("src/domain/model/index.ts", 'import { a } from "../../agent/plan.js";')[0]).toMatch(
+      /domain may import only domain/,
+    );
+    expect(plant("src/adapters/sqlite/db.ts", 'import { a } from "../../agent/plan.js";')[0]).toMatch(
+      /adapters may import only/,
+    );
+    expect(plant("web/src/main.tsx", 'import { a } from "../../src/agent/plan.js";')[0]).toMatch(/api-types/);
+    // the shells still never import each other: the agent route may not reach mcp, nor mcp the route
+    expect(plant("src/server/routes/agent.ts", 'import { a } from "../../mcp/consent.js";')).toEqual([
+      "server must not import mcp",
+    ]);
+    expect(plant("src/mcp/tools.ts", 'import { a } from "../server/routes/agent.js";')).toEqual([
+      "mcp must not import server",
+    ]);
+    // permitted: the MCP shell and the agent route
+    expect(
+      checkRings([
+        {
+          path: "src/mcp/server.ts",
+          source:
+            'import { catalogue } from "../agent/catalogue.js";\nimport type { AgentContext } from "../agent/context.js";',
+        },
+        {
+          path: "src/server/routes/agent.ts",
+          source: 'import { catalogue } from "../../agent/catalogue.js";\nimport { Hono } from "hono";',
+        },
+      ]),
+    ).toEqual([]);
+  });
+
   it("T-ARCH-01 (A02 F5) loader bypasses are caught: backtick import(), require, createRequire, process built-ins", () => {
     const plant = (p: string, source: string) => checkRings([{ path: p, source }]).map((v) => v.rule);
     const svc = "src/services/export/x.ts";

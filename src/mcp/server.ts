@@ -4,19 +4,24 @@
 // - `serverInfo {name: "customer-finder", version}`; capabilities: `tools` only, `listChanged: false` (the list is
 //   static for the process); no sampling, roots or logging capability;
 // - `tools/list` in the fixed §8 order with `ttlMs: 3_600_000`, `cacheScope: "private"` (2026-07-28 cache hints);
+// - the tools are the agent catalogue (agent/catalogue, A06 D066) in its order; each call runs the SDK-free core with
+//   the `AgentContext` of mcp/tools;
 // - argument validation inside the handler (the SDK only lists the zod JSON Schema), so a bad argument is a tool
 //   execution error in the §6 envelope, never a JSON-RPC error (V4); an unknown tool stays a JSON-RPC error (SDK);
 // - every result goes through the envelope builder (envelope.ts) and is checked against the tool's own output schema
 //   before it leaves (T-MCP-08); a mismatch becomes `internal` rather than an unvalidated result;
 // - (MS21c) before anything else a call passes the rolling call-rate limit (§11 T10) and, for a batch tool, its
 //   per-call cap (§8.2): either refusal is a whole-call `validation` error that opens nothing;
-// - (MS21d) the five egress tools follow the write tools unless `--egress off` (§7.3); a tool may answer with an MRTR
-//   `InputRequiredResult` (the consent elicitation), passed through unwrapped — the SDK's legacy shim (kept on) turns it
-//   into `elicitation/create` on 2025-era connections; every McpServer verifies a round's `requestState` with the
-//   shell's HMAC codec (`ServerOptions.requestState.verify`: tampered / expired → JSON-RPC -32602); the client's form
-//   elicitation capability is read per request on 2026-07-28 (the `_meta` envelope) and from `initialize` on 2025-era
-//   connections — the same views the SDK's own capability gate uses; `notifications/progress` only for a request with
-//   a `progressToken`.
+// - (MS21d) the five egress tools follow the write tools unless `--egress off` (§7.3); a tool may ask for consent
+//   (`NeedsConsent`), sent as an MRTR `InputRequiredResult` (mcp/consent), passed through unwrapped — the SDK's legacy
+//   shim (kept on) turns it into `elicitation/create` on 2025-era connections; every McpServer verifies a round's
+//   `requestState` with the shell's HMAC codec (`ServerOptions.requestState.verify`: tampered / expired → JSON-RPC
+//   -32602); the client's form elicitation capability is read per request on 2026-07-28 (the `_meta` envelope) and
+//   from `initialize` on 2025-era connections — the same views the SDK's own capability gate uses;
+//   `notifications/progress` only for a request with a `progressToken`;
+// - (A06) after the checks above (this process's call-rate cap, the batch cap, the schema) the shell's router runs the
+//   call — locally, or forwarded to a running `serve` (mcp/router); a forwarded call's envelope is wrapped like a
+//   local one and checked against the same output schema.
 import {
   type CallToolResult,
   CLIENT_CAPABILITIES_META_KEY,
@@ -26,15 +31,20 @@ import {
   type ServerContext,
 } from "@modelcontextprotocol/server";
 import type { z } from "zod";
+import { catalogue } from "../agent/catalogue.js";
+import { isNeedsConsent } from "../agent/context.js";
+import { argumentError } from "../agent/envelope.js";
+import { envelopeSchema } from "../agent/schemas.js";
+import { overCap, type ToolSpec } from "../agent/tool.js";
 import type { AppTestHooks } from "../app/container.js";
-import { type EgressMode, ServiceError } from "../domain/model/index.js";
+import type { EgressMode } from "../domain/model/index.js";
 import type { ProgressEvent } from "../services/operations/index.js";
-import { EGRESS_TOOLS } from "./egress-tools.js";
-import { argumentError, errorResult, okResult } from "./envelope.js";
-import { envelopeSchema, listedInput, listedOutput } from "./schemas.js";
+import { consentRound } from "./consent.js";
+import { envelopeResult, errorResult, okResult } from "./envelope.js";
+import { isForwarded } from "./router.js";
+import { listedInput, listedOutput } from "./schemas.js";
 import { McpShell } from "./shell.js";
-import { isAskInput, READ_TOOLS, type RequestContext, type ToolSpec } from "./tools.js";
-import { WRITE_TOOLS } from "./write-tools.js";
+import { agentContext, type RequestContext } from "./tools.js";
 
 export const SERVER_NAME = "customer-finder";
 export const TOOLS_LIST_TTL_MS = 3_600_000;
@@ -59,22 +69,6 @@ export interface McpServerHandle {
   readonly tools: readonly ToolSpec[];
   /** Shutdown: cancels operations, closes every App, releases the lock. */
   close(): Promise<void>;
-}
-
-/**
- * The tools this server lists, in order: the §8.1 read tools, the §8.2 local write tools (MS21c), then the §8.3 egress
- * tools (MS21d) — left out with `--egress off` (§7.3).
- */
-export function catalogue(egress: EgressMode): readonly ToolSpec[] {
-  return [...READ_TOOLS, ...WRITE_TOOLS, ...(egress === "off" ? [] : EGRESS_TOOLS)];
-}
-
-/** §8.2 / §6: more entries than a batch tool's per-call cap → whole-call `validation`, `fields[0].path` = the array. */
-function capError(cap: { path: string; max: number }, got: number): ServiceError {
-  return new ServiceError("validation", `At most ${cap.max} entries per call in ${cap.path} (got ${got})`, {
-    fields: [{ path: cap.path, message: `At most ${cap.max} entries` }],
-    details: { max: cap.max, got },
-  });
 }
 
 /**
@@ -140,34 +134,34 @@ function register(server: McpServer, spec: ToolSpec, shell: McpShell, era: "mode
       } catch (e) {
         return errorResult(spec.name, e, shell.redactor);
       }
-      if (spec.cap) {
-        const list = (args as Record<string, unknown> | null | undefined)?.[spec.cap.path];
-        if (Array.isArray(list) && list.length > spec.cap.max) {
-          return errorResult(spec.name, capError(spec.cap, list.length), shell.redactor);
-        }
-      }
+      // §8.2: a batch tool's per-call cap, before the arguments are parsed
+      const over = overCap(spec, args);
+      if (over) return errorResult(spec.name, over, shell.redactor);
       const parsed = spec.input.safeParse(args ?? {});
       if (!parsed.success) return errorResult(spec.name, argumentError(spec.name, parsed.error), shell.redactor);
       let res: CallToolResult;
       try {
-        const out = await spec.run(parsed.data as z.output<typeof spec.input>, {
-          shell,
-          era,
-          signal: ctx.mcpReq.signal,
-          request: requestContext(server, ctx, era),
-        });
-        // MS21d: an MRTR round (the consent elicitation) goes out as the SDK's InputRequiredResult
-        if (isAskInput(out)) return out.inputRequired;
-        res = okResult(
-          spec.name,
-          {
-            data: out.data,
-            untrusted: out.untrusted ?? spec.untrusted,
-            ...(out.attribution ? { attribution: out.attribution } : {}),
-            ...(out.warnings ? { warnings: out.warnings } : {}),
-          },
-          shell.redactor,
+        // A06: the router runs the call here or forwards it to a running serve
+        const out = await shell.router.run(
+          spec,
+          args ?? {},
+          parsed.data as z.output<typeof spec.input>,
+          agentContext(shell, era, ctx.mcpReq.signal, requestContext(server, ctx, era)),
         );
+        // MS21d: a consent request goes out as an MRTR round (the consent elicitation), the SDK's InputRequiredResult
+        if (isNeedsConsent(out)) return await consentRound(shell, out.needsConsent);
+        if (isForwarded(out)) res = envelopeResult(spec.name, out.forwarded, shell.redactor);
+        else
+          res = okResult(
+            spec.name,
+            {
+              data: out.data,
+              untrusted: out.untrusted ?? spec.untrusted,
+              ...(out.attribution ? { attribution: out.attribution } : {}),
+              ...(out.warnings ? { warnings: out.warnings } : {}),
+            },
+            shell.redactor,
+          );
       } catch (e) {
         return errorResult(spec.name, e, shell.redactor);
       }

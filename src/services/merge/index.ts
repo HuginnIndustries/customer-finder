@@ -8,11 +8,12 @@
 // operation check (`prospectLock`) arrives as the injected `busy` predicate (the container wires it to the
 // OperationManager, which is S0 too and therefore not importable here). Review R5: a folded duplicate contact's notes
 // are appended to the kept contact's (refused beyond 10 000 characters), its `verified` flag carries over only when
-// the kept contact holds the same email / phone, and each fold is listed in the report's warnings. PR #2 review P2-4:
-// a field filled from a prospect an MCP client created (`created_via = agent`) is recorded as agent-written, so the
-// "an agent chose this website" warning of `plan contacts_find` survives the merge (an OSM-derived value keeps its
-// source for the ODbL licence). P2-2: the keeper, the loser and every folded-into contact record the editor's shell
-// in `updated_via`.
+// the kept contact holds the same email / phone (a phone compared by its letters and digits, case-folded — PR #3 final
+// review R3-1, the Q2-1 rule of ContactsService.update), and each fold is listed in the report's warnings. PR #2
+// review P2-4: a field filled from a prospect an MCP client created (`created_via = agent`) is recorded as
+// agent-written, so the "an agent chose this website" warning of `plan contacts_find` survives the merge (an
+// OSM-derived value keeps its source for the ODbL licence). P2-2: the keeper, the loser and every folded-into contact
+// record the editor's shell in `updated_via`.
 import type { FieldEditor } from "../../domain/model/index.js";
 import {
   editorShell,
@@ -21,7 +22,7 @@ import {
   ServiceError,
   type SourcedProspectField,
 } from "../../domain/model/index.js";
-import { appendNoteText, NOTE_MAX } from "../../domain/text/index.js";
+import { appendNoteText, NOTE_MAX, phoneAlphanumerics } from "../../domain/text/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { ContactRow, ProspectRow, Store, UnitOfWork } from "../../ports/store.js";
 
@@ -53,12 +54,13 @@ interface ContactFold {
   verifiedDropped: boolean;
 }
 
-const digitsOf = (s: string) => s.replace(/\D+/g, "");
-
 /**
  * Review R5: a duplicate folded into a keeper contact loses neither its notes (appended, refused beyond 10 000
  * characters like §9.2) nor its `verified` flag — the flag carries over only when every email / phone the duplicate
- * holds is the value the kept contact ends up with (verification attests those values, spec-R075).
+ * holds is the value the kept contact ends up with (verification attests those values, spec-R075). A phone is the
+ * same when its letters and digits are, case-folded (PR #3 final review R3-1, the Q2-1 rule of ContactsService.update):
+ * spacing and punctuation are formatting, but a vanity number's letters are part of it — `1-800-FLOWERS` folded into
+ * `1-800-ATTACKR` (both the digits `1800`) does not carry the flag.
  */
 function foldContact(from: ContactRow, into: ContactRow): ContactFold {
   const filled = CONTACT_FILL.filter((f) => into[f] === null && from[f] !== null && from[f] !== "");
@@ -75,7 +77,8 @@ function foldContact(from: ContactRow, into: ContactRow): ContactFold {
     }
   }
   const sameEmail = from.email === null || (email !== null && email.toLowerCase() === from.email.toLowerCase());
-  const samePhone = from.phone === null || (phone !== null && digitsOf(phone) === digitsOf(from.phone));
+  const samePhone =
+    from.phone === null || (phone !== null && phoneAlphanumerics(phone) === phoneAlphanumerics(from.phone));
   const attests = from.email !== null || from.phone !== null;
   const carry = from.verified && !into.verified && attests && sameEmail && samePhone;
   return { from, into, filled, notes, verified: carry, verifiedDropped: from.verified && !into.verified && !carry };

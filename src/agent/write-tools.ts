@@ -1,4 +1,5 @@
-// A05 spec-M51 mcp/write-tools — the 19 local write tools of §8.2 (MS21c), listed after the read tools in this order:
+// A06 D066 agent/write-tools — the 19 local write tools of A05 §8.2 (MS21c; moved from mcp/write-tools in MS22a),
+// listed after the read tools in this order:
 // prospects_set_status, prospects_create, prospects_update, notes_append, notes_replace, contacts_add,
 // contacts_update, contacts_remove, contacts_set_primary, outreach_save, outreach_update, outreach_mark,
 // prospects_merge, prospects_trash, prospects_restore, records_promote, csv_import, export, operation_cancel.
@@ -6,23 +7,24 @@
 //   `destructiveHint` on notes_replace, contacts_remove, prospects_merge, prospects_trash and (PR #2 review P2-3) on
 //   prospects_update, contacts_update, outreach_update and export, which can clear or overwrite stored values;
 //   `idempotentHint` per §8.2.
-// - **Access** (§4, D051): the shared write slot (lock per call, shared by parallel calls of this process; another
-//   holder → `operation_busy`, exit 4) — except `export` (a read App; it writes a file only), a merge `dryRun` (read
-//   App, like the CLI's `merge --dry-run`), the `csv_import` dry run (read App, like `import csv --dry-run`) and
-//   `operation_cancel` (no App: the shell's operation table).
+// - **Access** (§4, D051): `ctx.access.write` (MCP: the shared write slot — lock per call, shared by parallel calls of
+//   the process; another holder → `operation_busy`, exit 4) — except `export` (a read App; it writes a file only), a
+//   merge `dryRun` (read App, like the CLI's `merge --dry-run`), the `csv_import` dry run (read App, like
+//   `import csv --dry-run`) and `operation_cancel` (no App: the host's operation handles).
 // - **Batches** (§5, D053): `{items: [...]}` (or an id list) up to the §8.2 cap; one service call — its own
 //   transaction — per item; per-item results `{index, ok, value | error}` + `succeeded` / `failed`. Only a failure of
 //   the whole call is `isError`: invalid arguments (any item failing the schema), over the cap, a rolling limit, a busy
 //   lock, an internal error outside the items.
-// - **Agent marking** (§9.1, §9.3): every write passes editor `agent` (field_sources, and `updated_via` on the rows it
-//   edits — PR #2 review P2-2) and createdVia `agent` (rows it creates, records_promote included — P2-8); evidence URLs
-//   per item on prospects_update / prospects_create (§9.6).
+// - **Agent marking** (§9.1, §9.3): every write passes editor `ctx.editor` (`agent`; field_sources, and `updated_via`
+//   on the rows it edits — PR #2 review P2-2) and createdVia `ctx.editor` (rows it creates, records_promote included —
+//   P2-8); evidence URLs per item on prospects_update / prospects_create (§9.6).
 // - **Rolling destructive cap** (§11 T4, D058): trash, merge (not dry runs), contacts_remove and notes_replace reserve
-//   their items in `shell.limits` before the slot is touched; failed items are given back. PR #2 review P2-3: an item
-//   of prospects_update / contacts_update / outreach_update that would clear (null) or overwrite a stored non-empty
-//   value is reserved too — on the write slot's App, from the current rows, before any item is written — and kept only
-//   when it really did (a pure addition, setting an empty field, never counts); an `export` with `overwrite: true`
-//   that replaces an existing non-empty file counts one item.
+//   their items in `ctx.limits` before the write access is touched; failed items are given back. PR #2 review P2-3: an
+//   item of prospects_update / contacts_update / outreach_update that would clear (null) or overwrite a stored
+//   non-empty value is reserved too — on the write access's App, from the current rows, before any item is written —
+//   and kept only when it really did (a pure addition, setting an empty field, never counts); an `export` with
+//   `overwrite: true` that replaces an existing non-empty file counts one item. The host's `ctx.limits` is the MCP
+//   process's per-process cap locally and serve's per-token cap on the agent route (A06 §5, D067).
 // - Results that echo stored rows list their free-text fields in `untrusted` and carry the export's `attribution`.
 import { z } from "zod";
 import type { App } from "../app/container.js";
@@ -32,10 +34,18 @@ import type { ProspectRow } from "../ports/store.js";
 import { type HeaderMapping, validateMapping } from "../services/csv-import/index.js";
 import type { ExportNotice } from "../services/export/index.js";
 import { prospectLock } from "../services/operations/index.js";
+import type { AgentContext, DestructiveReservation } from "./context.js";
 import { BATCH_ERROR_UNTRUSTED, errorBody } from "./envelope.js";
-import { csvImportFile, EXPORT_FILENAME, exportReplaces, writeExportFile } from "./files.js";
-import type { DestructiveReservation } from "./limits.js";
-import { operationOutcome } from "./operations.js";
+import {
+  csvImportContents,
+  csvImportFile,
+  EXPORT_FILENAME,
+  exportReplaces,
+  readCsvImportFile,
+  writeExportFile,
+} from "./files.js";
+import { OPERATION_UNTRUSTED, operationOutcome, UNKNOWN_OPERATION_MESSAGE, WaitMsSchema } from "./operations.js";
+import { CONTACT_TEXT, OUTREACH_TEXT, prospectsAttribution, under } from "./read-tools.js";
 import {
   type Attribution,
   type BatchData,
@@ -57,20 +67,7 @@ import {
   ProspectSummarySchema,
   prospectSummary,
 } from "./schemas.js";
-import {
-  CONTACT_TEXT,
-  OPERATION_UNTRUSTED,
-  OUTREACH_TEXT,
-  prospectsAttribution,
-  type ToolAnnotationFlags,
-  type ToolContext,
-  type ToolOutput,
-  type ToolSpec,
-  tool,
-  UNKNOWN_OPERATION_MESSAGE,
-  under,
-  WaitMsSchema,
-} from "./tools.js";
+import { type ToolAnnotationFlags, type ToolOutput, type ToolSpec, tool } from "./tool.js";
 
 // ---------------------------------------------------------------- annotations (§8.2)
 
@@ -118,25 +115,46 @@ function overwrote(
   return Object.entries(given).some(([k, v]) => v !== undefined && filled(before[k]) && after[k] !== before[k]);
 }
 
+type StoredRow = Readonly<Record<string, unknown>> | null;
+
+/** P2-3: the stored row each edit tool's item changes (the batch reservation, and `overwriteItems` for the route). */
+const PROSPECT_EDITS: Overwrites<{ id: number; fields: Readonly<Record<string, unknown>> }> = {
+  row: (app, it) => app.store.repos.prospects.get(it.id, { includeTrashed: true }) as StoredRow,
+  given: (it) => it.fields,
+};
+const CONTACT_EDITS: Overwrites<{ contactId: number }> = {
+  row: (app, it) => app.store.repos.contacts.get(it.contactId) as StoredRow,
+  given: ({ contactId: _c, ...patch }) => patch,
+};
+const OUTREACH_EDITS: Overwrites<{ outreachId: number }> = {
+  row: (app, it) => app.store.repos.outreach.get(it.outreachId) as StoredRow,
+  given: ({ outreachId: _o, ...patch }) => patch,
+};
+const EDITS: ReadonlyMap<string, Overwrites<never>> = new Map<string, Overwrites<never>>([
+  ["prospects_update", PROSPECT_EDITS],
+  ["contacts_update", CONTACT_EDITS],
+  ["outreach_update", OUTREACH_EDITS],
+]);
+
 interface BatchOptions<T, V> {
-  /** `write` (default): the write slot; `read`: a read-only App (dry runs). */
+  /** `write` (default): the write access; `read`: a read-only App (dry runs). */
   access?: "write" | "read";
   /** Counts every item against the rolling destructive cap (§11 T4). */
   destructive?: boolean;
   /** Counts the items that clear or overwrite a stored non-empty value (PR #2 review P2-3). */
-  overwrites?: Overwrites<T>;
+  overwrites?: Overwrites<NoInfer<T>>;
   /** One item: its own service call (and transaction). A throw is that item's error. */
   each(app: App, item: T): V;
   attribution?(app: App, values: readonly V[]): Attribution[];
 }
 
 async function batch<T, V>(
-  ctx: ToolContext,
+  ctx: AgentContext,
   items: readonly T[],
   o: BatchOptions<T, V>,
 ): Promise<ToolOutput<BatchData<V>>> {
   // the destructive budget is reserved before the slot is touched (a refusal takes no lock), failures given back
-  const reservation = o.destructive ? ctx.shell.limits.reserveDestructive(items.length) : null;
+  const reservation = o.destructive ? ctx.limits.reserveDestructive(items.length) : null;
   let kept = 0;
   // P2-3: edits are judged on the current rows, so their reservation is made on the slot's App — synchronously,
   // before any item is written (a refusal writes nothing; parallel calls cannot interleave inside this exec)
@@ -147,7 +165,7 @@ async function batch<T, V>(
       const ow = o.overwrites;
       const before = ow ? items.map((it) => ow.row(app, it)) : [];
       const may = ow ? items.map((it, i) => mayOverwrite(before[i] ?? null, ow.given(it))) : [];
-      if (ow) edits = ctx.shell.limits.reserveDestructive(may.filter(Boolean).length);
+      if (ow) edits = ctx.limits.reserveDestructive(may.filter(Boolean).length);
       const results: BatchItemResult<V>[] = [];
       const values: V[] = [];
       items.forEach((item, index) => {
@@ -166,7 +184,7 @@ async function batch<T, V>(
         attribution: o.attribution && values.length > 0 ? o.attribution(app, values) : [],
       };
     };
-    return o.access === "read" ? await ctx.shell.read(exec) : await ctx.shell.write(exec);
+    return o.access === "read" ? await ctx.access.read(exec) : await ctx.access.write(exec);
   } finally {
     reservation?.settle(kept);
     (edits as DestructiveReservation | null)?.settle(destroyed);
@@ -213,7 +231,7 @@ const prospectsSetStatus = tool({
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
-        const p = app.pipeline.patch(it.id, { status: it.status }, { editor: "agent" });
+        const p = app.pipeline.patch(it.id, { status: it.status }, { editor: ctx.editor });
         return { id: p.id, status: p.status };
       },
     }),
@@ -249,8 +267,8 @@ const prospectsCreate = tool({
       each: (app, it) => {
         const { evidenceUrl, ...fields } = it;
         const p = app.pipeline.create(fields, {
-          createdVia: "agent",
-          editor: "agent",
+          createdVia: ctx.editor,
+          editor: ctx.editor,
           ...(evidenceUrl ? { evidenceUrl } : {}),
         });
         return { prospect: prospectSummary(p) };
@@ -314,15 +332,11 @@ const prospectsUpdate = tool({
   untrusted: withBatchErrors(under("/results/*/value/prospect", SUMMARY_TEXT)),
   run: (a, ctx) =>
     batch(ctx, a.items, {
-      overwrites: {
-        row: (app, it) =>
-          app.store.repos.prospects.get(it.id, { includeTrashed: true }) as Record<string, unknown> | null,
-        given: (it) => it.fields,
-      },
+      overwrites: PROSPECT_EDITS,
       each: (app, it) => {
         const before = app.store.repos.prospects.get(it.id, { includeTrashed: true });
         const p = app.pipeline.patch(it.id, it.fields, {
-          editor: "agent",
+          editor: ctx.editor,
           ...(it.evidenceUrl ? { evidenceUrl: it.evidenceUrl } : {}),
         });
         const changed = UPDATE_FIELDS.filter(
@@ -354,7 +368,7 @@ const notesAppend = tool({
   data: batchSchema(NoteResult),
   untrusted: withBatchErrors([]),
   run: (a, ctx) =>
-    batch(ctx, a.items, { each: (app, it) => noteResult(app.pipeline.appendNote(it.id, it.text, "agent")) }),
+    batch(ctx, a.items, { each: (app, it) => noteResult(app.pipeline.appendNote(it.id, it.text, ctx.editor)) }),
 });
 
 const notesReplace = tool({
@@ -370,7 +384,7 @@ const notesReplace = tool({
   run: (a, ctx) =>
     batch(ctx, a.items, {
       destructive: true,
-      each: (app, it) => noteResult(app.pipeline.patch(it.id, { notes: it.notes }, { editor: "agent" })),
+      each: (app, it) => noteResult(app.pipeline.patch(it.id, { notes: it.notes }, { editor: ctx.editor })),
     }),
 });
 
@@ -412,7 +426,7 @@ const contactsAdd = tool({
               phone: it.phone ?? null,
               notes: it.notes ?? null,
             },
-            { createdVia: "agent", ...(it.sourceUrl ? { sourceUrl: it.sourceUrl } : {}) },
+            { createdVia: ctx.editor, ...(it.sourceUrl ? { sourceUrl: it.sourceUrl } : {}) },
           ),
         ),
       attribution: (app, vs) =>
@@ -451,13 +465,10 @@ const contactsUpdate = tool({
   untrusted: withBatchErrors(CONTACT_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
-      overwrites: {
-        row: (app, it) => app.store.repos.contacts.get(it.contactId) as Record<string, unknown> | null,
-        given: ({ contactId: _c, ...patch }) => patch,
-      },
+      overwrites: CONTACT_EDITS,
       each: (app, it) => {
         const { contactId, ...patch } = it;
-        return contactRow(app.contacts.update(contactId, patch, { editor: "agent" }));
+        return contactRow(app.contacts.update(contactId, patch, { editor: ctx.editor }));
       },
       attribution: (app, vs) =>
         attributionOf(
@@ -497,9 +508,9 @@ const contactsSetPrimary = tool({
   input: z.strictObject({ contactId: IdSchema }),
   data: z.strictObject({ contact: ContactRowSchema }),
   untrusted: under("/contact", CONTACT_TEXT),
-  run: (a, { shell }) =>
-    shell.write((app) => {
-      const c = app.contacts.setPrimary(a.contactId, { editor: "agent" });
+  run: (a, { access, editor }) =>
+    access.write((app) => {
+      const c = app.contacts.setPrimary(a.contactId, { editor });
       return { data: { contact: contactRow(c) }, attribution: attributionOf(app, [c.prospectId]) };
     }),
 });
@@ -546,7 +557,7 @@ const outreachSave = tool({
               promptVersion: it.promptVersion ?? null,
               origin: "manual",
             },
-            { createdVia: "agent" },
+            { createdVia: ctx.editor },
           ),
         ),
       attribution: (app, vs) =>
@@ -576,13 +587,10 @@ const outreachUpdate = tool({
   untrusted: withBatchErrors(OUTREACH_UNTRUSTED),
   run: (a, ctx) =>
     batch(ctx, a.items, {
-      overwrites: {
-        row: (app, it) => app.store.repos.outreach.get(it.outreachId) as Record<string, unknown> | null,
-        given: ({ outreachId: _o, ...patch }) => patch,
-      },
+      overwrites: OUTREACH_EDITS,
       each: (app, it) => {
         const { outreachId, ...patch } = it;
-        return outreachRow(app.outreach.update(outreachId, patch, { editor: "agent" }));
+        return outreachRow(app.outreach.update(outreachId, patch, { editor: ctx.editor }));
       },
       attribution: (app, vs) =>
         attributionOf(
@@ -607,7 +615,7 @@ const outreachMark = tool({
   run: (a, ctx) =>
     batch(ctx, a.items, {
       each: (app, it) => {
-        const o = app.outreach.mark(it.outreachId, it.status, { editor: "agent" });
+        const o = app.outreach.mark(it.outreachId, it.status, { editor: ctx.editor });
         return { id: o.id, status: it.status, sentAt: o.sentAt };
       },
     }),
@@ -643,10 +651,12 @@ const prospectsMerge = tool({
         mergeReport(
           app.merge.merge(it.keepId, it.mergeId, {
             dryRun: a.dryRun,
-            editor: "agent",
+            editor: ctx.editor,
             // review R16: a dry run (read App) is busy exactly when the real merge would be — an operation of this
-            // process on either prospect runs on the write slot's App
-            ...(a.dryRun ? { busy: (id: number) => ctx.shell.slot.live?.ops.isLocked(prospectLock(id)) === true } : {}),
+            // process on either prospect runs on the write access's App
+            ...(a.dryRun
+              ? { busy: (id: number) => ctx.access.liveWriteApp?.ops.isLocked(prospectLock(id)) === true }
+              : {}),
           }),
         ),
       attribution: (app, vs) =>
@@ -714,7 +724,7 @@ const recordsPromote = tool({
       each: (app, recordId) => ({
         recordId,
         // P2-8: a prospect an MCP client promotes is agent-created (`created_via`), like prospects_create
-        prospectId: app.sources.promote(recordId, { createdVia: "agent", ...(a.type ? { type: a.type } : {}) })
+        prospectId: app.sources.promote(recordId, { createdVia: ctx.editor, ...(a.type ? { type: a.type } : {}) })
           .prospectId,
       }),
       attribution: (app, vs) =>
@@ -795,12 +805,19 @@ const csvImport = tool({
   async run(a, ctx) {
     // D077 (PR #2 review P2-1), on the App's current settings, then D063 (review R3) — before the file is opened: the
     // real path inside a folder listed in mcp.importDirs; a regular .csv / .tsv file of 1 B…50 MiB whose real path
-    // has no dot-directory and is not under /proc, /sys, /dev or the data directory
+    // has no dot-directory and is not under /proc, /sys, /dev or the data directory. On the agent route the App is
+    // serve's, so the check runs on serve's settings (the same config file: serve and the MCP process share the data
+    // directory). D081 (PR #2 second review Q2-2): the file is then opened once, the descriptor checked (the same
+    // file, one hard link) and read; the service parses those bytes and never opens the path by name, so a file
+    // swapped after the check is refused or never read. D082 (PR #3 final review R3-2): those bytes are held in memory
+    // while they are used, so the read takes one of the process's csv_import content slots first — past
+    // CSV_IMPORT_CONTENTS_MAX the call is refused `operation_busy` before anything is read — and every path gives it
+    // back: once the dry run's answer is built or the read / start failed, at the operation's end otherwise
     const fileOf = (app: App) => {
-      const f = csvImportFile(a.path, ctx.shell.dataDir, app.settings.current().mcp.importDirs);
-      return { path: f.path, fileName: f.fileName };
+      const f = readCsvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
+      return { path: f.path, fileName: f.fileName, content: f.content };
     };
-    const resolveMapping = async (app: App, file: { path: string; fileName: string }) => {
+    const resolveMapping = async (app: App, file: { path: string; fileName: string; content: Uint8Array }) => {
       const preview = await app.csvImport.preview(file, ctx.signal);
       let mapping: HeaderMapping = a.mapping
         ? app.csvImport.mappingByName(a.mapping, preview.headers)
@@ -810,64 +827,85 @@ const csvImport = tool({
       return { preview, mapping };
     };
     if (a.dryRun) {
-      return ctx.shell.read(async (app) => {
-        const file = fileOf(app);
-        const { preview, mapping } = await resolveMapping(app, file);
-        const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
-        const warnings: string[] = [];
+      return ctx.access.read(async (app) => {
+        // D082: a slot before the read; given back in `finally` (answer built, error, cancel)
+        const release = csvImportContents.acquire();
         try {
-          validateMapping(mapping, preview.headers);
-        } catch (e) {
-          const fields = e instanceof ServiceError && e.fields ? e.fields.map((x) => `${x.path}: ${x.message}`) : [];
-          warnings.push([e instanceof Error ? e.message : String(e), ...fields].join(" — "));
+          const file = fileOf(app);
+          const { preview, mapping } = await resolveMapping(app, file);
+          const matches = await app.csvImport.matches({ ...file, mapping }, ctx.signal);
+          const warnings: string[] = [];
+          try {
+            validateMapping(mapping, preview.headers);
+          } catch (e) {
+            const fields = e instanceof ServiceError && e.fields ? e.fields.map((x) => `${x.path}: ${x.message}`) : [];
+            warnings.push([e instanceof Error ? e.message : String(e), ...fields].join(" — "));
+          }
+          if (a.type !== undefined && !app.catalogue.list().some((t) => t.id === a.type))
+            warnings.push(`Unknown type ${a.type}`);
+          warnings.push("Dry run — nothing was imported. Call again with dryRun: false to import.");
+          return {
+            data: {
+              dryRun: true as const,
+              preview: csvPreview(preview),
+              mapping: headerMapping(mapping),
+              onDuplicate: a.onDuplicate,
+              matches: matches.map((m) => ({ row: m.row, name: m.name, prospectId: m.prospectId, by: m.by })),
+            },
+            // review R9: a match names an existing prospect, whose values may be OSM- or dataset-derived
+            attribution: attributionOf(
+              app,
+              matches.map((m) => m.prospectId),
+            ),
+            warnings,
+          };
+        } finally {
+          release();
         }
-        if (a.type !== undefined && !app.catalogue.list().some((t) => t.id === a.type))
-          warnings.push(`Unknown type ${a.type}`);
-        warnings.push("Dry run — nothing was imported. Call again with dryRun: false to import.");
-        return {
-          data: {
-            dryRun: true as const,
-            preview: csvPreview(preview),
-            mapping: headerMapping(mapping),
-            onDuplicate: a.onDuplicate,
-            matches: matches.map((m) => ({ row: m.row, name: m.name, prospectId: m.prospectId, by: m.by })),
-          },
-          // review R9: a match names an existing prospect, whose values may be OSM- or dataset-derived
-          attribution: attributionOf(
-            app,
-            matches.map((m) => m.prospectId),
-          ),
-          warnings,
-        };
       });
     }
-    // a refused path takes no lock: checked on a read App first, then again on the write slot's App (its settings)
-    await ctx.shell.read((app) => fileOf(app));
-    // commit: the write slot, held through the operation (§4); the import runs as the existing csv_import operation
-    const started = await ctx.shell.write(async (app, lease) => {
-      const file = fileOf(app);
-      const { mapping } = await resolveMapping(app, file);
-      // review R6: cancelled while the slot opened / the file was read → the import never starts
-      if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
-      // review R10: the running-operation cap of this process
-      ctx.shell.operations.admit();
-      const start = await app.csvImport.commit({
-        ...file,
-        mapping,
-        onDuplicate: a.onDuplicate,
-        // review R4: rows an MCP-run import creates are agent-created (`created_via`, filled `field_sources`)
-        createdVia: "agent",
-        ...(a.type ? { fixedType: a.type } : {}),
-        ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
-        ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
-      });
+    // a refused path takes no lock: checked on a read App first (the rule only, nothing opened), then again on the
+    // write access's App (its settings), where the file is opened and read once
+    await ctx.access.read((app) => {
+      csvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
+    });
+    // commit: the write access, held through the operation (§4); the import runs as the existing csv_import operation
+    const started = await ctx.access.write(async (app, lease) => {
+      // D082: a slot before the read; the started operation holds the bytes, so its end gives the slot back — every
+      // failure before it starts gives it back at once
+      const release = csvImportContents.acquire();
+      let start: Awaited<ReturnType<App["csvImport"]["commit"]>>;
+      try {
+        const file = fileOf(app);
+        const { mapping } = await resolveMapping(app, file);
+        // review R6: cancelled while the slot opened / the file was read → the import never starts
+        if (ctx.signal.aborted) throw new ServiceError("cancelled", CANCELLED_BEFORE_START_MESSAGE);
+        // review R10: the running-operation cap of this process
+        ctx.operations.admit();
+        start = await app.csvImport.commit({
+          ...file,
+          mapping,
+          onDuplicate: a.onDuplicate,
+          // review R4: rows an MCP-run import creates are agent-created (`created_via`, filled `field_sources`)
+          createdVia: ctx.editor,
+          ...(a.type ? { fixedType: a.type } : {}),
+          ...(a.saveMapping ? { saveMappingAs: a.saveMapping } : {}),
+          ...(a.confirmReimport === true ? { confirmReimport: true } : {}),
+        });
+      } catch (e) {
+        release();
+        throw e;
+      }
       if (start.kind === "needs_confirmation") {
+        release();
         throw new ServiceError("needs_confirmation", `${start.message} (pass confirmReimport: true)`, {
           details: { previousRunId: start.previousRunId },
         });
       }
+      // `done` never rejects: it settles when the operation ends (succeeded, failed, cancelled or past its deadline)
+      void start.done.then(release, release);
       const unpin = lease.hold();
-      return ctx.shell.operations.track(
+      return ctx.operations.track(
         {
           operationId: start.operationId,
           kind: "csv_import",
@@ -882,12 +920,11 @@ const csvImport = tool({
     });
     // cancelling this (starting) call cancels the operation — CLI SIGINT parity (§7.5), also when the abort landed
     // before the listener was attached (review R6)
-    const onAbort = () => ctx.shell.operations.cancel(started.operationId);
+    const onAbort = () => ctx.operations.cancel(started.operationId);
     ctx.signal.addEventListener("abort", onAbort, { once: true });
     if (ctx.signal.aborted) onAbort();
     try {
-      const state =
-        (await ctx.shell.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.request.progress)) ?? started;
+      const state = (await ctx.operations.wait(started.operationId, a.waitMs, ctx.signal, ctx.progress)) ?? started;
       return { data: { dryRun: false as const, operation: operationOutcome(state) } };
     } finally {
       ctx.signal.removeEventListener("abort", onAbort);
@@ -946,8 +983,8 @@ const exportTool = tool({
   input: ExportInput,
   data: ExportResultSchema,
   untrusted: [],
-  run: (a, { shell }) =>
-    shell.read((app) => {
+  run: (a, { access, limits }) =>
+    access.read((app) => {
       const includeTrashed = a.includeTrashed === true;
       const excludeOsmValues = a.excludeOsm === true;
       const o = { includeTrashed, excludeOsmValues };
@@ -974,7 +1011,7 @@ const exportTool = tool({
       // P2-3: replacing an existing non-empty export is one destructive item (refused past the rolling cap, before
       // anything is written; given back when the write is refused)
       const replaces = a.overwrite && exportReplaces(app.paths.root, a.filename);
-      const reservation = shell.limits.reserveDestructive(replaces ? 1 : 0);
+      const reservation = limits.reserveDestructive(replaces ? 1 : 0);
       let w: ReturnType<typeof writeExportFile>;
       try {
         w = writeExportFile(app.paths.root, a.filename, body, csv ? notice.attributionFile : null, a.overwrite);
@@ -1005,9 +1042,9 @@ const operationCancel = tool({
   input: z.strictObject({ operationId: z.string().min(1).max(100) }),
   data: OperationStateSchema,
   untrusted: OPERATION_UNTRUSTED,
-  async run(a, { shell }) {
-    // no App: the shell's operation table (§7.5), shared by csv_import and the egress tools
-    const table = shell.operations;
+  async run(a, { operations }) {
+    // no App: the host's operation handles (§7.5), shared by csv_import and the egress tools
+    const table = operations;
     if (table.get(a.operationId) === null) throw new ServiceError("not_found", UNKNOWN_OPERATION_MESSAGE);
     table.cancel(a.operationId);
     const state = await table.wait(a.operationId, CANCEL_SETTLE_MS);
@@ -1015,6 +1052,53 @@ const operationCancel = tool({
     return { data: state };
   },
 });
+
+// ---------------------------------------------------------------- destructive items (§11 T4)
+
+/**
+ * A06 §5 (D067): how many items of a call count against the rolling destructive cap from its arguments alone — what
+ * the tool's batch reserves (trash, merge without `dryRun`, contacts_remove, notes_replace; every other tool 0; the
+ * edit tools and export depend on the stored data: `overwriteItems`). The MCP process reserves them in its own limits
+ * before it forwards a call to `serve` (whose core then reserves them in its per-token limits).
+ */
+export function destructiveItems(tool: string, args: unknown): number {
+  const a = (args ?? {}) as Record<string, unknown>;
+  const len = (k: string) => (Array.isArray(a[k]) ? (a[k] as unknown[]).length : 0);
+  switch (tool) {
+    case "notes_replace":
+      return len("items");
+    case "contacts_remove":
+      return len("contactIds");
+    case "prospects_merge":
+      return a.dryRun === true ? 0 : len("items");
+    case "prospects_trash":
+      return len("ids");
+    default:
+      return 0;
+  }
+}
+
+/** PR #2 review P2-3: the tools whose destructive items depend on the stored data (`overwriteItems`). */
+export const OVERWRITE_TOOLS: ReadonlySet<string> = new Set([...EDITS.keys(), "export"]);
+
+/**
+ * PR #2 review P2-3 over the agent route (A06 §5, D067): the upper bound a call of an `OVERWRITE_TOOLS` tool reserves
+ * — the items of prospects_update / contacts_update / outreach_update that would clear or overwrite a stored non-empty
+ * value, judged on `app`'s current rows exactly as the tool's batch judges them, or 1 for an `export` with `overwrite:
+ * true` that would replace an existing non-empty file; every other tool 0. The MCP process reserves it in its own
+ * limits on a read-only App over the shared data directory before it forwards the call, and settles it to the count
+ * serve's signed answer reports (`destructive`; serve's core reserves and settles in its per-token limits itself).
+ * `args` are the parsed arguments.
+ */
+export function overwriteItems(app: App, tool: string, args: unknown): number {
+  const a = (args ?? {}) as Record<string, unknown>;
+  if (tool === "export") {
+    return a.overwrite === true && typeof a.filename === "string" && exportReplaces(app.paths.root, a.filename) ? 1 : 0;
+  }
+  const ow = EDITS.get(tool) as Overwrites<unknown> | undefined;
+  if (!ow || !Array.isArray(a.items)) return 0;
+  return (a.items as unknown[]).filter((it) => mayOverwrite(ow.row(app, it), ow.given(it))).length;
+}
 
 // ---------------------------------------------------------------- the catalogue
 

@@ -119,13 +119,14 @@ about where the app itself sends data, but it adds one new recipient you should 
 
 - **No network listener.** The agent's client starts the server and talks to it over stdio (the server's stdin and
   stdout) only. The server opens no port, accepts no connection, and sends nothing at startup; it does not even open
-  the database until the first tool call.
-- **No new egress class or host.** Read and local-write tools never touch the network. Only five egress tools do:
-  `geocode`, `discover` (sources mode), `contacts_find`, `datasets_import` and `osm_import`. They run the same
-  operations as the CLI and the web UI, to the hosts listed above, and only after the agent has called `plan`. A plan
-  lists every host, what that host receives and the request cap; its token is single-use, expires after 10 minutes,
-  and the plan is recomputed before anything is sent (a changed plan is refused). Every egress call also needs
-  consent, as set by `--egress`.
+  the database until the first tool call. Its only connection of its own is to a running `serve` on the same machine,
+  over `127.0.0.1` ([below](#the-local-agent-route-while-serve-runs)).
+- **No new egress class or host.** Read and local-write tools never send anything off your machine. Only five egress
+  tools do: `geocode`, `discover` (sources mode), `contacts_find`, `datasets_import` and `osm_import`. They run the
+  same operations as the CLI and the web UI, to the hosts listed above, and only after the agent has called `plan`. A
+  plan lists every host, what that host receives and the request cap; its token is single-use, expires after 10
+  minutes, and the plan is recomputed before anything is sent (a changed plan is refused). Every egress call also
+  needs consent, as set by `--egress`.
 - **What a contact search fetches.** The plan and the consent prompt show the exact website address stored for the
   prospect: scheme, host, path and query. They also show the rule for the same-site pages fetched after it (up to
   `budgets.contactPages`, default 6), the two exact search queries, and that redirects (up to `fetch.maxRedirects` per
@@ -136,8 +137,13 @@ about where the app itself sends data, but it adds one new recipient you should 
   `mcp.importDirs` setting, and from the folders inside them. No folder is listed by default, so an agent can read no
   file until you add one. You can add one with `customer-finder config set mcp.importDirs '["/home/you/lists"]'` or
   in the web app under Settings → AI agents (MCP). An agent can neither read nor change this list; `app_status` tells
-  it only how many folders are listed. The check uses the file's real path, so a link that leads out of a listed
-  folder is refused. Inside a listed folder, the tool reads only `.csv` or `.tsv` files of at most 50 MiB. It still
+  it only how many folders are listed. The check uses the file's real path, so a symbolic link that leads out of a
+  listed folder is refused. A file with more than one hard link is refused too: a hard link is a second name for the
+  same file, so one placed in a listed folder could make a file from elsewhere look as if it were inside. The tool
+  opens the file once and reads what it checked, so a file swapped for a link while it is being opened is refused,
+  never read. Anyone (or any program) that can write in a listed folder can still put files there, so list only
+  folders that you alone write to. Inside a listed folder, the tool reads only `.csv` or `.tsv` files of at most
+  50 MiB. It still
   refuses files inside a hidden (dot) directory such as `~/.ssh`, under `/proc`, `/sys` or `/dev`, and inside the
   app's data directory. **What the agent imports, including the dry-run preview of the first rows, goes to its model
   provider.** So don't list a folder that holds password-manager or browser exports, recovery codes or other
@@ -161,6 +167,61 @@ about where the app itself sends data, but it adds one new recipient you should 
   error, one fixed line naming only the error's class. Neither carries personal data unless you turn on `privacy.verboseLog`, which adds personal data to the log
   file in your data directory only.
 
+### The local agent route (while `serve` runs)
+
+While `customer-finder serve` runs for the same data directory, the MCP server does not run write and egress tools
+itself. It sends each such call to `serve`, which runs it on its own data connection, so the web app and the agent can
+write at the same time. Read tools keep running in the MCP server.
+
+- **Local only, no new egress.** The MCP server connects only to `serve`'s existing listener on `127.0.0.1`
+  (`POST /api/v1/agent/call`); `serve` opens no extra port. The tool call and its result stay on your machine. An
+  egress tool still contacts only the hosts its plan listed, with the same User-Agent and caps; the request now
+  leaves from the `serve` process instead of the MCP process.
+- **A per-launch token that only you can read.** Each `serve` start mints a random 256-bit agent token, separate from
+  the browser launch link, and writes it into `server.json` in your data directory (mode `0600`, inside the `0700`
+  directory). The file is removed when `serve` exits, and the next start mints a new token. The token is never
+  logged, never shown in the web UI and never returned by a route, and `serve` and the MCP server redact it like a
+  key.
+- **`serve` proves itself before anything is sent.** Before each call, the MCP server runs a handshake
+  (`POST /api/v1/agent/hello`, carrying only a random challenge): `serve` must answer with a keyed hash of the
+  challenge, its pid and its port that only the holder of the token can compute. Every answer to a call is signed
+  the same way (its HTTP status included, so a changed status does not pass), and the MCP server checks the signature
+  before it reads the answer. So if `serve` crashed and left `server.json` behind, and another program now uses that
+  port, that program receives neither the token nor your data: the MCP server treats the file as stale, runs the
+  call itself (which reports the lock as busy while it still looks held) and prints a line about it on its stderr
+  (at most one a minute per listener).
+- **What other local programs can see.** The handshake needs no token, and any program on your machine (any user)
+  can send one: it learns that a customer-finder `serve` listens on that port and the version number of the agent
+  protocol, nothing else — not the pid, the app version or the token, and no data.
+- **Browsers cannot use it.** The route accepts only requests with that token as a bearer token, a custom header
+  and a JSON body, and with no `Origin`, `Cookie` or `Sec-Fetch-*` header. A web page always sends `Origin` on a
+  POST, and `serve` refuses CORS preflights. The browser session does not work on this route, and the agent token
+  works on no other route. Failed attempts are rate-limited (more than 5 a minute get 429) and logged without the
+  token, at most one line per kind of failure a minute plus a count of the rest.
+- **Same-user trust, equal to the CLI.** Any program running as your OS user can read `server.json`, so it can do
+  through the route what it could already do by running `customer-finder` itself. The route grants nothing more:
+  it runs only the agent's write and egress tools (and looks up the operations they started), with the same caps,
+  and exposes no secrets, settings or opt-ins.
+- **Consent is still given in your MCP client.** Plan tokens and your answer (`--egress ask`) never leave the MCP
+  server. It forwards an egress call only after you accept, or with a valid plan token under `--egress allow`.
+  `serve` then re-checks the plan: it recomputes it on its own settings and, if anything differs from the plan you
+  accepted, refuses the call and sends nothing.
+- **Same version only.** `serve` refuses calls from an MCP server of another version, with an error naming both;
+  nothing runs.
+- **The same rules in `serve`.** A routed `csv_import` reads only from the folders listed in `mcp.importDirs`, checked
+  by `serve` on its settings (the same setting: both use your data directory; while `serve` runs, change it in the
+  web app). Rows the agent creates or changes through `serve` are marked as the agent's, a contact whose email or
+  phone it changes is no longer verified, and its destructive changes (including clearing or replacing a value and
+  overwriting an export) count against both the MCP server's cap and `serve`'s.
+- **Logs.** `serve` logs one line per routed call in your data directory (the tool, its outcome and duration),
+  never the arguments or the token. Results are redacted by `serve` and again by the MCP server.
+- **Size.** A routed call may be as large as the largest call the tools accept (the route's limit is 24 MiB, derived
+  from the tools' own limits); the browser routes keep their 1 MiB limit. A request that declares more is refused
+  before `serve` reads its body, and `serve` takes at most 64 MiB of agent calls at once (at most four of them over
+  1 MiB); a call beyond that is refused as busy and nothing runs.
+- **Stopping the MCP server** cancels the operations it started in `serve`, as it cancels its own; the web app shows
+  them as cancelled.
+
 ## What is never sent
 
 - The SQLite database, backups, exports and logs never leave your machine. Exports are files you choose to share.
@@ -175,3 +236,4 @@ about where the app itself sends data, but it adds one new recipient you should 
 - AI provider: clear `llm.provider`. Imports, the key-free sources discovery, records search and exports keep working.
 - `network.contact`: set it to an empty string.
 - MCP: remove the server from your agent's configuration, or start it with `--egress off` (no egress tools).
+- The local agent route exists only while `serve` runs. Stop `serve` and agent writes run in the MCP server again.

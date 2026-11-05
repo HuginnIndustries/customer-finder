@@ -10,8 +10,11 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { afterEach, describe, expect, it } from "vitest";
+import { errorBody } from "../../src/agent/envelope.js";
 import { ServiceError } from "../../src/domain/model/index.js";
-import { errorBody } from "../../src/mcp/envelope.js";
+import { httpAgentClient } from "../../src/mcp/agent-client.js";
+import { Router } from "../../src/mcp/router.js";
+import type { McpShell } from "../../src/mcp/shell.js";
 import { everyWriteCall, McpHarness, runWriteSequence, seedPipeline, writeCsvList } from "../testkit/mcp.js";
 
 const live: McpHarness[] = [];
@@ -172,6 +175,12 @@ describe("MS21b MCP access and the instance lock (§4)", () => {
   it("T-MCP-06 (tools, MS21c) every local write tool while serve holds the lock: operation_busy, exit 4, pid + mode; read-App tools still work", async () => {
     const { h, ids } = await seeded();
     const holder = await foreignHolder(h.dir, "serve");
+    // A06 D075: after a busy by serve the router looks for serve's server.json for up to 2 s (none comes here) —
+    // instantly in this test
+    const shell = h.handle?.shell as McpShell;
+    (shell as unknown as { router: Router }).router = new Router(shell, httpAgentClient, {
+      sleep: async () => undefined,
+    });
     const csv = writeCsvList(h.base, 3);
     // the tools that run on a read App (export, the merge and csv dry runs) or on no App (operation_cancel) are not
     // blocked; every other call needs the write slot

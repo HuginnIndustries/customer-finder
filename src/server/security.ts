@@ -3,6 +3,12 @@
 // `Access-Control-*` header); security headers on every response, CSP on HTML, `no-store` on the API; session cookie
 // on the API and `/`; for state-changing requests the CSRF token, `Origin` and `Sec-Fetch-Site` checks and JSON-only
 // bodies (the CSV upload route is the sole exception, spec-R156).
+// A06 §3.2 (D065): the agent route (`POST /api/v1/agent/call` and, D071, `POST /api/v1/agent/hello`,
+// server/routes/agent) is an exact-path branch after the Host and OPTIONS checks: its own gate (bearer agent token —
+// not on the hello —, custom header, no Origin / Cookie / Sec-Fetch-*, JSON) runs instead of the session / CSRF
+// checks, which never apply to it — and the agent token authenticates nothing else, since every other path only knows
+// the session cookie. D071: the answer of an authenticated call is signed with the agent token before it leaves. PR #3
+// review P3-4 (D080): every agent-route answer but a 200 carries `Connection: close`, so a refused body is never read.
 import type { Context, MiddlewareHandler } from "hono";
 import { parseCookies, SESSION_COOKIE, type Session, type SessionStore } from "./session.js";
 
@@ -26,7 +32,21 @@ export function allowedHosts(port: number): Set<string> {
 const isApi = (path: string) => path === "/api" || path.startsWith("/api/");
 const STATE_CHANGING = (m: string) => m !== "GET" && m !== "HEAD";
 
-export function securityMiddleware(opts: { port: () => number; sessions: SessionStore }): MiddlewareHandler<Env> {
+/** A06 §3.2: the agent route's gate (server/routes/agent), run on its exact paths instead of the browser checks. */
+export interface AgentGate {
+  /** The exact paths of the agent route (`/api/v1/agent/call`, `/api/v1/agent/hello`, D071). */
+  readonly paths: readonly string[];
+  /** Null when the request may reach the route, else the refusal. */
+  check(c: Context): Response | null;
+  /** D071: signs the answer of an authenticated call (`X-Customer-Finder-Signature`); a no-op for anything else. */
+  seal(c: Context): Promise<void>;
+}
+
+export function securityMiddleware(opts: {
+  port: () => number;
+  sessions: SessionStore;
+  agent?: AgentGate;
+}): MiddlewareHandler<Env> {
   return async (c, next) => {
     const path = c.req.path;
     const deny = (status: 401 | 403 | 415, kind: string, message: string) =>
@@ -38,6 +58,20 @@ export function securityMiddleware(opts: { port: () => number; sessions: Session
     }
     if (c.req.method === "OPTIONS") {
       await respond(c, () => deny(403, "forbidden", "Cross-origin requests are not allowed"));
+      return;
+    }
+    // A06 §3.2: the agent route — never the session / CSRF path; its gate decides
+    if (opts.agent?.paths.includes(path)) {
+      c.set("session", null);
+      const refusal = opts.agent.check(c);
+      if (refusal) c.res = refusal;
+      else await next();
+      // D071: the answer of an authenticated call is signed (its refusals and server errors included)
+      await opts.agent.seal(c);
+      decorate(c);
+      // P3-4: every answer but a 200 closes the connection — a refused body is never read further (the hello's 200
+      // keeps it: the call follows on the same connection, D071)
+      if (c.res.status !== 200) c.res.headers.set("Connection", "close");
       return;
     }
     const session = opts.sessions.get(parseCookies(c.req.header("cookie"))[SESSION_COOKIE]);

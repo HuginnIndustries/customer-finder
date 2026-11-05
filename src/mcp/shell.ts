@@ -1,5 +1,6 @@
 // A05 spec-M51 mcp/shell — the process-wide state of the MCP server, shared by every McpServer instance the SDK's
-// `serveStdio` builds from the factory (one per connection, plus a discarded `server/discover` probe):
+// `serveStdio` builds from the factory (one per connection, plus a discarded `server/discover` probe). It is the
+// `AgentAccess` the tool core (agent/, A06 D066) runs against in this process:
 // - **Nothing at startup** (§3, T-MCP-25): no data directory, database, keychain or network until the first tool call.
 // - **Read access** (§4): each read call opens `createApp({access: "read"})` (no lock; WAL readers work while `serve`
 //   or a CLI write holds the data directory) and closes it after the call — config changes are seen on the next call.
@@ -22,10 +23,14 @@
 // - **First open** (review R7): a database that does not exist yet or needs a migration is created / migrated once,
 //   through the shared write slot, before any read App opens — parallel first calls never contend with this process's
 //   own lock, and a read on an older schema works.
-// - **Shutdown** (§3, spec-R159 parity): running operations cancelled, every App closed, the lock released.
+// - **Shutdown** (§3, spec-R159 parity): running operations cancelled — P3-1: those running in a `serve` too (the
+//   router's `cancelRemote`, ≤ 1 s, in parallel with the rest) —, every App closed, the lock released.
+// - **Routing** (A06, D064 / D069): `router` (router.ts) decides per call whether a write or egress call runs here or
+//   in a running `serve` (its agent route); reads always run here.
 import { randomBytes } from "node:crypto";
 import path from "node:path";
 import { createRequestStateCodec, type RequestStateCodec } from "@modelcontextprotocol/server";
+import type { AgentAccess } from "../agent/context.js";
 import {
   type App,
   type AppShared,
@@ -40,6 +45,7 @@ import { type EgressMode, ServiceError } from "../domain/model/index.js";
 import { Redactor } from "../domain/redact/index.js";
 import { McpLimits } from "./limits.js";
 import { OperationTable } from "./operations.js";
+import { Router } from "./router.js";
 import { SHUTTING_DOWN_MESSAGE, type WriteLease, WriteSlot } from "./slot.js";
 import { PlanTokenStore } from "./tokens.js";
 
@@ -66,7 +72,7 @@ export interface McpShellOptions {
   test?: AppTestHooks;
 }
 
-export class McpShell {
+export class McpShell implements AgentAccess {
   readonly options: McpShellOptions;
   readonly version = appVersion();
   /** Every secret any App of this process registered (spec-R265). */
@@ -82,6 +88,8 @@ export class McpShell {
   readonly operations: OperationTable;
   /** Review R2: the adapter state every App of this process shares. */
   readonly shared: AppShared = createAppShared();
+  /** A06: where each write / egress call runs (here, or in a running `serve`). */
+  readonly router: Router;
   readonly #reads = new Set<App>();
   #closed = false;
   /** Review R7: the database exists at the current schema (checked once; a write open also proves it). */
@@ -97,6 +105,7 @@ export class McpShell {
     this.limits = new McpLimits(now);
     this.operations = new OperationTable(now);
     this.planTokens = new PlanTokenStore(now);
+    this.router = new Router(this);
     // a per-process 256-bit key: a consent answer verifies only in the process (and within the 600 s) that asked
     this.consent = createRequestStateCodec<ConsentState>({
       key: randomBytes(32),
@@ -120,6 +129,11 @@ export class McpShell {
 
   get closed(): boolean {
     return this.#closed;
+  }
+
+  /** The write slot's App while it is open, else null — never opens one (`AgentAccess`; review R16). */
+  get liveWriteApp(): App | null {
+    return this.slot.live;
   }
 
   async #open(access: "read" | "write"): Promise<App> {
@@ -191,15 +205,20 @@ export class McpShell {
     });
   }
 
-  /** Shutdown: cancels operations, closes every open App and releases the lock (§3). Idempotent. */
+  /**
+   * Shutdown: cancels operations — P3-1: the routed ones in their serve as well (best effort, ≤ 1 s) —, closes every
+   * open App and releases the lock (§3). Idempotent.
+   */
   async close(): Promise<void> {
     if (this.#closed) return;
     this.#closed = true;
+    const remote = this.router.cancelRemote().catch(() => undefined);
     this.operations.cancelAll();
     for (const app of [...this.#reads]) {
       this.#reads.delete(app);
       await app.close();
     }
     await this.slot.close();
+    await remote;
   }
 }

@@ -7,9 +7,10 @@ import { writeFileSync } from "node:fs";
 import path from "node:path";
 import type { Tool } from "@modelcontextprotocol/server";
 import { afterEach, describe, expect, it } from "vitest";
+import { errorBody } from "../../src/agent/envelope.js";
 import { ERROR_KINDS, ServiceError } from "../../src/domain/model/index.js";
 import { Redactor } from "../../src/domain/redact/index.js";
-import { blockJson, errorBody, errorResult, headerLine, okResult } from "../../src/mcp/envelope.js";
+import { blockJson, errorResult, headerLine, okResult } from "../../src/mcp/envelope.js";
 import { McpShell } from "../../src/mcp/shell.js";
 import { blockOf, INJECTION, MCP_SECRET, McpHarness, seedPipeline, validateJson } from "../testkit/mcp.js";
 

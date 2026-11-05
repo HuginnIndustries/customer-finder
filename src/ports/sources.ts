@@ -170,6 +170,13 @@ export interface FileInspection {
   utf8: boolean;
 }
 
+/**
+ * What a TabularReader reads: a local file's path, or the bytes of a file the shell already read (D081, PR #2 second
+ * review Q2-2: MCP `csv_import` opens its file once, checks the descriptor and hands over what it read from it, so
+ * nothing re-opens the path by name). Bytes are read exactly as the file with those bytes would be.
+ */
+export type TabularSource = string | Uint8Array;
+
 /** Contract suite: T-KIT-05. */
 export interface TabularReader {
   /**
@@ -177,8 +184,12 @@ export interface TabularReader {
    * records keyed by header (missing `expectedColumns` → TabularFailure `schema_drift`); `fieldCount` → headerless
    * arrays of exactly that many fields; `raw` → arrays including the header row.
    */
-  rows(path: string, a: Artifact, signal: AbortSignal): AsyncIterable<Record<string, string> | string[]>;
-  inspect(path: string, opts: { maxBytes: number; headBytes: number }, signal: AbortSignal): Promise<FileInspection>;
+  rows(source: TabularSource, a: Artifact, signal: AbortSignal): AsyncIterable<Record<string, string> | string[]>;
+  inspect(
+    source: TabularSource,
+    opts: { maxBytes: number; headBytes: number },
+    signal: AbortSignal,
+  ): Promise<FileInspection>;
 }
 
 export interface PbfHeader {

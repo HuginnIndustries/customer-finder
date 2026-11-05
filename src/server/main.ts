@@ -3,12 +3,16 @@
 // starts the HTTP server on 127.0.0.1, writes `server.json` (0600: pid, port, launchUrl, startedAt — spec-R158),
 // prints the launch URL, opens the browser unless `--no-open`, and on SIGINT / SIGTERM shuts down gracefully:
 // operations cancelled, server closed, database closed, lock released, `server.json` removed, exit 0 (spec-R159).
+// A06: `server.json` carries the agent block `{token, rpc, version}` (D065; the token is minted per start and never
+// printed or logged), and the start waits up to 10 s for an `mcp` / `cli` holder of the lock (D068, startup.ts).
 import { spawn } from "node:child_process";
-import { chmodSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { createApp } from "../app/container.js";
+import { removeServerInfo, writeServerInfo } from "../app/server-info.js";
 import { isServiceError } from "../domain/model/index.js";
 import { startServer } from "./index.js";
+import { AGENT_RPC } from "./routes/agent.js";
+import { openWithStartupWait } from "./startup.js";
 
 function openBrowser(url: string): void {
   const [cmd, args] =
@@ -45,22 +49,21 @@ async function main(): Promise<number> {
   }
   let app: Awaited<ReturnType<typeof createApp>>;
   try {
-    app = await createApp({ access: "write", lockMode: "serve", longRunning: true });
+    // D068: an MCP write call or a CLI command holding the lock right now is waited for (≤ 10 s, one stderr line)
+    app = await openWithStartupWait(() => createApp({ access: "write", lockMode: "serve", longRunning: true }));
   } catch (e) {
     process.stderr.write(`error: ${(e as Error).message}\n`);
     return isServiceError(e, "operation_busy") ? 4 : isServiceError(e, "config_error") ? 3 : 1;
   }
   const server = await startServer(app, { port });
-  const info = {
+  writeServerInfo(app.paths.serverJson, {
     pid: process.pid,
     port: server.port,
     launchUrl: server.launchUrl,
     startedAt: new Date().toISOString(),
-  };
-  const tmp = `${app.paths.serverJson}.${process.pid}.tmp`;
-  writeFileSync(tmp, `${JSON.stringify(info, null, 2)}\n`, { mode: 0o600 });
-  if (process.platform !== "win32") chmodSync(tmp, 0o600);
-  renameSync(tmp, app.paths.serverJson);
+    // A06 §3.1: the agent route's token, protocol and the app version (0600, removed on exit)
+    agent: { token: server.agentToken, rpc: AGENT_RPC, version: app.version },
+  });
   app.logger.info("server.start", { port: server.port });
   process.stdout.write(`customer-finder is running — open ${server.launchUrl}\n`);
   if (values["no-open"] !== true) openBrowser(server.launchUrl);
@@ -75,7 +78,7 @@ async function main(): Promise<number> {
       await new Promise((r) => setTimeout(r, 50));
       await server.close();
       await app.close();
-      rmSync(app.paths.serverJson, { force: true });
+      removeServerInfo(app.paths.serverJson);
       resolve(0);
     };
     process.on("SIGINT", () => void stop("SIGINT"));

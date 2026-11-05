@@ -671,9 +671,12 @@ rule changes below override the sections they name. Implementation, tests and RE
 - **R5 — merge keeps a folded contact's notes and verified flag (§9.4).** When a contact of the merged prospect
   duplicates one of the keeper's, the keeper's contact gets the empty fields filled and the dropped contact's notes
   appended (blank line between). It becomes verified only if the dropped contact was verified and the email or phone
-  it was verified on is the value the kept contact now holds. Each fold is reported in `warnings` (contact ids, the
-  fields filled, notes appended or not, verified carried or dropped; no values). If the appended notes would exceed
-  10 000 characters, the merge is refused (`validation`, `fields[0].path = "contacts"`) and nothing is written.
+  it was verified on is the value the kept contact now holds — a phone compared by its letters and digits,
+  case-folded (PR #3 final review R3-1, D082, the Q2-1 rule): a verified `1-800-FLOWERS` folded into `1-800-ATTACKR`
+  (both the digits `1800`) does not carry the flag; `1 800 flowers` does. Each fold is reported in `warnings`
+  (contact ids, the fields filled, notes appended or not, verified carried or dropped; no values). If the appended
+  notes would exceed 10 000 characters, the merge is refused (`validation`, `fields[0].path = "contacts"`) and
+  nothing is written.
 - **R6 — cancelling before the start sends nothing (§7.5).** If the starting call is cancelled while it waits for the
   write slot, the operation never starts, nothing is sent and the plan token stays valid. An abort that lands before
   the listener is attached still cancels the operation.
@@ -739,7 +742,8 @@ rest. The rule changes below override the sections they name. Implementation, te
 
   Trash, restore and the app's own automatic fills (discovery, contact search, CLI / web imports) leave it unchanged.
   In every shell, `ContactsService.update` clears `verified` when the email changes (as normalised) or the phone's
-  digits change: verification attests those values. The MCP tools pass `editor: agent`. The rows (`updatedVia`), the
+  letters or digits change (case-folded; punctuation and spacing are formatting — PR #2 second review Q2-1):
+  verification attests those values. The MCP tools pass `editor: agent`. The rows (`updatedVia`), the
   exports (`updated_via`, appended after `created_via` in `contacts.csv` and in the JSON) and the web UI ("Edited by an
   agent", next to "Added by an agent") show it.
 - **P2-3 — irreversible edits are destructive (§8.2, §11 T4).** `prospects_update`, `contacts_update`,
@@ -767,3 +771,43 @@ rest. The rule changes below override the sections they name. Implementation, te
 - **P2-9 — docs.** The README now says that egress tools and `csv_import` imports hold the lock until the operation
   ends. §11 T10 now states the code's bound: at most 50 running plus 50 finished operations (two constants, so the
   spec was fixed, not the code).
+
+### PR #2 second-review follow-ups (Q2-1–Q2-3, 2026-11-04, D081)
+
+The second independent review of the P2 fixes (verdict MERGE) found three low / nit items; all are fixed on
+`feat/mcp-route-serve` (where the code now lives in `src/agent`), each with a regression test that fails on 54af5c7.
+Detail and RED evidence: `docs/BUILD-LOG.md` §PR #2 second-review follow-ups (Q2-1–Q2-3) and D081.
+
+- **Q2-1 — a vanity number's letters count (P2-2).** The "phone changed" check compares letters and digits,
+  case-folded, so `1-800-FLOWERS` → `1-800-ATTACKR` (the same digits, `1800`) clears `verified`; `1 800 flowers` does
+  not.
+- **Q2-2 — csv_import opens the file once (D081; tightens D063 / D077, §11 T6).** After the path rule, the file is
+  opened once read-only, without following a final symbolic link (`O_NOFOLLOW` on Linux and macOS; on Windows the
+  `lstat` before and the `fstat` after the open are compared). The descriptor must be a regular file with the device
+  and inode the rule checked, one hard link, 1 B…50 MiB, and still the file at the checked real path reached without a
+  link (Linux: the descriptor's own path). The import reads the bytes read from that descriptor: the preview, the
+  dedupe review and the import parse them, and the path is never opened by name again. A file with more than one
+  hard link is refused for MCP imports (a hard link can make a file from outside the listed folder appear inside it;
+  `realpath` cannot see one). A file replaced while it is opened is refused with "The file changed while csv_import
+  was opening it …".
+- **Q2-3 — no existence oracle through a link inside a listed folder.** A path that does not resolve is "No such file"
+  only when it would lie inside a listed folder on real paths: the real path of its deepest existing ancestor, links
+  followed on the way (a dangling link's target included). A missing and an existing file behind a link that leads
+  out get the same outside refusal.
+
+### PR #3 final-review fixes (R3-1–R3-2, 2026-11-04, D082)
+
+The final review of PR #3 found two items that change A05 behaviour (in every shell; A06 §11 has the routed side and
+R3-3 / R3-4). Detail, RED evidence and mutation results: `docs/BUILD-LOG.md` §PR #3 final-review fixes (R3-1–R3-4).
+
+- **R3-1 — a vanity number's letters count wherever a phone decides `verified`.** The merge fold (R5 above) and,
+  as Q2-1 did for `ContactsService.update`, the decoder's verbatim check (spec-R075): a phone that carries letters
+  is verified only when, besides the ≥ 7 digits, its letters and digits occur in the supplied content in order,
+  separated by formatting only and not inside a longer word or number (`1-620-555-GROW` is not verified by a page that
+  shows `1-620-555-FLOW`). Digits-only phones keep the spec-R075 rule unchanged; the digits-only record merge key
+  `tel:` (D045) is unchanged — it never decides `verified`.
+- **R3-2 — at most two csv_import files in memory (§11 T6, D082).** Since Q2-2 a call holds its whole file (≤ 50 MiB)
+  while it runs. The process holds at most **2** such contents at once (≤ 100 MiB); a further call is refused before
+  its file is read with the retryable `operation_busy` (exit 4) "another file import is being read; retry shortly".
+  The slot is given back after a dry run's answer, on any failure or cancel before an import starts, and when the
+  import's operation ends (T-MCP-54).

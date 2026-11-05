@@ -65,6 +65,15 @@ export function phoneDigits(s: string | null | undefined): string {
 }
 
 /**
+ * What identifies a phone number when deciding whether an edit changed it (PR #2 review Q2-1): its letters and digits,
+ * case-folded. Punctuation and spacing are formatting (`+1 620 555 0100` = `+1-620-555-0100`), but the letters of a
+ * vanity number are part of it (`1-800-FLOWERS` ≠ `1-800-ATTACKR`, although both have the digits `1800`).
+ */
+export function phoneAlphanumerics(s: string | null | undefined): string {
+  return (s ?? "").replace(/[^\p{L}\p{N}]+/gu, "").toUpperCase();
+}
+
+/**
  * Phone normaliser (spec §Record normalisation): keep digits; 10 digits → `+1` + digits; 11 digits starting with 1 →
  * `+` + digits; otherwise the digits as given. `null` when there are no digits.
  */
