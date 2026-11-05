@@ -170,6 +170,54 @@ export function tabularReaderContract(name: string, make: () => TabularReader): 
       expect(f.kind).toBe("cancelled");
     });
 
+    it("D081 (PR #2 second review Q2-2): a file's bytes in place of its path give the same rows and the same inspection (CSV, TSV, headerless, ZIP)", async () => {
+      const r = make();
+      const cases: [string, Artifact][] = [
+        [
+          "csv/user-list-cp1252.csv",
+          { url: "file:///u.csv", kind: "csv", raw: true, delimiter: ";", encoding: "windows-1252" },
+        ],
+        ["csv/user-list.tsv", { url: "file:///u.tsv", kind: "csv", raw: true, delimiter: "\t" }],
+        ["datasets/ipeds_hd/hd2025_sample.csv", { url: "file:///x.csv", kind: "csv", expectedColumns: ["UNITID"] }],
+        [
+          "datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_sample.TXT",
+          { url: "file:///e.txt", kind: "txt", delimiter: "|", fieldCount: 23 },
+        ],
+        [
+          "datasets/nces_ccd/ccd_sch_029_2526_w_0a_sample.zip",
+          {
+            url: "file:///x.zip",
+            kind: "zip",
+            innerPath: /^ccd_sch_029_\d{4}_w_[0-9a-z]+_\w*\.csv$/,
+            encoding: "latin1",
+          },
+        ],
+      ];
+      for (const [rel, a] of cases) {
+        const fromPath = await all(r.rows(fx(rel), a, sig()));
+        expect(fromPath.length, rel).toBeGreaterThan(0);
+        // a view into a larger buffer (offset ≠ 0), as a slice of a read buffer would be
+        const raw = fixtureBytes(rel);
+        const padded = new Uint8Array(raw.length + 7);
+        padded.set(raw, 3);
+        expect(await all(r.rows(padded.subarray(3, 3 + raw.length), a, sig())), rel).toEqual(fromPath);
+      }
+      // more than one 64 KiB slice, with a multi-byte character across a slice boundary
+      const big = `name,city\n${Array.from({ length: 4000 }, (_, i) => `Café Ølé ${i},Emporia`).join("\n")}\n`;
+      const bigRows = await all(
+        r.rows(Buffer.from(big, "utf8"), { url: "file:///b.csv", kind: "csv", raw: true }, sig()),
+      );
+      expect(bigRows.length).toBe(4001);
+      expect(bigRows[3999]).toEqual(["Café Ølé 3998", "Emporia"]);
+      const rel = "csv/user-list-utf8-bom.csv";
+      const opts = { maxBytes: 1 << 20, headBytes: 16 };
+      expect(await r.inspect(fixtureBytes(rel), opts, sig())).toEqual(await r.inspect(fx(rel), opts, sig()));
+      expect(await r.inspect(fixtureBytes(rel), { maxBytes: 10, headBytes: 16 }, sig())).toMatchObject({
+        tooLarge: true,
+        sha256: null,
+      });
+    });
+
     it("inspect: size, SHA-256, head and UTF-8 validity; above the cap nothing is read", async () => {
       const r = make();
       const utf = await r.inspect(fx("csv/user-list-utf8-bom.csv"), { maxBytes: 1 << 20, headBytes: 16 }, sig());

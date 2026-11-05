@@ -36,7 +36,7 @@ import type { ExportNotice } from "../services/export/index.js";
 import { prospectLock } from "../services/operations/index.js";
 import type { AgentContext, DestructiveReservation } from "./context.js";
 import { BATCH_ERROR_UNTRUSTED, errorBody } from "./envelope.js";
-import { csvImportFile, EXPORT_FILENAME, exportReplaces, writeExportFile } from "./files.js";
+import { csvImportFile, EXPORT_FILENAME, exportReplaces, readCsvImportFile, writeExportFile } from "./files.js";
 import { OPERATION_UNTRUSTED, operationOutcome, UNKNOWN_OPERATION_MESSAGE, WaitMsSchema } from "./operations.js";
 import { CONTACT_TEXT, OUTREACH_TEXT, prospectsAttribution, under } from "./read-tools.js";
 import {
@@ -800,12 +800,14 @@ const csvImport = tool({
     // real path inside a folder listed in mcp.importDirs; a regular .csv / .tsv file of 1 B…50 MiB whose real path
     // has no dot-directory and is not under /proc, /sys, /dev or the data directory. On the agent route the App is
     // serve's, so the check runs on serve's settings (the same config file: serve and the MCP process share the data
-    // directory)
+    // directory). D081 (PR #2 second review Q2-2): the file is then opened once, the descriptor checked (the same
+    // file, one hard link) and read; the service parses those bytes and never opens the path by name, so a file
+    // swapped after the check is refused or never read
     const fileOf = (app: App) => {
-      const f = csvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
-      return { path: f.path, fileName: f.fileName };
+      const f = readCsvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
+      return { path: f.path, fileName: f.fileName, content: f.content };
     };
-    const resolveMapping = async (app: App, file: { path: string; fileName: string }) => {
+    const resolveMapping = async (app: App, file: { path: string; fileName: string; content: Uint8Array }) => {
       const preview = await app.csvImport.preview(file, ctx.signal);
       let mapping: HeaderMapping = a.mapping
         ? app.csvImport.mappingByName(a.mapping, preview.headers)
@@ -846,8 +848,11 @@ const csvImport = tool({
         };
       });
     }
-    // a refused path takes no lock: checked on a read App first, then again on the write access's App (its settings)
-    await ctx.access.read((app) => fileOf(app));
+    // a refused path takes no lock: checked on a read App first (the rule only, nothing opened), then again on the
+    // write access's App (its settings), where the file is opened and read once
+    await ctx.access.read((app) => {
+      csvImportFile(a.path, ctx.host.dataDir, app.settings.current().mcp.importDirs);
+    });
     // commit: the write access, held through the operation (§4); the import runs as the existing csv_import operation
     const started = await ctx.access.write(async (app, lease) => {
       const file = fileOf(app);

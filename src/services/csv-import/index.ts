@@ -50,6 +50,12 @@ export interface CsvFile {
   /** Local path of the uploaded file (the shell streams uploads to `<data dir>/imports/`). */
   path: string;
   fileName: string;
+  /**
+   * The file's bytes, already read by the shell (D081, PR #2 second review Q2-2: MCP `csv_import` reads its file once
+   * from a checked descriptor). When set, every read — the inspection, the preview, the dedupe review and the import —
+   * parses these bytes and `path` is never opened.
+   */
+  content?: Uint8Array;
 }
 
 export interface CsvPreview {
@@ -147,7 +153,7 @@ export class CsvImportService {
 
   async #inspect(file: CsvFile, signal: AbortSignal): Promise<ParsedFile> {
     const info = await this.deps.reader.inspect(
-      file.path,
+      file.content ?? file.path,
       { maxBytes: CSV_MAX_BYTES, headBytes: CSV_SNIFF_BYTES },
       signal,
     );
@@ -163,7 +169,7 @@ export class CsvImportService {
 
   async *#rows(file: CsvFile, p: ParsedFile, signal: AbortSignal): AsyncGenerator<string[]> {
     for await (const r of this.deps.reader.rows(
-      file.path,
+      file.content ?? file.path,
       {
         url: `file:///${encodeURIComponent(file.fileName)}`,
         kind: "csv",

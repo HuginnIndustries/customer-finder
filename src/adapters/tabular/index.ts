@@ -1,6 +1,7 @@
 // spec-M42 adapters/tabular (A01) — `TabularReader`: ZIP entry streaming (yauzl; entry chosen by regex), bytes decoded
 // with `TextDecoder(<adapter encoding>)` (a UTF-8 BOM is stripped by the decoder), csv-parse with the adapter's
-// delimiter, header / field-count assertion (spec-R237; T-KIT-05, T-DS-05, T-DS-12). File-only: no network.
+// delimiter, header / field-count assertion (spec-R237; T-KIT-05, T-DS-05, T-DS-12). File-only: no network. The source
+// is a path or the bytes of a file a shell already read (D081, Q2-2), streamed in 64 KiB slices like a file.
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
@@ -9,7 +10,7 @@ import { pipeline, Readable } from "node:stream";
 import { parse } from "csv-parse";
 import yauzl from "yauzl";
 import { decodeWindows1252, isWindows1252Label } from "../../domain/text/index.js";
-import type { Artifact, FileInspection, TabularFailure, TabularReader } from "../../ports/sources.js";
+import type { Artifact, FileInspection, TabularFailure, TabularReader, TabularSource } from "../../ports/sources.js";
 
 export function tabularError(f: TabularFailure): Error {
   return new Error(f.message, { cause: f });
@@ -18,11 +19,32 @@ export function tabularError(f: TabularFailure): Error {
 const drift = (what: string) => tabularError({ kind: "schema_drift", message: `schema_drift: ${what}` });
 const cancelled = () => tabularError({ kind: "cancelled", message: "Cancelled" });
 
+/** Bytes handed over in place of a path are read in slices of this size (as a file stream would deliver them). */
+const SLICE_BYTES = 64 * 1024;
+
+const asBuffer = (b: Uint8Array): Buffer => Buffer.from(b.buffer, b.byteOffset, b.byteLength);
+
+function* slices(b: Uint8Array): Generator<Buffer> {
+  const buf = asBuffer(b);
+  for (let i = 0; i < buf.length; i += SLICE_BYTES) yield buf.subarray(i, i + SLICE_BYTES);
+}
+
+/** A byte stream of the source: the file read by path, or the given bytes (never a path opened for them). */
+function streamOf(source: TabularSource): Readable {
+  return typeof source === "string" ? createReadStream(source) : Readable.from(slices(source), { objectMode: false });
+}
+
 /** Opens the first ZIP entry whose base name matches `re` (other entries, e.g. a SAS decoy, are skipped). */
-async function openZipEntry(file: string, re: RegExp | undefined): Promise<{ stream: Readable; close: () => void }> {
+async function openZipEntry(
+  file: TabularSource,
+  re: RegExp | undefined,
+): Promise<{ stream: Readable; close: () => void }> {
   let zip: yauzl.ZipFile;
   try {
-    zip = await yauzl.openPromise(file, { lazyEntries: true, autoClose: false });
+    const opts = { lazyEntries: true, autoClose: false };
+    zip = await (typeof file === "string"
+      ? yauzl.openPromise(file, opts)
+      : yauzl.fromBufferPromise(asBuffer(file), opts));
   } catch (e) {
     throw tabularError({ kind: "unsupported", message: `Unreadable ZIP file: ${(e as Error).message}` });
   }
@@ -60,7 +82,11 @@ async function* decode(source: AsyncIterable<Buffer>, encoding: string): AsyncGe
 export const MALFORMED_MIN = 10;
 
 export class FileTabularReader implements TabularReader {
-  async *rows(file: string, a: Artifact, signal: AbortSignal): AsyncGenerator<Record<string, string> | string[]> {
+  async *rows(
+    file: TabularSource,
+    a: Artifact,
+    signal: AbortSignal,
+  ): AsyncGenerator<Record<string, string> | string[]> {
     if (signal.aborted) throw cancelled();
     let close: () => void = () => {};
     let source: Readable;
@@ -68,7 +94,7 @@ export class FileTabularReader implements TabularReader {
       const z = await openZipEntry(file, a.innerPath);
       source = z.stream;
       close = z.close;
-    } else source = createReadStream(file);
+    } else source = streamOf(file);
     const encoding = a.encoding ?? "utf-8";
     // pipeline: a read error reaches the parser's iterator; early exits destroy every stage (errors → ignored callback)
     const parser = pipeline(
@@ -140,18 +166,18 @@ export class FileTabularReader implements TabularReader {
   }
 
   async inspect(
-    file: string,
+    file: TabularSource,
     opts: { maxBytes: number; headBytes: number },
     signal: AbortSignal,
   ): Promise<FileInspection> {
-    const size = (await stat(file)).size;
+    const size = typeof file === "string" ? (await stat(file)).size : file.byteLength;
     if (size > opts.maxBytes) return { bytes: size, tooLarge: true, sha256: null, head: new Uint8Array(), utf8: false };
     const hash = createHash("sha256");
     const utf8 = new TextDecoder("utf-8", { fatal: true });
     let valid = true;
     const head: Buffer[] = [];
     let headLen = 0;
-    for await (const chunk of createReadStream(file) as AsyncIterable<Buffer>) {
+    for await (const chunk of streamOf(file) as AsyncIterable<Buffer>) {
       if (signal.aborted) throw cancelled();
       hash.update(chunk);
       if (headLen < opts.headBytes) {

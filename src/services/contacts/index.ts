@@ -16,7 +16,7 @@ import { CREATED_VIA, editorShell, FIELD_EDITORS, ServiceError } from "../../dom
 import { contactPrompt, deriveSlots, type PromptPage } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
-import { codePointLength, normaliseEmail, phoneDigits } from "../../domain/text/index.js";
+import { codePointLength, normaliseEmail, phoneAlphanumerics } from "../../domain/text/index.js";
 import { normaliseWebsite } from "../../domain/url/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { FetchBudgets, PageFetcher } from "../../ports/fetch.js";
@@ -541,8 +541,9 @@ export class ContactsService {
 
   /**
    * Edit in place (spec-R079). PR #2 review P2-2, every shell: a changed email or phone (the email as normalised, the
-   * phone by its digits) clears `verified` — verification attests the values it was made on (spec-R075, review R5) —
-   * and a row whose values changed records the editor's shell in `updated_via`.
+   * phone by its letters and digits, case-folded — review Q2-1: a vanity number's letters count, punctuation and
+   * spacing do not) clears `verified` — verification attests the values it was made on (spec-R075, review R5) — and a
+   * row whose values changed records the editor's shell in `updated_via`.
    */
   update(contactId: number, patch: Partial<ContactInput>, opts: ContactEditOptions = {}): ContactRow {
     const editor = contactEditor(opts.editor);
@@ -564,7 +565,7 @@ export class ContactsService {
     const upd: Partial<ContactRow> = { ...merged, dedupeKey: key };
     if (patch.notes !== undefined) upd.notes = blank(patch.notes);
     const emailChanged = merged.email !== cur.email;
-    const phoneChanged = phoneDigits(merged.phone) !== phoneDigits(cur.phone);
+    const phoneChanged = phoneAlphanumerics(merged.phone) !== phoneAlphanumerics(cur.phone);
     if (cur.verified && (emailChanged || phoneChanged)) upd.verified = false;
     const changed =
       (["name", "title", "email", "phone"] as const).some((k) => merged[k] !== cur[k]) ||
