@@ -3684,3 +3684,150 @@ the identity check refuses — the Windows path; a link to the checked inode rea
 
 **Counts.** `pnpm check` **858 passed + 4 skipped** (80 files; 54af5c7 841 + 4, +17). `pnpm build` ok.
 `node scripts/install-check.mjs` **PASS** (`npm_config_offline=true`, npm cache).
+
+## PR #3 final-review fixes (R3-1–R3-4)
+
+The final independent review of PR #3 (`feat/mcp-route-serve` @4c9edde, verdict **MERGE-AFTER-FIXES**, report
+`cf-reviews/review2-pr3.md`) found R3-1 (medium-low), R3-2 (medium), R3-3 (low) and R3-4 (low / informational).
+Orchestrator rulings: fix R3-1–R3-3, accept R3-4 as designed with one sentence in A06 §11; D082 records the decisions.
+Commits: code + tests `d2197d3`, then these docs. Not pushed.
+
+**R3-1 — the merge fold compared a phone by its digits.** `MergeService`'s `foldContact` used its own `digitsOf`, so
+a verified `1-800-FLOWERS` folded into `1-800-ATTACKR` (both `1800`) carried `verified` — in every shell, a routed
+`prospects_merge` included. Now `phoneAlphanumerics` (domain/text), exactly as `ContactsService.update` since Q2-1.
+The same mechanism decided `verified` in one more place, the decoder's verbatim check (`isVerified`, spec-R075): the
+digits `1620555` of `1-620-555-GROW` matched a page that shows `1-620-555-FLOW`. A phone that carries letters is now
+verified only when, besides the digit rule (unchanged), its letters and digits occur in the content in order,
+separated by formatting only (no letter or digit between), not inside a longer word or number, and a leading `1` may
+be absent there (`phoneLettersOccur`; at most 40 letters and digits are looked up). The rule only removes verified
+marks the letters contradict; it never adds one the digit rule refused.
+
+Every phone comparison in `src/` (grep of `phoneDigits`, `\D`, `phone ===` / `!==`, `normalisePhone`), and the
+decision for each:
+
+| Site | What it decides | Decision |
+|---|---|---|
+| `services/contacts` `ContactsService.update` (`phoneChanged`) | clears `verified` when the phone changes | already `phoneAlphanumerics` (Q2-1); kept |
+| `services/merge` `foldContact` (`samePhone`, was `digitsOf`) | carries `verified` onto the kept contact (A05 R5) | **fixed**: `phoneAlphanumerics` |
+| `domain/decode` `isVerified` / `phoneTokens` | `verified` of a decoded contact (spec-R075) | **fixed**: digit rule + `phoneLettersOccur` |
+| `domain/dedupe` `recordMergeKeys` `tel:<digits>` (≥ 10 digits) | record grouping, CSV-import duplicate matches (`#matchIndex`) | kept digits-only: documented key (D045, spec-R204); it proposes a match and never decides `verified`; a vanity number has < 10 digits, so it gets no `tel:` key |
+| `domain/text` `normalisePhone` (`domain/osm`, `domain/records`) | storage form of an OSM / dataset phone | kept: a normaliser, not a comparison (spec §Record normalisation) |
+| `domain/heuristics/html` `cleanTel` | whether a `tel:` link holds a phone (≥ 3 digits) | kept: a validity check |
+| `services/merge` field conflicts (`kept !== dropped`, `mainPhone`) | the merge report's conflicts | kept: exact comparison (stricter; reporting only) |
+| `agent/write-tools` `mayOverwrite` (`after[k] !== before[k]`) | destructive count of an edit | kept: exact comparison (conservative: a reformatting counts) |
+| `contactDedupeKey`, `upsertContacts` | contact dedupe | no phone involved (email, else name + title) |
+
+**R3-2 — concurrent csv_import calls each held their whole file (regression from Q2-2).** Since D081 `readAll` reads
+the file (≤ 50 MiB + 1) into memory, and the dry run keeps it through preview and matches, the import through its
+operation; the in-flight budget counts only request bodies (~200 bytes here). The ruling took the reviewer's option
+(b): a process-wide counting limit in the agent core — `ContentSlots` / `csvImportContents` in `agent/files.ts`, at
+most **2** contents at once (≤ 100 MiB), module state, so an MCP process's local calls share one count and every
+routed call in `serve` shares `serve`'s. `csv_import` takes a slot right before `readCsvImportFile`; past the limit it
+is refused before reading with `ServiceError("operation_busy", "another file import is being read; retry shortly",
+{details: {maxFiles: 2, maxBytes}})` — exit 4, a tool error (routed: inside the 200 answer; no plan token, csv_import
+is not egress). The slot is given back in `finally` after a dry run's answer (success, error, cancel), on any throw
+or a `needs_confirmation` before an import starts, and on the import operation's `done` (succeeded, failed, cancelled,
+past its deadline; `done` never rejects).
+
+Memory, re-measured with the reviewer's c-mem probe shape (scratch `r3-mem-probe.mjs`, not committed): the built
+`dist/` of each tree (4c9edde built in the RED worktree; the fixed tree), `serve` in-process through `startServer` on a
+temp data directory (temp `CUSTOMER_FINDER_HOME`, in-memory keyring hook), a 45.0 MiB CSV in a listed folder, and
+`srv.agent.host.call` (`AgentRpcHost.call`) once, then 12 times concurrently, under `node --expose-gc` (gc before
+each baseline). The peak is sampled at the entry and exit of every preview / matches pass (no timer fires while the
+bytes are parsed, see open item 1):
+
+| Tree | 1 dry run | 12 concurrent dry runs |
+|---|---|---|
+| 4c9edde | +46.6 MiB ArrayBuffers, +133.1 MiB RSS, 1.4 s, 1 ok | **+545.4 MiB ArrayBuffers, +672.3 MiB RSS**, 15.5 s, 12 ok |
+| fixed | +46.6 MiB ArrayBuffers, +128.5 MiB RSS, 1.4 s, 1 ok | **+91.6 MiB ArrayBuffers, +92.8 MiB RSS**, 2.7 s, 2 ok + 10 `operation_busy` |
+
+(The review measured +45 / +544 MiB ArrayBuffers.)
+
+**R3-3 — agent-route body reads had no time bound.** `server/body.ts`: `ReadOptions` gains `idleMs` / `totalMs`;
+`boundedReader` races each `reader.read()` against the idle timer and the time left to the overall deadline; on a
+timeout it releases the reader (the pending read is rejected, nothing more is read) and throws `HttpError(408,
+"request_timeout", …)`; past the deadline nothing more is read even when bytes are waiting. `discardBody` takes the same
+options and stops there. An expired timer resolves only from a `setImmediate` — after one more I/O poll — so bytes
+that arrived while the event loop was blocked past the timeout are read first. `server/routes/agent.ts`:
+`AGENT_BODY_IDLE_MS = 10_000`, `AGENT_BODY_TOTAL_MS = 60_000`, `AgentEndpoint.bodyTimeouts` (options `bodyIdleMs` /
+`bodyTotalMs`; `startServer` `agentBodyIdleMs` / `agentBodyTotalMs`, tests only) applied to the hello read, the call
+read and the busy discard. A stalled call → `refusal` → signed 408 with `planSpent: false` (not a failed attempt);
+the `finally` releases the in-flight lease; security.ts's `Connection: close` (every non-200) closes the connection.
+A stalled hello → `stalledHello` → a 408 counted as a failed attempt (class `hello-timeout`), like the hello's other
+body refusals. A busy call with a stalled body gets its 429 when the discard stops. The MCP client, which always
+sends a complete body, maps a 408 to `internal` with `planSpent: false` (the plan token is given back).
+
+**R3-4** — accepted as designed: one sentence in A06 §11.11 (the MCP side's count may under-count `serve`'s, also
+with no reservation when its read found nothing to overwrite; `serve`'s per-token cap is authoritative).
+
+**Docs.** D082 (DECISIONS); A05 §17 (R5 clause: the phone compared by letters and digits; a "PR #3 final-review
+fixes" subsection for R3-1's decoder rule and R3-2); A06 §3.2 (body timeouts), §3.3 (the hello's 408 counts), §7 (A7
+extended, A10 new), §8 (T-RTE-18, T-RTE-19), §11.11 (R3-4), §11.13 (new) and a closing subsection; architecture.md
+(`files.ts`); CHANGELOG [Unreleased] (Fixed, Security).
+
+**Tests** (14 new; all use literals and symbols that exist on 4c9edde):
+- `test/integration/review3-pr3.test.ts` (2): T-MRG-09 — `MergeService` dry run and merge, both editors (`1-800-FLOWERS`
+  into `1-800-ATTACKR` dropped; `1 800 flowers` and a filled phone carried; other digits dropped); T-DEC-10 —
+  `isVerified` (other letters, a longer word, formatting and case, digits-only phones unchanged, the email rule).
+- `test/mcp/review3-pr3.test.ts` (5): T-MCP-53 — `prospects_merge` dry run and merge; T-MCP-54 ×4 — three concurrent
+  dry runs of a 16 MiB file (2 read, 1 `operation_busy` with exit 4 and the message, ArrayBuffers grow < 2.5 × the
+  file while two wait), two calls that fail after reading and one cancelled at the gate (its server-side signal
+  aborted it) give their slots back, an import's slot comes back on success, `needs_confirmation` and a failed read,
+  and an import holds its slot until its operation's `done` settles (one of two dry runs busy meanwhile, both read
+  after).
+- `test/mcp/route-r3.test.ts` (2): T-RTE-18 — the same in `serve` (three routed dry runs: 2 read, 1 busy; failures
+  release; every call an `agent.call` line in `serve`), and a routed `prospects_merge` of the vanity pair.
+- `test/server/agent-route-r3.test.ts` (5): T-RTE-19 over raw sockets, idle 300 ms / overall 1.5 s — a stalled call
+  (2 MiB declared with 1 KiB sent, 100 B declared with none, chunked) gets a signed 408 between the idle timeout and the
+  deadline, `Connection: close`, the socket closed, the lease back to 0, nothing ran, and a complete call works after;
+  a trickling body gets the 408 at the deadline; with four large calls trickling in flight, a fifth with a stalled body
+  gets its signed 429 within the idle timeout; a stalled hello gets a 408 and an `agent.refused` `hello-timeout` line;
+  bytes written right before the process blocks for twice the idle timeout (in a check-phase callback, so the next
+  iteration runs the expired timer before it polls the socket) are read — a 200, not a 408.
+- `test/testkit/csv-gate.ts` (new): the gate after the read (`CsvImportService.prototype.preview`, every App in the
+  process), the held operation end (`commit`'s `done`), the large CSV and the concurrent-call helper;
+  `test/testkit/serve.ts`: `bodyIdleMs` / `bodyTotalMs`.
+
+**RED** at 4c9edde (detached worktree `<scratch>/cf-red-r3`, `node_modules` linked, the four test files and
+the two testkit files copied; removed afterwards; log `cf-reviews/fix-r3-red-4c9edde.log`): **13 of 14 fail, every one
+on an `AssertionError`** — `'Contact #2 is the same person as #1 …' to match /verified flag dropped/` (service,
+MCP, routed), `expected true to be false` (`1-620-555-GROW` verified), `calls that read the file: expected 3
+to be 2` (local ×3, routed), `… while the import holds its bytes: expected 2 to be 1`, and `{"status":0, …,
+"closedMs":null}: expected +0 to be 408` / `429` (no answer within 4 s: stalled call, trickle, busy, hello). Green on
+both: the blocked-loop test (no timer on 4c9edde to misfire) — a control, proven by mutation below.
+
+**Mutation check** (`mutation_check.py`, each mutant restored by content and the bytes verified; the six source files'
+SHA-256 checked afterwards; log `cf-reviews/fix-r3-mutation.log`): **18 / 18 killed** — merge by digits only (T-MRG-09,
+T-MCP-53, routed merge); the decoder ignoring letters (T-DEC-10); the trailing word boundary off (T-DEC-10); the slot
+check off, and the limit 3 (T-MCP-54 ×2, T-RTE-18); no release after a dry run (T-MCP-54 ×2, T-RTE-18); no release on
+a failure before the import starts, and on `needs_confirmation` (T-MCP-54 ×2 each); no release at the operation end,
+and a release at the start instead (the held-operation test); the idle timeout ignored (stall ×3 tests); the
+deadline ignored (trickle); the busy discard without timeouts (busy); the call read without timeouts (stall,
+trickle); the hello read without timeouts, and its 408 turned back into the 422 (hello); the lease not released
+(stall, trickle); the expired timer resolving before the I/O poll (blocked-loop). The first run had that last mutant
+**surviving**: the test blocked the loop inside a timers-phase callback, where Node's timer pass had already fixed its
+`now`, so the expired idle timer only ran after the poll — the state the guard covers was not constructed. Moving the
+block (and the write before it) into a `setImmediate` callback builds it; the mutant is killed on every run (4 of 4)
+and the real code passes (5 of 5 runs of the file).
+
+**Counts.** 4c9edde: `pnpm check` 858 passed + 4 skipped (80 files). Now: **872 passed + 4 skipped** (84 files; +14).
+`pnpm build` ok. `node scripts/install-check.mjs` **PASS** (`npm_config_offline=true`, npm cache, temp
+`CUSTOMER_FINDER_HOME`; file secret backend through the installed container's in-memory keyring).
+
+**Open / uncertain.**
+1. **New finding, not fixed (needs a ruling): an in-memory parse starves the event loop.** Since D081 the tabular
+   adapter parses bytes through `Readable.from` slices, which runs entirely on microtasks: the probe's 5 ms interval
+   timer did not fire once during a 45 MiB dry run (1.4 s), during 12 concurrent dry runs on 4c9edde (15.5 s) or 2 on
+   the fixed tree (2.7 s), and fired once during a routed import of the 45 MiB file (8.1 s, longest gap 8.0 s). For
+   that long `serve` answers no HTTP request (web UI, agent route). Before D081 the parse streamed from the file and
+   yielded on every read. R3-2 bounds the dry-run case to two parses at once; the new body timers are robust to it
+   (the `setImmediate` guard); a fix would yield (`setImmediate`) every few slices in `adapters/tabular` when the
+   source is bytes.
+2. On a cancel or a deadline the operation's `done` settles at once, and the slot is given back then; the operation's
+   own run can hold the bytes a little longer, until it sees the abort at its next row.
+3. The content slots are module state: an in-process `serve` and an MCP shell in one process (the tests) share them;
+   in production each process has its own, as the ruling asks.
+4. A csv_import refused busy in `serve` is a tool error inside a 200 answer, not the route's 429, so it carries no
+   `details.mode` and the router does not retry it; the message asks the agent to retry.
+5. Local Linux only; the OS matrix (CI) has not run on this tree. The blocked-loop test depends on libuv's phase order
+   (timers → poll → check), which is the same on every platform.

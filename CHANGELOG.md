@@ -103,6 +103,10 @@ versions follow [Semantic Versioning](https://semver.org/).
   `mcp.importDirs` and marks the rows the agent edits; clearing or replacing a value and overwriting an export count
   against both the MCP server's and `serve`'s destructive caps (`serve`'s answer reports the count it kept); an
   egress operation `serve` refuses at start no longer spends the plan token.
+- A vanity number's letters now count wherever a phone decides the verified mark (PR #3 final review R3-1, D082), in
+  every shell: a merge no longer carries a duplicate contact's verified mark onto a number with the same digits but
+  other letters (`1-800-FLOWERS` folded into `1-800-ATTACKR`), and a contact found on a website is no longer marked
+  verified when the page shows its digits with other letters (`1-620-555-GROW` against `1-620-555-FLOW`).
 
 ### Security
 
@@ -138,6 +142,14 @@ versions follow [Semantic Versioning](https://semver.org/).
   never read; a hard-linked file is refused; and a missing file behind a link that leads out of a listed folder gets
   the same answer as an existing one (no existence check through it). A contact's phone edit that changes only the
   letters of a vanity number (`1-800-FLOWERS` → `1-800-ATTACKR`) now unverifies the contact (Q2-1).
+- PR #3 final review (R3-2, R3-3, D082):
+  - MCP `csv_import` holds at most two files in memory at once per process (the MCP server, or `serve` for every
+    routed call), at most 100 MiB; a further call is refused as busy before it reads its file ("another file import
+    is being read; retry shortly", exit 4). Before, each concurrent call held its whole file (12 dry runs of a 45 MiB
+    file: +545 MiB in `serve`; now +92 MiB).
+  - Agent-route requests whose body stalls (10 s without data) or trickles (60 s overall) get a 408 and are closed,
+    and give back their share of the in-flight budget; a call refused as busy with a stalled body gets its 429 within
+    the same 10 s. Before, a stalled body held its share for up to 5 minutes.
 
 ## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
 

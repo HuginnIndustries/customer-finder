@@ -671,9 +671,12 @@ rule changes below override the sections they name. Implementation, tests and RE
 - **R5 — merge keeps a folded contact's notes and verified flag (§9.4).** When a contact of the merged prospect
   duplicates one of the keeper's, the keeper's contact gets the empty fields filled and the dropped contact's notes
   appended (blank line between). It becomes verified only if the dropped contact was verified and the email or phone
-  it was verified on is the value the kept contact now holds. Each fold is reported in `warnings` (contact ids, the
-  fields filled, notes appended or not, verified carried or dropped; no values). If the appended notes would exceed
-  10 000 characters, the merge is refused (`validation`, `fields[0].path = "contacts"`) and nothing is written.
+  it was verified on is the value the kept contact now holds — a phone compared by its letters and digits,
+  case-folded (PR #3 final review R3-1, D082, the Q2-1 rule): a verified `1-800-FLOWERS` folded into `1-800-ATTACKR`
+  (both the digits `1800`) does not carry the flag; `1 800 flowers` does. Each fold is reported in `warnings`
+  (contact ids, the fields filled, notes appended or not, verified carried or dropped; no values). If the appended
+  notes would exceed 10 000 characters, the merge is refused (`validation`, `fields[0].path = "contacts"`) and
+  nothing is written.
 - **R6 — cancelling before the start sends nothing (§7.5).** If the starting call is cancelled while it waits for the
   write slot, the operation never starts, nothing is sent and the plan token stays valid. An abort that lands before
   the listener is attached still cancels the operation.
@@ -791,3 +794,20 @@ Detail and RED evidence: `docs/BUILD-LOG.md` §PR #2 second-review follow-ups (Q
   only when it would lie inside a listed folder on real paths: the real path of its deepest existing ancestor, links
   followed on the way (a dangling link's target included). A missing and an existing file behind a link that leads
   out get the same outside refusal.
+
+### PR #3 final-review fixes (R3-1–R3-2, 2026-11-04, D082)
+
+The final review of PR #3 found two items that change A05 behaviour (in every shell; A06 §11 has the routed side and
+R3-3 / R3-4). Detail, RED evidence and mutation results: `docs/BUILD-LOG.md` §PR #3 final-review fixes (R3-1–R3-4).
+
+- **R3-1 — a vanity number's letters count wherever a phone decides `verified`.** The merge fold (R5 above) and,
+  as Q2-1 did for `ContactsService.update`, the decoder's verbatim check (spec-R075): a phone that carries letters
+  is verified only when, besides the ≥ 7 digits, its letters and digits occur in the supplied content in order,
+  separated by formatting only and not inside a longer word or number (`1-620-555-GROW` is not verified by a page that
+  shows `1-620-555-FLOW`). Digits-only phones keep the spec-R075 rule unchanged; the digits-only record merge key
+  `tel:` (D045) is unchanged — it never decides `verified`.
+- **R3-2 — at most two csv_import files in memory (§11 T6, D082).** Since Q2-2 a call holds its whole file (≤ 50 MiB)
+  while it runs. The process holds at most **2** such contents at once (≤ 100 MiB); a further call is refused before
+  its file is read with the retryable `operation_busy` (exit 4) "another file import is being read; retry shortly".
+  The slot is given back after a dry run's answer, on any failure or cancel before an import starts, and when the
+  import's operation ends (T-MCP-54).

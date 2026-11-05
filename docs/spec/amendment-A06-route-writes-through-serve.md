@@ -78,15 +78,21 @@ agent ──MCP──► customer-finder mcp ─┬─ read tool → local read-
      larger than 1 MiB. A call past either bound has its body read and dropped (≤ the cap) and gets a signed `429`
      `operation_busy` with `planSpent: false`; nothing runs. The MCP client returns it as `operation_busy` (exit 4,
      `details {pid, mode: "serve"}`, the same shape as a held lock: retry later).
+   - **Body timeouts** (D082, PR #3 final review R3-3): every body read of the route — the hello, a call, and a busy
+     call's discard — stops after **10 s** without a byte or **60 s** after it began. A stalled hello or call gets a
+     `408` `request_timeout` with the standard error body (a call's signed, with `planSpent: false`), a busy call its
+     `429`; the answer closes the connection, and the call's in-flight lease is released with it. A timer that
+     expired while the event loop was blocked decides only after one more I/O poll, so bytes that arrived meanwhile
+     are read first. (Before, a stalled body held its lease until Node's 300 s request timeout.)
    - A browser page cannot meet these. A cross-origin `fetch` with an `Authorization` header needs a CORS preflight,
      which `serve` refuses. Same-origin pages are our own UI, which never sends the header. And a browser always sends
      `Origin` on a POST.
    - The session cookie and CSRF token are **not** accepted on this route. The browser token is **not** accepted on
      any other route.
 3. **Failed attempts** are rate-limited like the launch token (spec-R152, more than 5 per minute → 429). A failed
-   attempt is every refusal before the bearer check — on the hello also its 415, its 413 and a malformed body
-   (422); refusals after the bearer check (the missing nonce's 400, the call's 415 and 413, the version check, the
-   in-flight budget's 429) and a hello of another `rpc` do not count. Failures are logged without the presented
+   attempt is every refusal before the bearer check — on the hello also its 415, its 413, a malformed body (422) and
+   a stalled body (408, D082); refusals after the bearer check (the missing nonce's 400, the call's 415, 413 and 408,
+   the version check, the in-flight budget's 429) and a hello of another `rpc` do not count. Failures are logged without the presented
    token, at most one line per refusal class and minute plus a suppressed-count summary (D074; the launch limiter
    does not log failures at all).
 3a. **`serve` proves itself first** (D071, review S1). Before every call the MCP process sends
@@ -193,9 +199,10 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 | A4 | Egress without consent through the route | The route does not check consent itself (same trust as the CLI, §3.5). The MCP side forwards an egress call only after its consent gate, and `serve` still runs the drift check. Consent is still enforced end to end for the agent | T-RTE-05 |
 | A5 | Version skew between the MCP install and `serve` | The `rpc` + `version` check refuses | T-RTE-07 |
 | A6 | The token leaks into logs | Neither side logs the token or the headers; redactor registration for the token | T-RTE-04 |
-| A7 | A local process (any user) exhausts serve's memory or bandwidth with large or many bodies | The hello's 1 KiB and the call's 24 MiB caps are enforced on the declared length at the gate, before the body is read; chunked bodies are cut off at the cap; a refused body is never drained (`Connection: close`). Authenticated calls share an in-flight budget (64 MiB declared, ≤ 4 calls over 1 MiB): past it a signed 429 `operation_busy`, nothing runs (D080, P3-3 / P3-4) | P3-3 / P3-4 tests (`test/server/agent-route-p3.test.ts`) |
+| A7 | A local process (any user) exhausts serve's memory or bandwidth with large or many bodies | The hello's 1 KiB and the call's 24 MiB caps are enforced on the declared length at the gate, before the body is read; chunked bodies are cut off at the cap; a refused body is never drained (`Connection: close`). Authenticated calls share an in-flight budget (64 MiB declared, ≤ 4 calls over 1 MiB): past it a signed 429 `operation_busy`, nothing runs (D080, P3-3 / P3-4). A body that stalls (10 s without a byte) or trickles (60 s overall) is cut off with a 408 and its lease released (D082, R3-3) | P3-3 / P3-4 tests (`test/server/agent-route-p3.test.ts`), T-RTE-19 |
 | A8 | A peer on the path rewrites the HTTP status of a signed answer (a 5xx turned into a 4xx refusal that would return the plan token or the destructive budget) | The signature covers the status (D080, P3-5); a mismatch is `internal` "not signed", no restore | P3-5 tests |
 | A9 | A routed operation keeps running after the agent's MCP process exited | The MCP shutdown cancels every remote handle last seen running (≤ 1 s, signed path; D080, P3-1) | P3-1 tests (`test/mcp/route-p3.test.ts`) |
+| A10 | Small agent calls make serve hold large files: each `csv_import` holds its whole file (≤ 50 MiB, D081) while it runs, outside the request-body budget | At most 2 file contents in memory at once per process (≤ 100 MiB), shared by every routed call; past it `operation_busy` before the file is read (D082, R3-2) | T-RTE-18 |
 
 ## 8. Tests (offline: a real `serve` over 127.0.0.1 in-process or as a built child, as in test/server)
 
@@ -222,6 +229,8 @@ and retrying every 250 ms. Then it starts, or fails as today. A `serve` holder i
 | T-RTE-15 | P2-3 / P2-5 / P2-6 with `serve` running: the same `tools/list` (destructive annotations), escaped consent text, `statement` untrusted (`test/mcp/route-p2.test.ts`) |
 | T-RTE-16 | PR #2 second review Q2-2 / Q2-3 (D081) routed: a file swapped for a link after the check is refused in `serve` or reads the checked file, never the target (dry run and import); a hard-linked file is refused; a normal file previews and imports; a missing and an existing file behind a directory link that leads out get the same refusal (`test/mcp/route-q2.test.ts`) |
 | T-RTE-17 | Q2-1 routed: a `contacts_update` that changes only a vanity number's letters unverifies in `serve`; spacing and case do not |
+| T-RTE-18 | PR #3 final review R3-2 / R3-1 (D082) routed: of three concurrent `csv_import` dry runs of a large file two read it in `serve` and one is `operation_busy` before reading; calls that failed after reading give their slots back; a `prospects_merge` of a verified `1-800-FLOWERS` into `1-800-ATTACKR` does not carry `verified` in `serve` (`test/mcp/route-r3.test.ts`) |
+| T-RTE-19 | R3-3 (D082), raw sockets: a stalled call (mid-body, no byte, chunked) gets a signed 408 within the idle timeout, the connection closes and its lease is released; a trickling body gets the 408 at the overall deadline; a busy call with a stalled body gets its 429 within the idle timeout; a stalled hello gets a 408 and counts; bytes that arrived during a blocked event loop are read, not timed out (`test/server/agent-route-r3.test.ts`) |
 
 All of A05's T-MCP tests must stay green unchanged after the move to `src/agent` (MS22a is behaviour-preserving).
 
@@ -307,7 +316,9 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
     `notes_replace` items that succeeded count too). The MCP process settles its reservation to that number, never
     above what it reserved; a peer without the field settles to the items that succeeded. A row changed between the
     MCP process's read and `serve`'s write can make `serve` keep more than the MCP side reserved; the MCP side then
-    under-counts that difference (`serve`'s own cap is exact). `destructive` is optional and was added without an
+    under-counts that difference (`serve`'s own cap is exact). This is accepted as designed (PR #3 final review R3-4,
+    D082): the MCP side's count may under-count `serve`'s — it takes no reservation at all when its read found nothing
+    to overwrite — and `serve`'s per-token cap is the authoritative bound. `destructive` is optional and was added without an
     `rpc` bump (D081): both ends of the route always run the same app version — the version check (§3.4) refuses any
     other pair before a tool runs — so a peer that lacks the field is never a supported pairing, and the fallback
     (settle to the items that succeeded) only keeps the MCP side's cap conservative.
@@ -318,6 +329,15 @@ are in `docs/BUILD-LOG.md` (MS22b and MS22c, "Interpretations").
     of the file crosses the route; the MCP process sends only the path. A hard-linked file is refused in `serve` as
     locally; Q2-3's missing-path rule (the deepest existing ancestor's real path) is the core's, so it holds in
     `serve` too.
+13. **`serve` holds at most two `csv_import` files at once** (PR #3 final review R3-2, D082). Since §11.12 a call
+    holds its whole file in memory (≤ 50 MiB) while it runs — the request body is ~200 bytes, so the in-flight budget
+    (§3.2) never sees it. The core counts the contents held per process (`csvImportContents`, at most 2, ≤ 100 MiB):
+    every routed call in `serve` shares one count (the MCP process's local calls share their own). A call past it is
+    refused before its file is read with the retryable `operation_busy` "another file import is being read; retry
+    shortly" — a tool error inside a 200 answer, no plan token involved. The slot is given back after a dry run's
+    answer, on any failure or cancel before an import starts, and when the import's operation ends. Measured with
+    the reviewer's probe (a built `serve`, a 45 MiB file, 12 concurrent dry runs): +545 MiB ArrayBuffers before,
+    +92 MiB after (BUILD-LOG "PR #3 final-review fixes").
 
 Also decided in the build:
 
@@ -392,3 +412,16 @@ second-review follow-ups (Q2-1–Q2-3) and D081" has the tests and RED evidence)
    with more than one hard link is refused (§11.12, T-RTE-16).
 3. **Q2-3** — a missing path is judged by where it would lie on real paths (T-RTE-16).
 4. **D081** also records that the `destructive` answer field (§11.11) needed no `rpc` bump.
+
+### PR #3 final-review fixes (R3-1–R3-4, D082)
+
+The final review of PR #3 (`cf-reviews/review2-pr3.md`, verdict MERGE-AFTER-FIXES) found two medium-low / medium items
+and two low ones; BUILD-LOG "PR #3 final-review fixes (R3-1–R3-4)" has the tests, the RED evidence and the mutation
+results:
+
+1. **R3-1** — a merge folds a verified contact's flag only onto the same phone by letters and digits (A05 R5, the
+   Q2-1 rule), in every shell and in `serve` (T-RTE-18); the decoder's verbatim check counts a phone's letters too.
+2. **R3-2** — at most two `csv_import` file contents in memory per process (§11.13, A10, T-RTE-18).
+3. **R3-3** — agent-route body reads time out: 10 s idle, 60 s overall (§3.2, A7, T-RTE-19).
+4. **R3-4** — the MCP side's destructive count may under-count `serve`'s; accepted, `serve`'s cap is authoritative
+   (§11.11).

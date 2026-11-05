@@ -95,7 +95,8 @@ While `serve` runs, `mcp/` sends its write and egress calls to `server/` over HT
     are checked before a service reads them: inside a folder listed in `mcp.importDirs` (D077, on the settings of the
     App that runs the call — `serve`'s when routed), then the D063 rules; the file is then opened once, checked on
     the descriptor (D081) and handed to the service as bytes, which the `TabularReader` port accepts in place of a
-    path;
+    path; at most two such contents are held at once per process (`csvImportContents`, D082), a further call is
+    `operation_busy` before it reads;
   - shared by both hosts: `limits.ts` (`RollingLimits`: the call-rate and rolling destructive caps) and
     `operation-table.ts` (the SDK-free operation-handle table);
   - the agent route's two halves (A06): `rpc.ts` (the wire format and its zod schemas, the `rpc` protocol number,
