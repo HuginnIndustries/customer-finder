@@ -89,14 +89,24 @@ export function ActionButton(props: {
   );
 }
 
-/** A labelled form field (label element bound by id). */
-export function Field(props: { label: string; hint?: string; children: (id: string) => JSX.Element }) {
+/** A labelled form field (label element bound by id); `error` is the server's message for this field (spec-R173). */
+export function Field(props: {
+  label: string;
+  hint?: string;
+  error?: string | null | undefined;
+  children: (id: string) => JSX.Element;
+}) {
   const id = useId();
   return (
     <div class="field">
       <label for={id}>{props.label}</label>
       {props.children(id)}
       {props.hint && <small class="hint">{props.hint}</small>}
+      {props.error && (
+        <small class="field-error" role="alert">
+          {props.error}
+        </small>
+      )}
     </div>
   );
 }

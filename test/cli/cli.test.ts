@@ -211,7 +211,7 @@ describe("MS13 CLI shell", () => {
     );
     const r = await h.run(["note", "1", "hello"]);
     expect(r.code).toBe(4);
-    expect(r.err).toContain(`customer-finder is running (pid ${pid}) — use the web app or stop it`);
+    expect(r.err).toContain(`customer-finder serve (pid ${pid}) holds the data directory — stop it or use the web app`);
     // read-only commands open the database read-only and do not need the lock (spec-R007)
     expect((await h.run(["list"])).code).toBe(0);
     child.kill();

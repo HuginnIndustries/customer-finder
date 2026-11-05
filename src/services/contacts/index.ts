@@ -4,12 +4,19 @@
 import { type DecodedContact, decodeContacts, outcomeMessage } from "../../domain/decode/index.js";
 import { contactDedupeKey } from "../../domain/dedupe/index.js";
 import { contactPageUrls, contactQueries, sniffFeed } from "../../domain/heuristics/index.js";
-import type { ContactProvenance, OperationReport, OperationStep, SearchResult } from "../../domain/model/index.js";
-import { ServiceError } from "../../domain/model/index.js";
+import type {
+  ContactProvenance,
+  CreatedVia,
+  FieldEditor,
+  OperationReport,
+  OperationStep,
+  SearchResult,
+} from "../../domain/model/index.js";
+import { CREATED_VIA, editorShell, FIELD_EDITORS, ServiceError } from "../../domain/model/index.js";
 import { contactPrompt, deriveSlots, type PromptPage } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
-import { codePointLength, normaliseEmail } from "../../domain/text/index.js";
+import { codePointLength, normaliseEmail, phoneDigits } from "../../domain/text/index.js";
 import { normaliseWebsite } from "../../domain/url/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { FetchBudgets, PageFetcher } from "../../ports/fetch.js";
@@ -30,6 +37,22 @@ import { NOT_FOUND_MESSAGE, WEBSITE_INVALID_MESSAGE } from "../pipeline/index.js
 import { type Config, type SettingsService, searchFailureMessage } from "../settings/index.js";
 
 export const NO_DATA_SOURCE_MESSAGE = "Add a website or configure web search";
+
+/** Options of a manual contact edit (PR #2 review P2-2). */
+export interface ContactEditOptions {
+  /** `manual` (CLI, web; default) or `agent` (MCP): the edited row records its shell in `updated_via`. */
+  editor?: FieldEditor;
+}
+
+function contactEditor(v: unknown): FieldEditor {
+  if (v === undefined) return "manual";
+  if (!(FIELD_EDITORS as readonly unknown[]).includes(v)) {
+    throw new ServiceError("validation", "editor must be manual or agent", {
+      fields: [{ path: "editor", message: "Invalid" }],
+    });
+  }
+  return v as FieldEditor;
+}
 export const NO_CONTACTS_MESSAGE = "No contacts found";
 export const MIN_PAGE_TEXT = 100;
 export const PAGE_BUDGET_MS = 2_000;
@@ -67,6 +90,21 @@ const blank = (v: string | null | undefined): string | null => {
   const t = v.trim();
   return t === "" ? null : t;
 };
+
+export const CONTACT_SOURCE_URL_MAX = 2_000;
+export const CONTACT_SOURCE_URL_MESSAGE = "Source URL is not a valid http(s) URL of at most 2 000 characters";
+
+/** A05 §8.2: a manual contact's `sourceUrl` — a valid http(s) URL of at most 2 000 characters, else 422. */
+export function contactSourceUrl(v: unknown): string {
+  const invalid = () =>
+    new ServiceError("validation", CONTACT_SOURCE_URL_MESSAGE, {
+      fields: [{ path: "sourceUrl", message: CONTACT_SOURCE_URL_MESSAGE }],
+    });
+  if (typeof v !== "string" || v.length > CONTACT_SOURCE_URL_MAX) throw invalid();
+  const r = normaliseWebsite(v);
+  if (!r.ok || r.url.href.length > CONTACT_SOURCE_URL_MAX) throw invalid();
+  return r.url.href;
+}
 
 /**
  * Upserts decoded / dataset contacts by dedupe key inside `tx` (spec-R076): an existing contact only gets its null
@@ -453,7 +491,23 @@ export class ContactsService {
 
   // ---------------------------------------------------------------- manual contacts (spec-R079)
 
-  add(prospectId: number, input: ContactInput): ContactRow {
+  /**
+   * Manual contact (spec-R079); A05 spec-R277: `createdVia` `app` (default) or `agent`. A05 §8.2 (`contacts_add`): an
+   * optional `sourceUrl` — the page the contact was read from — must be a valid http(s) URL (≤ 2 000 characters,
+   * website normalisation), else 422 on `sourceUrl`.
+   */
+  add(
+    prospectId: number,
+    input: ContactInput,
+    opts: { createdVia?: CreatedVia; sourceUrl?: string | null } = {},
+  ): ContactRow {
+    const createdVia = opts.createdVia ?? "app";
+    if (!(CREATED_VIA as readonly string[]).includes(createdVia)) {
+      throw new ServiceError("validation", "createdVia must be app or agent", {
+        fields: [{ path: "createdVia", message: "Invalid" }],
+      });
+    }
+    const sourceUrl = opts.sourceUrl === undefined || opts.sourceUrl === null ? null : contactSourceUrl(opts.sourceUrl);
     this.activeProspect(prospectId);
     const c = this.#clean(input);
     const key = contactDedupeKey(c);
@@ -472,11 +526,12 @@ export class ContactsService {
           email: c.email,
           phone: c.phone,
           provenance: "manual" as ContactProvenance,
-          sourceUrl: null,
+          sourceUrl,
           verified: false,
           isPrimary: !hasPrimary && c.email !== null,
           notes: blank(input.notes),
           dedupeKey: key,
+          createdVia,
         },
         this.deps.clock.nowIso(),
       );
@@ -484,7 +539,13 @@ export class ContactsService {
     return this.#contact(id);
   }
 
-  update(contactId: number, patch: Partial<ContactInput>): ContactRow {
+  /**
+   * Edit in place (spec-R079). PR #2 review P2-2, every shell: a changed email or phone (the email as normalised, the
+   * phone by its digits) clears `verified` — verification attests the values it was made on (spec-R075, review R5) —
+   * and a row whose values changed records the editor's shell in `updated_via`.
+   */
+  update(contactId: number, patch: Partial<ContactInput>, opts: ContactEditOptions = {}): ContactRow {
+    const editor = contactEditor(opts.editor);
     const cur = this.#contact(contactId);
     this.activeProspect(cur.prospectId);
     const merged = this.#clean({
@@ -502,6 +563,13 @@ export class ContactsService {
     }
     const upd: Partial<ContactRow> = { ...merged, dedupeKey: key };
     if (patch.notes !== undefined) upd.notes = blank(patch.notes);
+    const emailChanged = merged.email !== cur.email;
+    const phoneChanged = phoneDigits(merged.phone) !== phoneDigits(cur.phone);
+    if (cur.verified && (emailChanged || phoneChanged)) upd.verified = false;
+    const changed =
+      (["name", "title", "email", "phone"] as const).some((k) => merged[k] !== cur[k]) ||
+      (upd.notes !== undefined && upd.notes !== cur.notes);
+    if (changed) upd.updatedVia = editorShell(editor);
     this.deps.store.repos.contacts.update(contactId, upd, this.deps.clock.nowIso());
     return this.#contact(contactId);
   }
@@ -513,11 +581,19 @@ export class ContactsService {
     this.deps.store.repos.contacts.delete(contactId);
   }
 
-  /** Atomic "set primary" (spec-R077): exactly one primary afterwards. */
-  setPrimary(contactId: number): ContactRow {
+  /**
+   * Atomic "set primary" (spec-R077): exactly one primary afterwards. PR #2 review P2-2: a contact that becomes primary
+   * records the editor's shell in `updated_via`.
+   */
+  setPrimary(contactId: number, opts: ContactEditOptions = {}): ContactRow {
+    const editor = contactEditor(opts.editor);
     const cur = this.#contact(contactId);
     this.activeProspect(cur.prospectId);
-    this.deps.store.transaction((tx) => tx.contacts.setPrimary(cur.prospectId, contactId, this.deps.clock.nowIso()));
+    const at = this.deps.clock.nowIso();
+    this.deps.store.transaction((tx) => {
+      tx.contacts.setPrimary(cur.prospectId, contactId, at);
+      if (!cur.isPrimary) tx.contacts.update(contactId, { updatedVia: editorShell(editor) }, at);
+    });
     return this.#contact(contactId);
   }
 

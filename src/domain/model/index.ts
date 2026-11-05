@@ -20,6 +20,40 @@ export type OutreachStatus = (typeof OUTREACH_STATUSES)[number];
 export const OUTREACH_ORIGINS = ["llm", "manual"] as const;
 export type OutreachOrigin = (typeof OUTREACH_ORIGINS)[number];
 
+/** Which shell wrote a contact, draft or prospect (A05 §9.3, migration 0003; spec-R277). */
+export const CREATED_VIA = ["app", "agent"] as const;
+export type CreatedVia = (typeof CREATED_VIA)[number];
+/** Who edited a prospect field: the `field_sources` value a patch writes (A05 §9.1; spec-R275). */
+export const FIELD_EDITORS = ["manual", "agent"] as const;
+export type FieldEditor = (typeof FIELD_EDITORS)[number];
+/**
+ * PR #2 review P2-2: the `updated_via` value an edit records — the shell of the editor (`manual` edits come from the
+ * CLI or the web app, `agent` edits from an MCP client).
+ */
+export function editorShell(editor: FieldEditor): CreatedVia {
+  return editor === "agent" ? "agent" : "app";
+}
+/**
+ * Editable prospect fields → their `field_sources_json` key: the snake_case column names discovery and the export use
+ * (spec-R204). `status` is workflow state, not a sourced value, so it has no entry (A05 §9.1, §9.4).
+ */
+export const FIELD_SOURCE_KEYS = Object.freeze({
+  name: "name",
+  type: "type",
+  location: "location",
+  description: "description",
+  website: "website",
+  calendarFeedUrl: "calendar_feed_url",
+  mainEmail: "main_email",
+  mainPhone: "main_phone",
+  address: "address",
+  eventName: "event_name",
+  eventDate: "event_date",
+  eventDateText: "event_date_text",
+  notes: "notes",
+} as const);
+export type SourcedProspectField = keyof typeof FIELD_SOURCE_KEYS;
+
 export const RUN_MODES = ["web", "ai_knowledge", "sources"] as const;
 export type RunMode = (typeof RUN_MODES)[number];
 export const RUN_STATUSES = ["running", "succeeded", "empty", "failed", "cancelled"] as const;
@@ -27,6 +61,19 @@ export type RunStatus = (typeof RUN_STATUSES)[number];
 
 export const SEARCH_PROVIDERS = ["serper", "serpapi", "google_cse"] as const;
 export type SearchProviderId = (typeof SEARCH_PROVIDERS)[number];
+
+/**
+ * The only origins the search clients ever contact (spec-R120 class 3). Pure constants here so the planner can name
+ * them (A05 §9.5, spec-R279); `adapters/search` re-exports them as `SEARCH_ORIGINS`.
+ */
+export const SEARCH_PROVIDER_ORIGINS = Object.freeze({
+  serper: "https://google.serper.dev",
+  serpapi: "https://serpapi.com",
+  google_cse: "https://www.googleapis.com",
+} as const satisfies Record<SearchProviderId, string>);
+
+/** The NPI Registry's fixed host (spec-R120 class 3); `adapters/npi-registry` re-exports it as `NPI_HOST`. */
+export const NPI_REGISTRY_HOST = "npiregistry.cms.hhs.gov";
 
 export const LLM_PROVIDERS = [
   "anthropic",
@@ -40,6 +87,21 @@ export const LLM_PROVIDERS = [
   "openai_compatible",
 ] as const;
 export type LlmProviderId = (typeof LLM_PROVIDERS)[number];
+
+/**
+ * API host of each built-in LLM provider (pi-ai 1.0.4's provider descriptors; checked against the pinned library by
+ * T-DISC-24). `openai_compatible` uses the host of `llm.baseUrl`. Used to name plan destinations (spec-R279).
+ */
+export const LLM_PROVIDER_HOSTS = Object.freeze({
+  anthropic: "api.anthropic.com",
+  openai: "api.openai.com",
+  google: "generativelanguage.googleapis.com",
+  openrouter: "openrouter.ai",
+  groq: "api.groq.com",
+  xai: "api.x.ai",
+  mistral: "api.mistral.ai",
+  deepseek: "api.deepseek.com",
+} as const satisfies Record<Exclude<LlmProviderId, "openai_compatible">, string>);
 
 /** Structured key-free sources (spec §ProspectSource port). */
 export const SOURCE_IDS = [
@@ -150,6 +212,58 @@ export interface OperationReport {
   /** Set when `status` is `failed` / `cancelled`: the cause kind and its redacted user-visible message. */
   error?: { kind: ErrorKind; message: string };
 }
+
+// ---------------------------------------------------------------- exit codes (spec-R185; A05 §6, D054)
+
+/**
+ * The CLI exit codes (spec-R185). The MCP error envelope carries the same number (A05 §6), so the mapping lives here
+ * where both shells read it without importing each other (spec-M51, D049).
+ */
+export const EXIT_CODES = { ok: 0, failed: 1, usage: 2, config: 3, busy: 4, cancelled: 130 } as const;
+
+/**
+ * Error kind → exit code: invalid input and confirmations without consent are usage errors (2); configuration problems
+ * (incl. `needs_coverage`: no source is ready, and `no_data_source`) are 3; a held lock or a running operation of the
+ * same kind is 4; a cancel is 130; everything else is an operation failure (1).
+ */
+export function exitCodeOfKind(kind: ErrorKind): number {
+  switch (kind) {
+    case "validation":
+    case "needs_confirmation":
+      return EXIT_CODES.usage;
+    case "config_error":
+    case "needs_coverage":
+    case "no_data_source":
+      return EXIT_CODES.config;
+    case "operation_busy":
+      return EXIT_CODES.busy;
+    case "cancelled":
+      return EXIT_CODES.cancelled;
+    default:
+      return EXIT_CODES.failed;
+  }
+}
+
+/** Final operation report → exit code (0 also for "nothing found"; spec-R004). */
+export function exitCodeOfReport(r: OperationReport): number {
+  switch (r.status) {
+    case "succeeded":
+    case "empty":
+      return EXIT_CODES.ok;
+    case "cancelled":
+      return EXIT_CODES.cancelled;
+    case "needs_confirmation":
+      return EXIT_CODES.usage;
+    case "failed":
+      return r.error?.kind === "config_error" || r.error?.kind === "needs_coverage"
+        ? EXIT_CODES.config
+        : EXIT_CODES.failed;
+  }
+}
+
+/** `customer-finder mcp --egress …` (A05 §7.3, D052): how egress consent is given to an MCP client. */
+export const EGRESS_MODES = ["ask", "allow", "off"] as const;
+export type EgressMode = (typeof EGRESS_MODES)[number];
 
 // ---------------------------------------------------------------- web search (bundle §P-SEARCH)
 

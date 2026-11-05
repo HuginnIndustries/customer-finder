@@ -743,3 +743,84 @@ describe("MS15 API additions for the web UI", () => {
     expect(plan.status).toBe(200);
   });
 });
+
+describe("MS21a A05 §10 API additions", () => {
+  it("PATCH /prospects/:id edits email / phone / address (field_sources manual); notes/append; merge with dryRun; CSRF required", async () => {
+    const s = await server();
+    await s.login();
+    const k = (await s.api("POST", "/api/v1/prospects", { name: "Keeper", location: LOC, notes: "k" })).json<{
+      id: number;
+    }>().id;
+    const m = (await s.api("POST", "/api/v1/prospects", { name: "Loser", location: LOC, address: "1 Main St" })).json<{
+      id: number;
+    }>().id;
+    // the new routes are state-changing: no CSRF token → 403
+    for (const [method, p] of [
+      ["POST", `/api/v1/prospects/${k}/notes/append`],
+      ["POST", `/api/v1/prospects/${k}/merge`],
+    ] as const) {
+      const r = await raw(s.port, {
+        method,
+        path: p,
+        headers: { cookie: s.cookie, "content-type": "application/json" },
+        body: "{}",
+      });
+      expect(r.status, `${method} ${p}`).toBe(403);
+    }
+    // PATCH: the new fields, normalised, recorded as manual edits; an invalid email → 422 with the field
+    const patched = await s.api("PATCH", `/api/v1/prospects/${k}`, {
+      mainEmail: " Office@Keeper.EXAMPLE ",
+      mainPhone: "620 555 0100",
+      address: "9 Elm St",
+    });
+    expect(patched.status, patched.text).toBe(200);
+    expect(patched.json()).toMatchObject({
+      mainEmail: "office@keeper.example",
+      mainPhone: "620 555 0100",
+      address: "9 Elm St",
+      fieldSources: { main_email: "manual", main_phone: "manual", address: "manual" },
+    });
+    const bad = await s.api("PATCH", `/api/v1/prospects/${k}`, { mainEmail: "nope" });
+    expect(bad.status).toBe(422);
+    expect(bad.json<{ error: { fields: { path: string }[] } }>().error.fields[0]?.path).toBe("mainEmail");
+    // the editor is the shell's decision, never a body field
+    expect((await s.api("PATCH", `/api/v1/prospects/${k}`, { notes: "x", editor: "agent" })).status).toBe(422);
+    // notes/append
+    const app1 = await s.api("POST", `/api/v1/prospects/${k}/notes/append`, { text: "Called." });
+    expect(app1.status, app1.text).toBe(200);
+    expect(app1.json<{ notes: string }>().notes).toBe("k\n\nCalled.");
+    expect((await s.api("POST", `/api/v1/prospects/${k}/notes/append`, { text: "" })).status).toBe(422);
+    expect((await s.api("POST", `/api/v1/prospects/${k}/notes/append`, { text: "x".repeat(5_001) })).status).toBe(422);
+    expect((await s.api("POST", "/api/v1/prospects/999/notes/append", { text: "x" })).status).toBe(404);
+    // merge: dry run first (nothing written), then the merge; the loser is trashed
+    const dry = await s.api("POST", `/api/v1/prospects/${k}/merge`, { mergeId: m, dryRun: true });
+    expect(dry.status, dry.text).toBe(200);
+    expect(dry.json()).toMatchObject({ keepId: k, mergeId: m, dryRun: true, filledFields: [] });
+    expect((await s.api("GET", `/api/v1/prospects/${m}`)).status).toBe(200);
+    const done = await s.api("POST", `/api/v1/prospects/${k}/merge`, { mergeId: m });
+    expect(done.status, done.text).toBe(200);
+    expect(done.json()).toMatchObject({ dryRun: false, conflicts: [{ field: "name" }, { field: "address" }] });
+    expect((await s.api("GET", `/api/v1/prospects/${m}`)).status).toBe(404);
+    const keeper = (await s.api("GET", `/api/v1/prospects/${k}`)).json<{ prospect: { notes: string } }>().prospect;
+    expect(keeper.notes).toBe(`k\n\nCalled.\n\nMerged from #${m} (Loser)`);
+    // trashed loser → 409; itself → 422; a malformed body → 422
+    expect((await s.api("POST", `/api/v1/prospects/${k}/merge`, { mergeId: m })).status).toBe(409);
+    expect((await s.api("POST", `/api/v1/prospects/${k}/merge`, { mergeId: k })).status).toBe(422);
+    expect((await s.api("POST", `/api/v1/prospects/${k}/merge`, { mergeId: "x" })).status).toBe(422);
+  });
+
+  it("T-DISC-24 (API) POST /discovery/plan returns the destinations", async () => {
+    const s = await server();
+    await s.login();
+    await configureViaApi(s, { enrichment: 2 });
+    const r = await s.api("POST", "/api/v1/discovery/plan", { location: LOC, mode: "web", types: ["school"] });
+    expect(r.status, r.text).toBe(200);
+    const plan = r.json<{ destinations: { host: string; egressClass: number; maxRequests: number }[] }>();
+    expect(plan.destinations.map((d) => [d.host, d.egressClass])).toEqual([
+      ["google.serper.dev", 3],
+      ["api.anthropic.com", 2],
+      ["prospect websites (hosts known at run time)", 1],
+    ]);
+    expect(plan.destinations[2]?.maxRequests).toBe(2);
+  });
+});

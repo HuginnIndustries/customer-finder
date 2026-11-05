@@ -16,7 +16,8 @@ import { DatasetsService } from "../../src/services/datasets/index.js";
 import { DiscoveryService } from "../../src/services/discovery/index.js";
 import { ExportService } from "../../src/services/export/index.js";
 import { GeocodeService, type ResolveOutcome } from "../../src/services/geocode/index.js";
-import { OperationManager } from "../../src/services/operations/index.js";
+import { MergeService } from "../../src/services/merge/index.js";
+import { OperationManager, prospectLock } from "../../src/services/operations/index.js";
 import { OutreachService } from "../../src/services/outreach/index.js";
 import { PipelineService } from "../../src/services/pipeline/index.js";
 import { type Config, type LlmFactory, SettingsService } from "../../src/services/settings/index.js";
@@ -42,6 +43,8 @@ export interface TestServices {
   catalogue: CatalogueService;
   pipeline: PipelineService;
   trash: TrashService;
+  /** A05 spec-M52: busy while an operation holds a prospect lock (as the app container wires it). */
+  merge: MergeService;
   extractor: HtmlExtractor;
   /** The PageFetcher the services use (the container's fake unless `opts.fetcher`). */
   fetcher: PageFetcher;
@@ -206,6 +209,7 @@ export async function createTestServices(
     }),
     pipeline: new PipelineService({ store, clock: c.clock }),
     trash: new TrashService({ store, clock: c.clock, logger: c.logger }),
+    merge: new MergeService({ store, clock: c.clock, busy: (id) => ops.isLocked(prospectLock(id)) }),
     resolve: (text: string) => {
       GeocodeService.validate(text);
       return ops.start("geocode", (ctx) => (s as TestServices).geocode.resolve(text, ctx));

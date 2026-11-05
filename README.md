@@ -74,8 +74,9 @@ a plaintext `0600` file.
 link and opens it in your browser. `--no-open` only prints the link, and `customer-finder open` prints the link of a
 running server again. The UI has these views:
 
-- **Prospects**: pipeline list and detail, with contacts, outreach drafts (copy / email / mark sent) and notes.
-- **Discover**: the plan and call estimate first, then live progress.
+- **Prospects**: pipeline list and detail, with contacts, outreach drafts (copy / email / mark sent), notes, field
+  edits and "Merge into…" with a preview.
+- **Discover**: the plan, the call estimate and where each request goes first, then live progress.
 - **Records**.
 - **Sources & data**: dataset and OpenStreetMap imports, the Overpass / NPI opt-ins, the CSV import wizard,
   coverage and attribution.
@@ -101,6 +102,88 @@ corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build
 node dist/cli/main.js --help           # same commands as `customer-finder …`
 corepack pnpm@12.9.1 check             # lint + typecheck + the offline test suite (no test touches the internet)
 ```
+
+## Use it from an AI agent (MCP)
+
+`customer-finder mcp` runs the app as an [MCP](https://modelcontextprotocol.io) server, so an agent such as Claude
+Code or Hermes can work your pipeline directly. The agent does the reasoning: which organisations fit, who to
+contact, what to write. The app keeps the data and its rules: budgets, consent for network requests, licence
+attribution and redaction. The server talks to the agent over stdio only (no network listener). It serves 2026-07-28
+clients and 2025-era (`initialize`) clients. Every result comes back marked as untrusted data. In the web UI, rows
+the agent creates show "Added by an agent", and rows it changed last show "Edited by an agent". When an agent changes
+a contact's email or phone, the contact is no longer marked verified.
+
+**Network requests need a plan and your consent.** Read and local-write tools never touch the network. Five egress
+tools (`geocode`, `discover`, `contacts_find`, `datasets_import`, `osm_import`) run only with a token from the `plan`
+tool. A plan lists every host, what that host receives and the request cap, and its token is single-use and lasts 10
+minutes. The `--egress` option decides who approves each egress call:
+
+| `--egress` | Egress calls |
+|---|---|
+| `ask` (default) | Your client asks you first (an MCP form elicitation showing the plan). Decline and nothing is sent. A client that cannot ask gets a refusal with the plan |
+| `allow` | You consent in advance when you configure the server: a valid plan token is enough, and your client's own tool approval is the only prompt |
+| `off` | The egress tools are not offered; `plan` still works |
+
+**One writer at a time.** The server takes the data-directory lock for each write call and releases it when the call
+ends. The egress tools and `csv_import` (when it imports) hold the lock until the operation ends, which can be after
+their call returned `running`: a long OpenStreetMap import blocks `serve` and CLI writes for its whole run. While
+`customer-finder serve` or a CLI write command holds the lock, write tools are refused as busy (exit code 4, naming
+the holder). Read tools keep working. Stop the web app when you want the agent to write.
+
+**CSV imports read only folders you list.** `csv_import` reads a `.csv` or `.tsv` file only from a folder you listed
+in the `mcp.importDirs` setting, or from a folder inside it. No folder is listed by default, so the tool reads nothing
+until you add one:
+
+```bash
+customer-finder config set mcp.importDirs '["/home/you/prospect-lists"]'
+```
+
+You can also set it in the web app under Settings → AI agents (MCP). An agent cannot read or change this setting.
+Don't list a folder that holds password-manager or browser exports, such as `Downloads`: whatever the agent imports
+also goes to its model provider. The CLI's `import csv` is unchanged.
+
+**Destructive changes are capped.** These count as destructive:
+- clearing or replacing a stored value (`prospects_update`, `contacts_update`, `outreach_update`);
+- overwriting an export (`export` with `overwrite`);
+- trashing, merging, removing contacts and replacing notes.
+
+These tools are marked destructive for your client, and one server process accepts at most 200 destructive items per
+hour. Filling an empty field does not count.
+
+**Claude Code:**
+
+```bash
+claude mcp add customer-finder --env CUSTOMER_FINDER_HOME=/path/to/data -- customer-finder mcp
+# or, consenting to planned network requests in advance:
+claude mcp add customer-finder --env CUSTOMER_FINDER_HOME=/path/to/data -- customer-finder mcp --egress allow
+```
+
+**Hermes** (`~/.hermes/config.yaml`):
+
+```yaml
+mcp_servers:
+  customer_finder:
+    command: customer-finder
+    args: [mcp]                     # [mcp, --egress, allow] to consent in advance
+    env:
+      CUSTOMER_FINDER_HOME: /path/to/data
+      # only if app_status reports the keychain as unavailable:
+      # DBUS_SESSION_BUS_ADDRESS: unix:path=/run/user/1000/bus
+```
+
+Hermes passes only a few environment variables to MCP servers, so set `CUSTOMER_FINDER_HOME` there. Keep Hermes on
+its default `protocol: auto`, which starts with `initialize`. On that 2025-era path the consent question reaches
+Hermes's approval prompt. Hermes's 2026-07-28 path cannot answer it today, so `ask` calls would fail there.
+
+| Tools | |
+|---|---|
+| Read (no network) | `app_status` `profile_get` `prospects_list` `prospects_get` `records_search` `types_list` `sources_list` `coverage` `usage_summary` `runs_list` `plan` `outreach_brief` `operation_get` |
+| Local write (no network) | `prospects_set_status` `prospects_create` `prospects_update` `notes_append` `notes_replace` `contacts_add` `contacts_update` `contacts_remove` `contacts_set_primary` `outreach_save` `outreach_update` `outreach_mark` `prospects_merge` `prospects_trash` `prospects_restore` `records_promote` `csv_import` `export` `operation_cancel` |
+| Egress (plan + consent) | `geocode` `discover` (sources mode) `contacts_find` `datasets_import` `osm_import` |
+
+Agents never see your API keys, cannot change settings, the business profile or source opt-ins, and cannot purge the
+trash, restore a backup or undo an import. **Everything a tool returns is sent by your agent to its own model provider:** see
+[`docs/privacy.md`](docs/privacy.md#mcp-clients-ai-agents).
 
 ## Origin
 
@@ -138,7 +221,7 @@ reproduces them; they never ship (D025).
 | `test/` | The offline acceptance suite (Vitest): unit, contract, integration, CLI, server, web, e2e, release |
 | `docs/privacy.md`, `docs/architecture.md`, `SECURITY.md`, `CHANGELOG.md` | User and maintainer docs |
 | `docs/BUILD-LOG.md`, `docs/spikes/` | Milestone-by-milestone build record and spike reports (spec-SP1: the pi-ai gate) |
-| `scripts/install-check.mjs` | T-REL-02: pack, clean `npm` install, `--version`, `serve` + session (needs the registry) |
+| `scripts/install-check.mjs` | T-REL-02: pack, clean `npm` install, `--version`, `mcp` over stdio (both protocol eras), `serve` + session (needs the registry) |
 | `docs/spec/reimplementation-spec.md` | Opinionated build spec (amendment A01 applied): 50 modules, 201 rules, 21 milestones, 339 named acceptance tests, roadmap; A01 independent-review fixes applied |
 | `docs/spec/delta-A01-data-sources-and-catalogue.md` | Amendment A01: what changed and why (key-free sources, type catalogue), old → new id mapping, decisions; §13 maps each review finding (F01–F29) to its fix |
 | `docs/research/` | The A01 research notes cited by the spec as `[osm §n]` and `[datasets §n]` |

@@ -3,6 +3,7 @@
 // Repository methods grow with their first consuming service (MS7+); every write path stays inside `transaction`.
 import type {
   ContactProvenance,
+  CreatedVia,
   ImportRunKind,
   ImportRunStatus,
   NormalisedRecord,
@@ -83,13 +84,22 @@ export interface ProspectRow {
   status: ProspectStatus;
   notes: string | null;
   dedupeKey: string;
+  /** Which shell wrote the row (A05 migration 0003; spec-R277). */
+  createdVia: CreatedVia;
+  /** Which shell made the last edit (PR #2 review P2-2, migration 0004); null = not edited since it was written. */
+  updatedVia: CreatedVia | null;
   deletedAt: Iso | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
-export type NewProspect = Omit<ProspectRow, "id" | "status" | "deletedAt" | "createdAt" | "updatedAt" | "notes"> & {
+export type NewProspect = Omit<
+  ProspectRow,
+  "id" | "status" | "deletedAt" | "createdAt" | "updatedAt" | "notes" | "createdVia" | "updatedVia"
+> & {
   status?: ProspectStatus;
   notes?: string | null;
+  /** Default `app`. */
+  createdVia?: CreatedVia;
 };
 
 export interface ProspectSourceRow {
@@ -124,6 +134,10 @@ export interface ContactRow {
   isPrimary: boolean;
   notes: string | null;
   dedupeKey: string;
+  /** Which shell wrote the row (A05 migration 0003; spec-R277). */
+  createdVia: CreatedVia;
+  /** Which shell made the last edit (PR #2 review P2-2, migration 0004); null = not edited since it was written. */
+  updatedVia: CreatedVia | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
@@ -141,6 +155,10 @@ export interface OutreachRow {
   promptVersion: string | null;
   sentAt: Iso | null;
   notes: string | null;
+  /** Which shell wrote the row (A05 migration 0003; spec-R277). */
+  createdVia: CreatedVia;
+  /** Which shell made the last edit (PR #2 review P2-2, migration 0004); null = not edited since it was written. */
+  updatedVia: CreatedVia | null;
   createdAt: Iso;
   updatedAt: Iso;
 }
@@ -417,7 +435,11 @@ export interface ProspectsRepo {
     before?: { createdAt: Iso; id: number };
   }): ProspectRow[];
   stats(): Record<ProspectStatus, number>;
-  update(id: number, patch: Partial<Omit<ProspectRow, "id" | "createdAt" | "dedupeKey">>, at: Iso): boolean;
+  update(
+    id: number,
+    patch: Partial<Omit<ProspectRow, "id" | "createdAt" | "dedupeKey" | "createdVia">>,
+    at: Iso,
+  ): boolean;
   trash(id: number, at: Iso): boolean;
   restore(id: number, at: Iso): boolean;
   purge(id: number): boolean;
@@ -445,30 +467,57 @@ export interface ProspectsRepo {
       retrievedAt: Iso;
     }[],
   ): void;
+  /**
+   * Merge (spec-R278): moves the sources of `fromId` to `toId` with insert-or-ignore semantics on
+   * `UNIQUE(prospect_id, url)` — a url the target already has stays the target's; `fromId` keeps none. Returns the
+   * number of rows moved.
+   */
+  moveSources(fromId: number, toId: number): number;
+  /**
+   * Merge (spec-R278): links the records of `fromId` to `toId` as `merged` (a record already linked to `toId` keeps
+   * its link, so the target's single primary stays) and removes `fromId`'s links. Returns the number of new links.
+   */
+  moveRecords(fromId: number, toId: number, at: Iso): number;
 }
 
 export interface ContactsRepo {
   listFor(prospectId: number): ContactRow[];
   get(id: number): ContactRow | null;
   findByKey(prospectId: number, dedupeKey: string): ContactRow | null;
-  insert(c: Omit<ContactRow, "id" | "createdAt" | "updatedAt">, at: Iso): number;
+  /** `createdVia` defaults to `app`. */
+  insert(
+    c: Omit<ContactRow, "id" | "createdAt" | "updatedAt" | "createdVia" | "updatedVia"> & { createdVia?: CreatedVia },
+    at: Iso,
+  ): number;
   /** Fills only null fields (manual edits are never overwritten, spec-R076); returns whether anything changed. */
   fillNulls(id: number, patch: Partial<Pick<ContactRow, "title" | "email" | "phone" | "sourceUrl">>, at: Iso): boolean;
   update(id: number, patch: Partial<Omit<ContactRow, "id" | "prospectId" | "createdAt">>, at: Iso): boolean;
   delete(id: number): boolean;
   setPrimary(prospectId: number, contactId: number, at: Iso): void;
+  /** Merge (spec-R278): re-parents a contact (its id, drafts and dedupe key stay) and sets its primary marker. */
+  move(id: number, toProspectId: number, isPrimary: boolean, at: Iso): boolean;
 }
 
 export interface OutreachRepo {
   listFor(prospectId: number): OutreachRow[];
   get(id: number): OutreachRow | null;
-  insert(o: Omit<OutreachRow, "id" | "createdAt" | "updatedAt" | "status" | "sentAt">, at: Iso): number;
+  /** `createdVia` defaults to `app`. */
+  insert(
+    o: Omit<OutreachRow, "id" | "createdAt" | "updatedAt" | "status" | "sentAt" | "createdVia" | "updatedVia"> & {
+      createdVia?: CreatedVia;
+    },
+    at: Iso,
+  ): number;
   update(
     id: number,
-    patch: Partial<Pick<OutreachRow, "subject" | "body" | "notes" | "status" | "sentAt">>,
+    patch: Partial<Pick<OutreachRow, "subject" | "body" | "notes" | "status" | "sentAt" | "updatedVia">>,
     at: Iso,
   ): boolean;
   delete(id: number): boolean;
+  /** Merge (spec-R278): every row of `fromProspectId` (any status) moves to `toProspectId`; returns the count. */
+  moveAll(fromProspectId: number, toProspectId: number, at: Iso): number;
+  /** Merge (spec-R278): drafts pointing at a dropped duplicate contact point at the kept one; returns the count. */
+  repointContact(fromContactId: number, toContactId: number, at: Iso): number;
 }
 
 export interface UsageRepo {

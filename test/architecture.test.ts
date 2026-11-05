@@ -38,7 +38,7 @@ function sourceFiles(): SourceFile[] {
   return [...walk("src", [".ts", ".tsx"]), ...walk("web", [".ts", ".tsx"])].map((p) => ({ path: p, source: read(p) }));
 }
 
-/** Locked Stack runtime dependencies (spec §Locked Stack: 12). */
+/** Locked Stack runtime dependencies (spec §Locked Stack: 12, + the MCP SDK server of A05 D050 = 13). */
 const LOCKED_RUNTIME: Record<string, string> = {
   "@earendil-works/pi-ai": "1.0.4",
   undici: "8.11.2",
@@ -52,6 +52,7 @@ const LOCKED_RUNTIME: Record<string, string> = {
   "osm-pbf-parser-node": "1.1.4",
   "csv-parse": "7.0.3",
   yauzl: "3.4.0",
+  "@modelcontextprotocol/server": "2.4.0",
 };
 
 describe("architecture (MS0)", () => {
@@ -89,6 +90,50 @@ describe("architecture (MS0)", () => {
     expect(plant("web/src/main.tsx", 'import { A } from "../../src/server/api-types.js";')[0]).toMatch(/import type/);
     // a dynamic import is seen too
     expect(plant("src/domain/x/y.ts", 'const m = await import("node:path");')).toEqual(["domain has no node:* import"]);
+  });
+
+  it("T-ARCH-01 (A05 spec-M51) the mcp ring: app / services / domain / ports types; SDK server + zod; no shell imports", () => {
+    const plant = (p: string, source: string) => checkRings([{ path: p, source }]).map((v) => v.rule);
+    const mcp = "src/mcp/tools.ts";
+    expect(plant(mcp, 'import { a } from "../adapters/sqlite/db.js";')).toEqual(["mcp must not import adapters"]);
+    expect(plant(mcp, 'import { a } from "../cli/output.js";')).toEqual(["mcp must not import cli"]);
+    expect(plant(mcp, 'import { a } from "../server/app.js";')).toEqual(["mcp must not import server"]);
+    expect(plant(mcp, 'import { a } from "../../web/src/main.js";')).toEqual(["mcp must not import web"]);
+    expect(plant(mcp, 'import { Store } from "../ports/store.js";')).toEqual([
+      "mcp may import ports types only (use `import type`)",
+    ]);
+    expect(plant(mcp, 'import { Hono } from "hono";')).toEqual(["mcp may not import hono"]);
+    expect(plant(mcp, 'import { Client } from "@modelcontextprotocol/client";')).toEqual([
+      "mcp may not import @modelcontextprotocol/client",
+    ]);
+    expect(plant(mcp, 'import { fetch } from "undici";')).toEqual(["mcp may not import undici"]);
+    // and nothing imports mcp
+    expect(plant("src/cli/commands/mcp.ts", 'import { runMcp } from "../../mcp/run.js";')).toEqual([
+      "cli must not import mcp",
+    ]);
+    expect(plant("src/server/app.ts", 'import { a } from "../mcp/server.js";')).toEqual(["server must not import mcp"]);
+    expect(plant("src/app/container.ts", 'import { a } from "../mcp/shell.js";')).toEqual([
+      "app must not import shells (mcp)",
+    ]);
+    expect(plant("src/services/pipeline/index.ts", 'import { a } from "../../mcp/schemas.js";')[0]).toMatch(
+      /services may import only/,
+    );
+    // permitted forms stay quiet
+    expect(
+      plant(
+        mcp,
+        [
+          'import { McpServer } from "@modelcontextprotocol/server";',
+          'import { serveStdio } from "@modelcontextprotocol/server/stdio";',
+          'import { z } from "zod";',
+          'import { createApp } from "../app/container.js";',
+          'import { aggregateUsage } from "../services/usage/index.js";',
+          'import { ServiceError } from "../domain/model/index.js";',
+          'import type { ProspectRow } from "../ports/store.js";',
+          'import { Writable } from "node:stream";',
+        ].join("\n"),
+      ),
+    ).toEqual([]);
   });
 
   it("T-ARCH-01 (A02 F5) loader bypasses are caught: backtick import(), require, createRequire, process built-ins", () => {
@@ -290,8 +335,10 @@ describe("architecture (MS0)", () => {
     for (const name of new Set(scripted)) expect(allow.get(name), `${name} has a lifecycle script`).toBe("false");
     expect(runtimeGyp).toEqual([]);
 
-    // runtime dependency set = the Locked Stack, exactly 12 (pi-ai joined at MS1 once it aged past pnpm's 24 h window)
+    // runtime dependency set = the Locked Stack, exactly 12 (pi-ai joined at MS1 once it aged past pnpm's 24 h window),
+    // + @modelcontextprotocol/server (A05 D050; its client is a dev dependency of the MCP tests only)
     expect(pkg.dependencies).toEqual(LOCKED_RUNTIME);
-    expect(Object.keys(pkg.dependencies).length).toBe(12);
+    expect(Object.keys(pkg.dependencies).length).toBe(13);
+    expect(pkg.devDependencies["@modelcontextprotocol/client"]).toBe("2.4.0");
   });
 });

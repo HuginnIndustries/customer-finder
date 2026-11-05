@@ -2,7 +2,7 @@
 // sources-mode run, records-browser promotion and the CSV import (spec-M49). All functions run inside the caller's
 // transaction (`UnitOfWork`). Source records are never modified here (spec-R254).
 import { contactDedupeKey, prospectDedupeKey, resolveProspectKey } from "../../domain/dedupe/index.js";
-import type { NormalisedRecord, SourceId } from "../../domain/model/index.js";
+import type { CreatedVia, NormalisedRecord, SourceId } from "../../domain/model/index.js";
 import {
   type MergeInput,
   mergeGroup,
@@ -79,7 +79,7 @@ export function insertGroup(
   type: string,
   precedence: ReadonlyMap<string, number>,
   at: string,
-  opts: { searchRunId?: number | null; dedupeKey?: string } = {},
+  opts: { searchRunId?: number | null; dedupeKey?: string; createdVia?: CreatedVia } = {},
 ): InsertOutcome {
   const draft = draftOf(members, type, precedence);
   // D045: the website key is name-gated — a holder of another name is a different organisation on a shared host,
@@ -115,6 +115,8 @@ export function insertGroup(
       fieldSources: { ...draft.field_sources },
       searchRunId: opts.searchRunId ?? null,
       dedupeKey,
+      // A05 review R4: rows an MCP-run CSV import creates are marked like any other agent-created row
+      ...(opts.createdVia ? { createdVia: opts.createdVia } : {}),
     },
     at,
   );
@@ -123,7 +125,7 @@ export function insertGroup(
     return { kind: "duplicate", prospectId: hit?.id ?? -1, trashed: hit?.deletedAt !== null, draft };
   }
   tx.prospects.linkRecords(id, draft.records, at);
-  attachRecordDetails(tx, id, members, at);
+  attachRecordDetails(tx, id, members, at, opts.createdVia ? { createdVia: opts.createdVia } : {});
   return { kind: "inserted", prospectId: id, draft };
 }
 
@@ -144,6 +146,7 @@ export function attachRecordDetails(
   prospectId: number,
   members: readonly GroupMember[],
   at: string,
+  opts: { createdVia?: CreatedVia } = {},
 ): number {
   let inserted = 0;
   for (const m of members) {
@@ -165,13 +168,14 @@ export function attachRecordDetails(
         isPrimary: false,
         notes: null,
         dedupeKey: key,
+        ...(opts.createdVia ? { createdVia: opts.createdVia } : {}),
       },
       at,
     );
     inserted++;
   }
   const p = tx.prospects.get(prospectId, { includeTrashed: true });
-  if (p) fillNullFields(tx, p, members, at, ["main_phone", "main_email"]);
+  if (p) fillNullFields(tx, p, members, at, ["main_phone", "main_email"], opts);
   return inserted;
 }
 
@@ -191,6 +195,7 @@ export function fillNullFields(
   members: readonly GroupMember[],
   at: string,
   fields: readonly Fillable[] = ["website", "main_phone", "main_email", "address", "location"],
+  opts: { createdVia?: CreatedVia } = {},
 ): string[] {
   const value = (r: NormalisedRecord, f: Fillable): string | null => {
     switch (f) {
@@ -215,7 +220,9 @@ export function fillNullFields(
       const v = value(m.record, f);
       if (v) {
         (patch as Record<string, unknown>)[COLUMN[f]] = v;
-        sources[f] = m.record.sourceId;
+        // A05 review R4: a value an MCP-run import fills in is agent-written (`field_sources[f] = "agent"`), so the
+        // `plan` warning about agent-set websites sees it on a prospect the app created
+        sources[f] = opts.createdVia === "agent" ? "agent" : m.record.sourceId;
         filled.push(f);
         break;
       }
@@ -223,6 +230,8 @@ export function fillNullFields(
   }
   if (filled.length === 0) return filled;
   patch.fieldSources = sources;
+  // PR #2 review P2-2: an MCP-run import that fills a prospect's fields is an agent edit of that row
+  if (opts.createdVia === "agent") patch.updatedVia = "agent";
   tx.prospects.update(p.id, patch, at);
   return filled;
 }
@@ -236,6 +245,7 @@ export function mergeIntoExisting(
   prospectId: number,
   members: readonly GroupMember[],
   at: string,
+  opts: { createdVia?: CreatedVia } = {},
 ): string[] {
   const p = tx.prospects.get(prospectId);
   if (!p) return [];
@@ -248,7 +258,7 @@ export function mergeIntoExisting(
     })),
     at,
   );
-  const filled = fillNullFields(tx, p, members, at);
-  attachRecordDetails(tx, prospectId, members, at);
+  const filled = fillNullFields(tx, p, members, at, undefined, opts);
+  attachRecordDetails(tx, prospectId, members, at, opts);
   return filled;
 }

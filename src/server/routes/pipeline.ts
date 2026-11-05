@@ -1,5 +1,7 @@
 // spec-M34 routes — prospects (SM1), trash (SM2, confirmed purge), contacts, outreach (SM3, mailto), exports (CSV
-// attachments, JSON envelopes), backup (restore is CLI-only, offline), usage, retention purge.
+// attachments, JSON envelopes), backup (restore is CLI-only, offline), usage, retention purge. A05 §10 (MS21a): the
+// PATCH takes email / phone / address (editor `manual`, spec-R275), `notes/append` (spec-R276) and `merge` with a dry
+// run (spec-R278).
 import { z } from "zod";
 import type { ProspectStatus } from "../../domain/model/index.js";
 import { PROSPECT_STATUSES, ServiceError } from "../../domain/model/index.js";
@@ -59,7 +61,20 @@ export function pipelineRoutes(api: Api, { app }: RouteDeps): void {
     const d = app.pipeline.get(id, { includeTrashed: c.req.query("trashed") === "include" });
     return c.json({ ...d, attribution: app.sources.prospectAttribution(id) });
   });
-  api.patch("/api/v1/prospects/:id", async (c) => c.json(app.pipeline.patch(idParam(c, "id"), await readJson(c, Any))));
+  api.patch("/api/v1/prospects/:id", async (c) =>
+    c.json(app.pipeline.patch(idParam(c, "id"), await readJson(c, Any), { editor: "manual" })),
+  );
+  api.post("/api/v1/prospects/:id/notes/append", async (c) => {
+    const b = await readJson(c, z.strictObject({ text: z.string().max(5_000) }));
+    return c.json(app.pipeline.appendNote(idParam(c, "id"), b.text, "manual"));
+  });
+  api.post("/api/v1/prospects/:id/merge", async (c) => {
+    const b = await readJson(
+      c,
+      z.strictObject({ mergeId: z.number().int().positive(), dryRun: z.boolean().optional() }),
+    );
+    return c.json(app.merge.merge(idParam(c, "id"), b.mergeId, { dryRun: b.dryRun === true, editor: "manual" }));
+  });
   api.post("/api/v1/prospects/:id/trash", (c) => {
     const id = idParam(c, "id");
     app.trash.trash(id);

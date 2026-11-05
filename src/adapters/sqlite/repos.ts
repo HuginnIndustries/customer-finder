@@ -4,7 +4,7 @@
 // run-membership links (review F08), scope removal keeping linked records (review F21).
 import { readFileSync } from "node:fs";
 import Database from "better-sqlite3";
-import type { NormalisedRecord, ProspectStatus, SearchArea, SourceId } from "../../domain/model/index.js";
+import type { CreatedVia, NormalisedRecord, ProspectStatus, SearchArea, SourceId } from "../../domain/model/index.js";
 import type {
   CatalogueRepo,
   ConfigRepo,
@@ -240,6 +240,11 @@ function toRun(r: Row): SearchRunRow {
     finishedAt: str(r.finished_at),
   };
 }
+/** `created_via` (migration 0003); `app` for a row read from an older schema in a test fixture. */
+const createdVia = (v: unknown): CreatedVia => (v === "agent" ? "agent" : "app");
+/** `updated_via` (migration 0004, PR #2 review P2-2); null = not edited since written (or an older schema). */
+const updatedVia = (v: unknown): CreatedVia | null => (v === "agent" ? "agent" : v === "app" ? "app" : null);
+
 function toProspect(r: Row): ProspectRow {
   return {
     id: r.id as number,
@@ -261,6 +266,8 @@ function toProspect(r: Row): ProspectRow {
     status: r.status as ProspectStatus,
     notes: str(r.notes),
     dedupeKey: r.dedupe_key as string,
+    createdVia: createdVia(r.created_via),
+    updatedVia: updatedVia(r.updated_via),
     deletedAt: str(r.deleted_at),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
@@ -280,6 +287,8 @@ function toContact(r: Row): ContactRow {
     isPrimary: r.is_primary === 1,
     notes: str(r.notes),
     dedupeKey: r.dedupe_key as string,
+    createdVia: createdVia(r.created_via),
+    updatedVia: updatedVia(r.updated_via),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -298,6 +307,8 @@ function toOutreach(r: Row): OutreachRow {
     promptVersion: str(r.prompt_version),
     sentAt: str(r.sent_at),
     notes: str(r.notes),
+    createdVia: createdVia(r.created_via),
+    updatedVia: updatedVia(r.updated_via),
     createdAt: r.created_at as string,
     updatedAt: r.updated_at as string,
   };
@@ -893,6 +904,7 @@ const PROSPECT_COLS: Record<string, string> = {
   status: "status",
   notes: "notes",
   deletedAt: "deleted_at",
+  updatedVia: "updated_via",
 };
 
 function prospectsRepo(db: Db): ProspectsRepo {
@@ -901,14 +913,21 @@ function prospectsRepo(db: Db): ProspectsRepo {
       const r = db
         .prepare(
           `INSERT INTO prospects(name, type, location, description, event_name, event_date, event_date_text, website, calendar_feed_url,
-             main_email, main_phone, address, provenance, field_sources_json, search_run_id, status, notes, dedupe_key, created_at, updated_at)
+             main_email, main_phone, address, provenance, field_sources_json, search_run_id, status, notes, dedupe_key, created_via,
+             created_at, updated_at)
            VALUES (@name, @type, @location, @description, @eventName, @eventDate, @eventDateText, @website, @calendarFeedUrl,
-             @mainEmail, @mainPhone, @address, @provenance, @fieldSources, @searchRunId, @status, @notes, @dedupeKey, @at, @at)
+             @mainEmail, @mainPhone, @address, @provenance, @fieldSources, @searchRunId, @status, @notes, @dedupeKey, @createdVia,
+             @at, @at)
            ON CONFLICT(dedupe_key) DO NOTHING RETURNING id`,
         )
-        .get({ ...p, fieldSources: json(p.fieldSources), status: p.status ?? "new", notes: p.notes ?? null, at }) as
-        | { id: number }
-        | undefined;
+        .get({
+          ...p,
+          fieldSources: json(p.fieldSources),
+          status: p.status ?? "new",
+          notes: p.notes ?? null,
+          createdVia: p.createdVia ?? "app",
+          at,
+        }) as { id: number } | undefined;
       return r ? r.id : null;
     },
     findByDedupeKey: (key) => {
@@ -1051,6 +1070,25 @@ function prospectsRepo(db: Db): ProspectsRepo {
       for (const s of sources)
         ins.run(prospectId, searchRunId, s.url, s.title, s.snippet, s.kind, s.provider, s.retrievedAt);
     },
+    moveSources: (fromId, toId) => {
+      const moved = db
+        .prepare("UPDATE OR IGNORE prospect_sources SET prospect_id = ? WHERE prospect_id = ?")
+        .run(toId, fromId).changes;
+      // the rows left behind are urls the target already has: ignored (the target's evidence wins)
+      db.prepare("DELETE FROM prospect_sources WHERE prospect_id = ?").run(fromId);
+      return moved;
+    },
+    moveRecords: (fromId, toId, at) => {
+      const added = db
+        .prepare(
+          `INSERT INTO prospect_records(prospect_id, record_id, role, linked_at)
+           SELECT ?, record_id, 'merged', ? FROM prospect_records WHERE prospect_id = ? ORDER BY record_id
+           ON CONFLICT(prospect_id, record_id) DO NOTHING`,
+        )
+        .run(toId, at, fromId).changes;
+      db.prepare("DELETE FROM prospect_records WHERE prospect_id = ?").run(fromId);
+      return added;
+    },
   };
 }
 
@@ -1070,8 +1108,9 @@ function contactsRepo(db: Db): ContactsRepo {
       (
         db
           .prepare(
-            `INSERT INTO contacts(prospect_id, name, title, email, phone, provenance, source_url, verified, is_primary, notes, dedupe_key, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+            `INSERT INTO contacts(prospect_id, name, title, email, phone, provenance, source_url, verified, is_primary, notes, dedupe_key,
+               created_via, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
           )
           .get(
             c.prospectId,
@@ -1085,6 +1124,7 @@ function contactsRepo(db: Db): ContactsRepo {
             b(c.isPrimary),
             c.notes,
             c.dedupeKey,
+            c.createdVia ?? "app",
             at,
             at,
           ) as {
@@ -1121,6 +1161,7 @@ function contactsRepo(db: Db): ContactsRepo {
         isPrimary: "is_primary",
         notes: "notes",
         dedupeKey: "dedupe_key",
+        updatedVia: "updated_via",
       });
       if (!s.sql) return db.prepare("SELECT 1 FROM contacts WHERE id = ?").get(id) !== undefined;
       return (
@@ -1139,6 +1180,10 @@ function contactsRepo(db: Db): ContactsRepo {
         cid,
       );
     },
+    move: (id, toPid, isPrimary, at) =>
+      db
+        .prepare("UPDATE contacts SET prospect_id = ?, is_primary = ?, updated_at = ? WHERE id = ?")
+        .run(toPid, b(isPrimary), at, id).changes === 1,
   };
 }
 
@@ -1156,8 +1201,9 @@ function outreachRepo(db: Db): OutreachRepo {
       (
         db
           .prepare(
-            `INSERT INTO outreach(prospect_id, contact_id, recipient_name, recipient_email, subject, body, origin, prompt_version, notes, created_at, updated_at)
-             VALUES (?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
+            `INSERT INTO outreach(prospect_id, contact_id, recipient_name, recipient_email, subject, body, origin, prompt_version, notes,
+               created_via, created_at, updated_at)
+             VALUES (?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id`,
           )
           .get(
             o.prospectId,
@@ -1169,6 +1215,7 @@ function outreachRepo(db: Db): OutreachRepo {
             o.origin,
             o.promptVersion,
             o.notes,
+            o.createdVia ?? "app",
             at,
             at,
           ) as {
@@ -1182,6 +1229,7 @@ function outreachRepo(db: Db): OutreachRepo {
         notes: "notes",
         status: "status",
         sentAt: "sent_at",
+        updatedVia: "updated_via",
       });
       if (!s.sql) return db.prepare("SELECT 1 FROM outreach WHERE id = ?").get(id) !== undefined;
       return (
@@ -1190,6 +1238,12 @@ function outreachRepo(db: Db): OutreachRepo {
       );
     },
     delete: (id) => db.prepare("DELETE FROM outreach WHERE id = ?").run(id).changes === 1,
+    moveAll: (fromPid, toPid, at) =>
+      db.prepare("UPDATE outreach SET prospect_id = ?, updated_at = ? WHERE prospect_id = ?").run(toPid, at, fromPid)
+        .changes,
+    repointContact: (fromCid, toCid, at) =>
+      db.prepare("UPDATE outreach SET contact_id = ?, updated_at = ? WHERE contact_id = ?").run(toCid, at, fromCid)
+        .changes,
   };
 }
 

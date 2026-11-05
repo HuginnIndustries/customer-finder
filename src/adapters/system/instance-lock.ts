@@ -1,6 +1,6 @@
 // spec-M19 adapters/system — the exclusive instance lock (spec-R007; T-CLI-05 at MS13): `<data dir>/instance.lock`
 // created with O_EXCL and holding `{pid, startedAt, mode}`. A lock whose process is gone is stale and taken over; a
-// live holder is reported (pid, mode) so the shell can print "customer-finder is running (pid N) …".
+// live holder is reported (pid, mode) so the shell can print "customer-finder serve (pid N) holds the data directory …".
 import { closeSync, mkdirSync, openSync, readFileSync, rmSync, writeSync } from "node:fs";
 import path from "node:path";
 
@@ -73,4 +73,10 @@ export function acquireInstanceLock(
   }
   const holder = readLock(file);
   return { ok: false, holder: holder ?? { pid: 0, startedAt: "", mode: "unknown" } };
+}
+
+/** The live holder of the lock, or null (none, stale or unreadable) — read only, nothing is taken (A05 `app_status`). */
+export function inspectInstanceLock(dataDir: string, isAlive: (pid: number) => boolean = alive): LockInfo | null {
+  const holder = readLock(path.join(dataDir, LOCK_FILE));
+  return holder && isAlive(holder.pid) ? holder : null;
 }

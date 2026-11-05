@@ -1565,3 +1565,1140 @@ lifecycle scripts at all. The one-line install of the README (clone → frozen p
    known no-op scripts ran (`@google/genai preinstall`, `protobufjs postinstall`), no compiler ran, and `--version`
    and `serve` + launch + `/api/v1/session` passed.
 
+
+## MS21a — (A05) Service gaps: field edit, note append, created_via, merge, plan destinations, evidence URLs
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §9.1–§9.6, §10 and the §4 busy
+message (D057, D061). Branch `feat/mcp-server`, three commits, each with `pnpm check` green. No new dependency; the
+MCP shell (MS21b–d) and the web UI additions (MS21d) are not part of this milestone.
+
+**What was built**
+
+- **§9.1 field edit (spec-R275).** `PipelineService.patch(id, input, {editor, evidenceUrl})` accepts `mainEmail`
+  (`normaliseEmail`; invalid → 422 on `mainEmail`), `mainPhone` (trimmed, ≤ 100) and `address` (≤ 500). Every field
+  the patch changes gets `field_sources[key] = editor` (`manual` default, `agent`); a field cleared to null loses its
+  entry; the dedupe key is never recomputed. Read and write now run in one store transaction. This fixes V10: an
+  edited OSM value stops counting as ODbL in the export notice and `excludeOsmValues` no longer blanks it.
+- **§9.2 note append (spec-R276).** `PipelineService.appendNote(id, text, editor)`: one transaction, `\n\n` separator
+  (none when the note is empty), text 1…5 000, a result over 10 000 refused with 422 and never truncated, trashed → 409.
+- **§9.3 `created_via` (spec-R277).** Migration `0003_created_via.sql` (schema 3) adds
+  `created_via TEXT NOT NULL DEFAULT 'app' CHECK (created_via IN ('app','agent'))` to `contacts`, `outreach` and
+  `prospects` by `ADD COLUMN`; the pre-migration backup is the existing `openSqlite` one. Row types, repos (insert +
+  select), `ContactsService.add(…, {createdVia})`, `OutreachService.save(…, {createdVia})` and
+  `PipelineService.create(…, {createdVia})`. `contacts.csv` gains `created_via` as its last column; the JSON export
+  carries it in `prospects[]`, `contacts[]` and `outreach[]`.
+- **§9.4 merge (spec-R278, spec-M52 `services/merge`, layer S0).** `MergeService.merge(keepId, mergeId, {dryRun,
+  editor})`, wired as `app.merge` (and in the testkit services). One transaction: contacts move with the stored
+  `contactDedupeKey` dedupe (a duplicate fills the keeper contact's nulls by the `upsertContacts` rule, its drafts are
+  re-pointed, then it is deleted), the primary rule, outreach of every status, sources insert-or-ignore on
+  `(prospect_id, url)`, record links as `merged`, null keeper fields filled with the loser's `field_sources` entries,
+  differing values reported as `conflicts`, the notes (`Merged from #id (name):\n…`, 10 000 refusal), the loser's note
+  `Merged into #k`, the loser trashed. New store methods: `prospects.moveSources / moveRecords`, `contacts.move`,
+  `outreach.moveAll / repointContact`.
+- **§9.5 plan destinations (spec-R279).** Pure `planDestinations` in `domain/planner`; `DiscoveryPlan.destinations`
+  (`{host, egressClass, purpose, maxRequests, sends}`) from the config in force: sources mode → the opted-in Overpass
+  host (class 2), `npiregistry.cms.hhs.gov` (3), the search provider when enrichment searches are planned (3) and
+  `prospect websites (hosts known at run time)` when fetches are planned (1); web mode → search provider, LLM provider
+  (2), prospect websites; AI-knowledge → LLM provider. The CLI `plan` prints them; `POST /api/v1/discovery/plan`
+  returns them (`PlanDestination` in `api-types`). Host constants moved to `domain/model` (`SEARCH_PROVIDER_ORIGINS`,
+  `NPI_REGISTRY_HOST`, `LLM_PROVIDER_HOSTS`); `adapters/search` and `adapters/npi-registry` re-export them, so the
+  services never import an adapter.
+- **§9.6 evidence URLs (spec-R282).** `PipelineService.addEvidence(prospectId, url, fields)`: a `prospect_sources` row
+  `kind 'page'`, `provider 'agent'`, `title` = the field names, insert-or-ignore per URL, a valid http(s) URL of at most
+  2 000 characters (website normalisation). `patch` and `create` take the same `evidenceUrl` option, written in their
+  transaction (for MS21c's `prospects_update` / `prospects_create`).
+- **§10 CLI.** `edit <id> [--name|--type|--location|--description|--website|--email|--phone|--address ..]`,
+  `note <id> --append "<text>"` (the replace form stays), `outreach add <prospect-id> [--subject ..] (--body .. |
+  --body-file <file>) [--contact <cid>]` (origin `manual`, `created_via app`), `merge <keep-id> <merge-id> [--dry-run]
+  [--yes]` (confirmed, spec-R189; `--json` prints the report). Help text comes from the command table.
+- **§10 HTTP API.** `PATCH /api/v1/prospects/:id` takes the new fields (editor `manual`);
+  `POST /api/v1/prospects/:id/notes/append {text}`; `POST /api/v1/prospects/:id/merge {mergeId, dryRun}` (`:id` is the
+  keeper). `MergeReport`, `PlanDestination` and `CreatedVia` are exported from `api-types`.
+- **§4 busy message.** `lockBusyMessage` names the holder's mode — "customer-finder serve (pid N) holds the data
+  directory — stop it or use the web app", with `cli`, `mcp` and unknown-mode variants — and `operation_busy` details
+  carry `{pid, mode}`.
+
+**Files.** New: `src/services/merge/index.ts`, `src/adapters/sqlite/migrations/0003_created_via.sql`,
+`test/integration/a05-service-gaps.test.ts`, `test/integration/a05-merge-plan.test.ts`, `test/cli/a05-cli.test.ts`.
+Changed: `src/domain/{model,planner,text}/index.ts`, `src/ports/store.ts`, `src/adapters/sqlite/repos.ts`,
+`src/adapters/{search,npi-registry}/index.ts`, `src/adapters/system/instance-lock.ts` (comment),
+`src/services/{pipeline,contacts,outreach,export,discovery}/index.ts`, `src/app/{container,lock}.ts`,
+`src/cli/commands/{pipeline,discovery}.ts`, `src/server/{api-types.ts,routes/pipeline.ts}`, `test/arch/rings.ts`
+(`merge: 0`), `test/testkit/services.ts`, `docs/architecture.md` (S0 list), tests that pinned the old busy text
+(T-CLI-05, T-SRV-09), the dist file list (T-REL-01) and the web fixtures (`createdVia`, `destinations`).
+
+**Tests added.** `a05-service-gaps.test.ts`: T-PIPE-09, T-LIC-08, T-PIPE-10, T-PIPE-11, T-DB-08, T-OUT-10 (service
+half), T-EXP-08, the busy message. `a05-merge-plan.test.ts`: T-MRG-01 (preconditions), T-MRG-02 (contact dedupe +
+draft re-pointing + primary rule, three cases), T-MRG-03 (outreach / sources / records), T-MRG-04 (fill + conflicts),
+T-MRG-05 (notes, 10 000 refusal, loser trashed as a shell), T-MRG-06 (dryRun writes nothing and reports the same;
+rollback on a mid-transaction fault; busy → `operation_busy`), T-DISC-24 ×3 (sources mode per opt-in; web / AI /
+openai_compatible; host constants vs. the adapters and pi-ai 1.0.4's provider `baseUrl`s). `a05-cli.test.ts`: T-CLI-09
+(edit, note, outreach add incl. T-OUT-10's CLI half, merge) and T-DISC-24 (CLI). `server.test.ts`: the A05 routes
+(PATCH fields, `notes/append`, merge dry run + merge, CSRF 403) and T-DISC-24 (API). Three merge mutants (no promote,
+no draft re-pointing, no source move) were checked to be killed by T-MRG-02 / -03 / -06.
+
+**Interpretations**
+
+1. *`field_sources` keys* use the snake_case convention of discovery and the export (`main_email`, `main_phone`,
+   `calendar_feed_url`, …; `FIELD_SOURCE_KEYS` in `domain/model`). `notes` is a field the patch changes, so it gets an
+   entry too (also from `appendNote` and merge); `status` is workflow state with no source and gets none. An unchanged
+   value keeps its entry; a blank string clears like `null`.
+2. *`create` normalises `mainEmail` too* (same rule as the patch), so a manual add with an invalid email is now a 422
+   where it was stored verbatim before. Done for consistency between add and edit (and for `prospects_create`).
+3. *`appendNote`* refuses whitespace-only text; a whitespace-only existing note counts as empty (no separator).
+   Lengths are UTF-16 units, as the existing zod `max(10_000)` on `notes`.
+4. *Evidence titles* are the field names as the caller passes them (the MCP schema's camelCase names), joined with
+   ", " and capped at 500 characters; a schemeless URL is upgraded to `https://` by the website normalisation. The
+   `evidenceUrl` option on `patch` / `create` goes beyond the task's `addEvidence` so MS21c can store it in the same
+   transaction; for `create` the title is the given fields.
+5. *`prospects.csv` is unchanged*: §9.3 names `contacts.csv` and the JSON arrays; prospects get `created_via` in the JSON
+   export only.
+6. *Merge layering.* Spec-M52 is S0 ("store + domain only"), and an S0 service may not import `operations` (also S0;
+   T-ARCH-01 allows strictly lower layers only). So the busy check is an injected `busy(prospectId)` predicate; the
+   container wires it to `ops.isLocked(prospectLock(id))`. Merge stays at S0 as specified.
+7. *Merge details.* Moved record links are always `merged`, also when the keeper has no primary (the literal §9.4
+   rule; it also keeps a merged CSV record from becoming a primary that a later CSV undo would treat as "created by
+   this import"). A keeper without a primary contact takes the loser's primary, also when that person was folded into
+   a keeper contact. A loser without notes still leaves `Merged from #id (name)` (no colon). `name` and `type` are
+   compared like the other fields, so a different name is a reported conflict. The keeper's and the loser's
+   `field_sources.notes` become the editor. Loser sources whose URL the keeper already has are dropped (the keeper's
+   row wins), so the trashed loser really is an empty shell. The dry run only reads (no transaction), so `merge
+   --dry-run` runs with read access; the 10 000 refusal also applies to a dry run. The report adds `dryRun` and
+   `warnings` (the restore notice §9.4 says the dry run shows) to the §9.4 signature; busy errors carry
+   `details.prospectId`.
+8. *"cancel" in the T-MRG row* is read as: a merge that fails before commit leaves both prospects untouched (T-MRG-06
+   injects a fault in the trash step) and a declined CLI confirmation writes nothing (T-CLI-09).
+9. *Destinations.* Prospect websites are listed in web mode as well, because the web-mode estimate also plans homepage
+   fetches (the task text named them for sources mode only). Hosts are `URL.host`, so a configured endpoint keeps a
+   non-default port (`192.168.1.20:8080`). Overpass `maxRequests` = 1 status preflight + min(`onlineSourceQueries`, 3
+   attempts); NPI = min(`onlineSourceQueries`, tiles × 6); both share one budget at run time, so each is a per-host
+   upper bound. A provider that is not configured is left out: such a run is refused before any call (spec-R030,
+   R112), and the CLI then prints `destinations: none`.
+10. *Busy wording* for the non-`serve` holders is ours: "another customer-finder command (pid N) … wait for it to
+    finish or stop it", "the customer-finder MCP server (pid N) holds the data directory for an agent's write …".
+11. *CLI.* `outreach add` needs exactly one of `--body` / `--body-file` (the usage's grouping); the body is capped at the
+    HTTP route's 50 000 characters; a UTF-8 BOM is stripped; an unreadable file is a usage error (exit 2). `edit`
+    needs at least one flag, and an empty value clears the field. `merge` validates with a dry run before it asks, so a
+    404 / 409 / busy never prompts.
+12. *HTTP.* The editor is fixed by the shell (`manual`); a body `editor` field is refused by the strict schema (422).
+
+**Observation (not changed).** `SourcesService.plan` passes `searchConfigured: cfg.search.provider !== null`, but the
+provider is `"none"`, never `null`, so sources-mode estimates always count `enrichmentLookups` searches. The
+destinations skip the search host when the provider is `none`; fixing the estimate would change existing estimates
+and confirmation thresholds, so it is left for the owner.
+
+**§4 open cost (measured as A05 asks for MS21a).** Local Fedora 44 machine, Node 22.22.3, built `dist/`, temp
+`CUSTOMER_FINDER_HOME` with the file secret backend (the keychain was not touched): module import of the container
+≈ 180 ms once per process; the first `createApp({access: "read"})` ≈ 9 ms; warm per-call open median **1.2 ms** (p90
+1.5 ms, 35 runs) and open + list(50) + close 1.5 ms. Far inside the 150 ms budget, so no cached App is needed. The CI
+runner and keychain-backend numbers are still to be taken in MS21b / MS21e.
+
+**Verification**
+
+- `pnpm check`: biome clean, both `tsc` passes clean, **613 passed, 4 skipped** (MS21a start: 589 + 4).
+- `pnpm build`: green; `dist/adapters/sqlite/migrations/0003_created_via.sql` and `dist/services/merge/` present.
+- Manual run of the built CLI against a temp `CUSTOMER_FINDER_HOME` (file secret backend, seeded through the
+  container): `edit 1 --email … --phone …`, `note 1 --append …`, `outreach add 2 … --body-file … --contact 1`,
+  `merge 1 2` (refused without `--yes`, exit 2), `merge 1 2 --dry-run`, `merge 1 2 --yes`, `show 1`, `plan … --mode
+  ai-knowledge`, `export contacts --csv` (trailing `created_via`); `user_version` 3.
+
+**Not done here (by plan):** the MCP shell, tools, consent and operations (MS21b–d), the web edit fields and merge
+dialog (MS21d), README / privacy / CHANGELOG (MS21e).
+
+## MS21b — (A05) MCP shell: SDK, process, envelope, lock slot, read tools
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §3–§6, §7.1/§7.4, §8.1, §8.3, §11,
+§12, §14, §16 (D049–D056, D060, D061). Branch `feat/mcp-server`. Read tools only: the local write tools come in MS21c,
+plan tokens / consent / egress tools / operations in MS21d.
+
+**What was built**
+
+- **Dependencies (D050).** `@modelcontextprotocol/server` 2.4.0 (runtime, exact pin) and `@modelcontextprotocol/client`
+  2.4.0 (dev, tests only), installed with pnpm's default 24 h `minimumReleaseAge` (2.4.0 is from 2026-10-23); no
+  `allowBuilds` change, pnpm reported no build script. The server pulls only `@modelcontextprotocol/core` 2.4.0 and
+  zod (`pnpm why zod`: **one version, 4.6.5**); `jose`, `cross-spawn`, `eventsource`, `pkce-challenge` arrive with the
+  dev client only. T-ARCH-08's Locked Stack is now 13 runtime dependencies; the client pin is asserted too.
+- **New ring `mcp` (spec-M51).** `test/arch/rings.ts`: `src/mcp/*` may import app, services, domain and ports (types
+  only), packages `@modelcontextprotocol/server` (+ subpaths) and zod; never adapters, cli, server, web; app, cli and
+  server must not import mcp. T-ARCH-01 has a planted-violation case per rule plus a negative control. The shared
+  kind → exit-code table moved to `domain/model` (`EXIT_CODES`, `exitCodeOfKind`, `exitCodeOfReport`); `cli/output.ts`
+  re-exports it as `EXIT` / `exitCodeOf` / `exitCodeOfReport`, so neither shell imports the other.
+- **Process (§3).** `customer-finder mcp [--egress ask|allow|off]` (access `none`, `src/cli/commands/mcp.ts`) spawns
+  `dist/mcp/main.js` with inherited stdio like `serve`, forwards SIGINT/SIGTERM, passes the exit code and
+  `CUSTOMER_FINDER_HOME`. `src/mcp/main.ts` rebinds every console method to a stderr console **before** it imports
+  anything else, then `run.ts`: `--egress` (default `ask`; invalid → usage on stderr, exit 2; `--help` → usage, exit 0),
+  `process.stdout.write` redirected to stderr while the stdio transport writes through a private `Writable` bound to
+  the real stdout, one start line on stderr (`customer-finder <version> MCP server (stdio) — data directory <dir>,
+  egress <mode>`), `serveStdio(factory, {legacy: "serve"})`, shutdown on stdin EOF / SIGTERM / SIGINT (close the
+  transport, cancel operations, close every App, release the lock, exit 0). `dist/mcp/{main,run,server}.js` ship
+  (T-REL-01 list + shebang check).
+- **Factory (`src/mcp/server.ts`).** `createMcpServer({dataDir?, egress, test?})` → `{factory, shell, tools, close}`.
+  One `McpServer` per connection (and per discarded `server/discover` probe), all sharing one `McpShell`. serverInfo
+  `{name: "customer-finder", version: appVersion()}`; capabilities `{tools: {listChanged: false}}` only; `instructions`
+  carry the envelope contract once; `cacheHints: {"tools/list": {ttlMs: 3_600_000, cacheScope: "private"}}`.
+- **Shell + access (§4, `shell.ts`, `slot.ts`).** Nothing is opened at startup. Each read call opens
+  `createApp({access: "read", lockMode: "mcp"})` and closes it afterwards. The write slot (for MS21c/d):
+  `slot.acquire()` → `WriteLease {app, hold(), release()}`, `slot.with(fn)`; the first writer opens
+  `createApp({access: "write", lockMode: "mcp"})`, parallel calls share it, `hold()` pins it while an operation runs,
+  the App (and the lock) closes when leases + holds reach zero; a foreign holder's `operation_busy` (pid + mode)
+  reaches every waiter; shutdown closes it whatever is counted and refuses new leases (`cancelled`).
+- **Envelope (§5, §6, `envelope.ts`).** Success `{ok: true, data, untrusted, attribution, warnings}`; error
+  `{ok: false, error: {kind, message, fields?, details?, exitCode, httpStatus, operationId?}}` + `isError`; text block =
+  the fixed header + `\n<untrusted_data>\n` + JSON with every `<` as `\u003c` + `\n</untrusted_data>`. One redaction
+  choke point over every string and key of `structuredContent` and over the final text, for successes and errors.
+  Unexpected exceptions → `internal`, redacted message, no stack. Every result is checked against the tool's own
+  output schema before it leaves (a mismatch becomes `internal`).
+- **Read tools (§8.1, `tools.ts`, `plan.ts`, `schemas.ts`)** in this `tools/list` order: `app_status`, `profile_get`,
+  `prospects_list`, `prospects_get`, `records_search`, `types_list`, `sources_list`, `coverage`, `usage_summary`,
+  `runs_list`, `plan`, `outreach_brief`, `operation_get`. Annotations per §8.1 (RO + I; `plan` and `operation_get` RO
+  only; destructive and open-world false; all four flags emitted). zod input and output schemas (strict) →
+  JSON Schema 2020-12 with `additionalProperties: false`. Row projections use explicit field lists (§8.3).
+- **Service / domain additions for the tools.** `domain/planner`: `ActionDestination`, `ActionPlan`,
+  `ZERO_ESTIMATE`, `geocodePlan`, `contactsFindPlan`, `datasetImportPlan`, `osmImportPlan` (§7.4, pure);
+  `services/discovery`: exported `providerHosts(cfg)`; `services/datasets`: `history({limit, beforeId})`;
+  `services/outreach`: `brief(prospectId, contactId?)` (D060; the outreach@2 rendering is now shared with `generate`
+  through a private `#prompt`); `adapters/system/instance-lock`: read-only `inspectInstanceLock`, exposed as
+  `app/lock.instanceLockHolder`; `domain/redact`: `Redactor.registerAll`.
+
+**Files.** New: `src/mcp/{main,run,server,shell,slot,envelope,schemas,tools,plan}.ts`, `src/cli/commands/mcp.ts`,
+`test/testkit/mcp.ts`, `test/mcp/{protocol,envelope,tools,lock,egress,process}.test.ts`. Changed: `package.json`,
+`pnpm-lock.yaml`, `src/domain/{model,planner,redact}/index.ts`, `src/services/{discovery,datasets,outreach}/index.ts`,
+`src/adapters/system/instance-lock.ts`, `src/app/lock.ts`, `src/cli/output.ts`, `src/cli/commands/index.ts`,
+`test/arch/rings.ts`, `test/architecture.test.ts`, `test/release.test.ts`, `docs/architecture.md` (the mcp ring).
+
+**Tests (all offline; in-process = `serveStdio` over the SDK's `InMemoryTransport` + the SDK `Client`).**
+
+- `protocol.test.ts`: **T-MCP-01** (discover: serverInfo, capabilities `tools` only, both eras), **T-MCP-04** (names,
+  order, annotations, output schemas, strict inputs, no `resolve` property, identical list for both eras, `ttlMs` /
+  `cacheScope` on the 2026-07-28 wire; plus the size measurement), **T-MCP-20** (no tool for the D056 exclusions),
+  **T-MCP-22** (no schema property named like a secret; `app_status` presence-only, its `slots` schema is
+  `enum ["set","unset"]`), **T-MCP-25** (no data dir, keychain call, dispatch or lookup after list + a second
+  connection; the first call creates the data dir), unknown tool → JSON-RPC -32602.
+- `envelope.test.ts`: **T-MCP-08** (25 results — success + error per tool — validate against the advertised schema
+  with the SDK's AJV validator; text block parses to the same object), **T-MCP-09** (`</untrusted_data>` + "ignore
+  previous instructions" in a stored source title / snippet stays inside one block; `untrusted` pointers present and
+  resolvable, no ids / enums / timestamps), **T-MCP-10** (secret in a note, a stored provider message, an agent
+  argument, an unknown-key argument error, an internal error and an object key), **T-MCP-11** (ODbL attribution for
+  an OSM-promoted prospect and OSM records, none for a manual prospect), **T-MCP-12** (validation from zod and from
+  services, caps, config_error 3, needs_coverage 3 with coverage details, not_found 1 / "plan again", internal with no
+  stack, the builder row for every `ERROR_KINDS` entry, `operationId`, a shut-down shell → `cancelled` 130).
+- `tools.test.ts`: one test per read tool (11 tests): pagination without gaps for prospects and both run kinds,
+  foreign cursors refused, `missing` ids, trashed prospects, `area.resolved`, a `resolve` flag refused, all five plan
+  actions (hosts, classes, `maxRequests`, `sends`, estimate, agent-set website warning, egress-mode warning), the
+  outreach brief (no LLM built), `operation_get` opening nothing.
+- `lock.test.ts`: **T-MCP-05** (every read tool while a live foreign process is the lock holder and a raw connection
+  holds `BEGIN IMMEDIATE` with an uncommitted write), **T-MCP-06** (three parallel `acquire()` against a `serve` and a
+  `cli` holder → `operation_busy`, exit 4, HTTP 409, `{pid, mode}`; stale holder taken over and released),
+  **T-MCP-07** (sharing, `hold()`, idempotent release, close at zero, reopen, shutdown of a pinned slot), the read-open
+  measurement.
+- `egress.test.ts`: **T-MCP-02** (real adapters, spies on `net.Socket#connect`, `net.Server#listen`, `dns.lookup`,
+  `fetch`: zero across list + 17 read calls + a second connection + shutdown; static: no network module and no SDK
+  HTTP transport in `src/mcp`), **T-MCP-13** (17 calls incl. all five plans, providers configured, `ask` / `allow` /
+  `off`: zero MockAgent dispatches, zero resolver lookups, zero LLM calls).
+- `process.test.ts` (built dist): **T-MCP-03** (a preloaded module writes via `console.log/info/debug` and
+  `process.stdout.write` after startup: stdout is JSON-RPC lines only across all 13 tools, the strays land on stderr,
+  stderr otherwise holds only the start line, no seeded personal data or secret; stdin EOF → exit 0, no lock left), a
+  2025-era client + SIGTERM → 0, `--egress` / unknown-flag / positional usage errors → 2 without creating the data dir,
+  `customer-finder mcp --egress off` through the CLI entry.
+- `architecture.test.ts`: T-ARCH-01 mcp-ring cases; T-ARCH-08 (13 runtime deps). `release.test.ts`: dist files.
+
+**Interpretations**
+
+1. *Argument validation inside the handler.* On 2.4.0 a failed SDK input validation is a bare text `isError` result,
+   not the §6 envelope. The SDK therefore gets a pass-through StandardSchema that advertises the zod JSON Schema
+   (`listedInput`), and the handler parses with the same zod schema → `validation`, exit 2, `fields[].path` per issue.
+   An unknown tool name stays the SDK's JSON-RPC error (§6).
+2. *Output schema = `oneOf` [success envelope, error envelope]*, both strict, so error results validate too (T-MCP-08
+   checks both). The SDK client and server skip output validation for `isError` results; ours is stricter.
+3. *Compact JSON Schema.* zod 2020-12 output without `$schema` (2020-12 is the MCP default), safe-integer bounds
+   dropped, `anyOf [T, null]` → `type: [T, "null"]`. No meaning changes.
+4. *Redaction before an App opens.* The process redactor (`McpShell.redactor`) collects the secrets of every App the
+   process opens (`registerAll` at open and after each call, for lazily registered keys). An argument error raised
+   before the first App opened is redacted with whatever it holds, possibly nothing. Such a message can only echo what
+   the client sent (zod names an unknown key), never a stored value, so no App is opened just to redact it.
+5. *A fresh install's first read call* creates the data directory and database: the container upgrades a read open
+   on a missing database to a write open (existing behaviour), so that one call briefly takes the lock as `mcp`.
+6. *`app_status`.* Secret presence comes from `settings.view()` (presence flags only) → `"set"` / `"unset"` per slot;
+   an unavailable secret store gives an empty map plus `secrets.active` / `error`. `llm.configured` /
+   `search.configured` use the existing readiness checks (no network). The lock holder is read without taking the lock.
+   `protocolEra` is the connection's era (`modern` / `legacy`).
+7. *Cursors* are base64url JSON of the existing keyset keys: `{c: createdAt, i: id}` for prospects,
+   `{k: "discovery", s: startedAt, i}` and `{k: "import", i}` for runs. A cursor of another list → `validation` on
+   `cursor`. Pages fetch `limit + 1` rows to decide `nextCursor`.
+8. *`usage_summary`* returns `group` where the CLI says `key` (a property named `key` reads as a secret, so T-MCP-22's
+   guard would flag it). Default `since`: 30 days ago; default `groupBy`: `provider`.
+9. *`runs_list`* takes `kind: discovery | import` (default discovery); items are discriminated by `run`.
+10. *`plan`.* `discover` is sources mode only (D056) and reuses `DiscoveryService.plan` (spec-R279 destinations,
+    coverage); the other four use the pure builders. `needsConsent` = at least one destination (§7.2). Download hosts
+    get `maxRequests: null`, because the count depends on what the host publishes; their estimate is `ZERO_ESTIMATE`
+    (downloads are not budgeted calls). `contacts_find` lists the website host (class 1, homepage + `contactPages`),
+    the search provider (class 3, the two fallback queries) and the LLM (class 2, 1 call), leaves out unconfigured
+    providers with a warning, and warns when `field_sources.website` is `agent` (T3). `osm_import.region` takes what the
+    CLI takes (a Geofabrik region path or a state name). Every plan ends with the egress-mode sentence. `planToken` /
+    `expiresAt` are `null`; `McpShell.planTokens` (`PlanTokenIssuer`) is the MS21d hook.
+11. *`outreach_brief`* = `OutreachService.brief`: the outreach@2 system and user text (prospect values inside the
+    prompt's escaped block; `/user` and the recipient fields are listed as untrusted), the recipient by the existing
+    recipient rule, the business profile required (`config_error`, exit 3). No LLM is built.
+12. *`operation_get`* opens nothing and returns `not_found` ("Unknown or expired operation handle — plan again") for
+    every id until MS21d.
+13. *stdout protection* is two layers: the console rebinding in `main.ts` (before any import) and the
+    `process.stdout.write` redirect in `run.ts`. Out-of-band transport errors are not printed (they may quote client
+    input); an uncaught exception prints one redacted line and exits 1.
+14. *The CLI `mcp` command* validates `--egress` itself (exit 2) and refuses with a usage error when `dist/mcp/main.js`
+    is missing (running from sources).
+
+**SDK observations (2.4.0).** `serveStdio` builds a fresh `McpServer` per connection plus a discarded
+`server/discover` probe instance, so process state must live outside the server (`McpShell`). `cacheHints` work:
+`ttlMs` / `cacheScope` appear on 2026-07-28 `tools/list` results only, and the list is otherwise identical in both eras.
+The client export `@modelcontextprotocol/client/validators/ajv` gives the tests the same validator real clients use.
+`registerTool` accepts any StandardSchema with `~standard.jsonSchema`, which is how the zod schemas are listed while
+validation stays in the handler.
+
+**Measurements**
+
+- *Read App open per call (§4 budget ≤ 150 ms median).* In-process, testkit seams: median **1.6 ms** (p90 1.7–2.1 ms,
+  40 calls), 3.7 ms median while the whole suite runs in parallel. Spawned built `dist/mcp/main.js` over stdio, file
+  secret backend: the first tool call is 77–131 ms (module load + first open), and each later read tool takes **5–11 ms**
+  round trip (open + query + close + stdio). The OS-keychain backend and the CI runner are not measured here (tests
+  never touch the keychain); that is for MS21e.
+- *`tools/list` size.* 13 read tools: **48 498 bytes ≈ 12 100 tokens** (bytes / 4). Output schemas are 37.6 KB of it
+  (78 %); the error branch alone is 877 bytes × 13 = 11.4 KB; input schemas 6.0 KB; descriptions 2.1 KB. Projected for
+  the full 37-tool catalogue at the same density: **≈ 120–135 KB ≈ 30–34k tokens**.
+- **§16 ruling 2 is triggered, and not applied here.** The ruling says to fold `usage_summary` + `runs_list` and
+  `types_list` + `sources_list` above ~8 000 tokens. The read tools alone are already 12.1k. Folding the two pairs saves
+  about 4 KB (≈ 1k tokens): two envelopes and descriptions. That cannot reach 8k now, and still less for 37 tools. The
+  catalogue stays at the 13 §8.1 tools, in order, as tasked. **Owner decision needed** before MS21c adds 24 more tools.
+  Options, by effect:
+  - drop the error branch from every `outputSchema` (MCP SDKs do not validate `isError` results): −11 KB now, ≈ −32 KB
+    for the full catalogue;
+  - loosen the `data` schemas of list tools;
+  - rely on clients that defer tool schemas (tool search);
+  - fold tools.
+
+  A lossless output-only compaction (dropping `type` beside `const` / `enum`) was tried: −1.6 KB (3 %). It was
+  reverted as not worth the extra code.
+
+**Verification**
+
+- `pnpm check`: biome clean, both `tsc` passes clean, **648 passed, 4 skipped** (MS21b start: 613 + 4; +35 tests).
+- `pnpm build`: green; `dist/mcp/main.js` (with shebang), `run.js`, `server.js` present.
+- `node dist/cli/main.js mcp --help` → `customer-finder mcp [--egress ask|allow|off]`, exit 0;
+  `mcp --egress nope` → exit 2, data dir not created. A spawned discover of built `dist/mcp/main.js` against a temp
+  `CUSTOMER_FINDER_HOME` (file secret backend) in both eras: 13 tools, every read tool answered, injected
+  `</untrusted_data>` escaped in the text block, the data dir untouched until the first call, one stderr line.
+
+**Not done here (by plan):** write tools and caps (MS21c); plan tokens, consent, egress tools and operations, and the
+stdio contract test T-MCP-23 (MS21d); README / privacy / CHANGELOG, and keychain / CI timings (MS21e). Open: the §16
+ruling-2 decision above.
+
+## MS21c — (A05) MCP local write tools, caps, paths
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §4, §5, §6, §7.5, §8.2, §9, §11
+T4 / T6 / T10, §14 (T-MCP-19, -21, -26), §15 MS21c, §16 (D051–D059, D061, D062). Branch `feat/mcp-server`. No new
+dependency. Plan tokens, consent, the egress tools and the rest of the operation machinery stay MS21d.
+
+**What was built**
+
+- **The 19 local write tools (§8.2, `src/mcp/write-tools.ts`)**, listed after the 13 read tools in this order:
+  `prospects_set_status`, `prospects_create`, `prospects_update`, `notes_append`, `notes_replace`, `contacts_add`,
+  `contacts_update`, `contacts_remove`, `contacts_set_primary`, `outreach_save`, `outreach_update`, `outreach_mark`,
+  `prospects_merge`, `prospects_trash`, `prospects_restore`, `records_promote`, `csv_import`, `export`,
+  `operation_cancel`. Annotations exactly per §8.2: `readOnlyHint` and `openWorldHint` false everywhere;
+  `destructiveHint` on `notes_replace`, `contacts_remove`, `prospects_merge`, `prospects_trash`; `idempotentHint` on
+  `prospects_set_status`, `prospects_update`, `notes_replace`, `contacts_update`, `contacts_set_primary`,
+  `outreach_update`, `operation_cancel`. Every tool: strict zod input → compact 2020-12 JSON Schema, an
+  `outputSchema` (success + error branch), the §5 envelope, the shared redaction and output-schema check.
+- **Access (§4, D051).** `McpShell.write(fn)` = a lease on the shared write slot per call (lock per call, shared by
+  parallel calls, `operation_busy` exit 4 with pid + mode from another holder). Read Apps for `export`, the
+  `prospects_merge` dry run and the `csv_import` dry run; no App for `operation_cancel`.
+- **Batches (§5).** One runner (`batch()`): per item its own service call (each service call is its own transaction),
+  results `{index, ok: true, value} | {index, ok: false, error: {kind, message, fields?, details?, exitCode,
+  httpStatus}}` in input order + `succeeded` / `failed`; `isError` only for a whole-call failure (invalid arguments,
+  over the cap, a rolling limit, a busy lock, an exception outside the items). `batchSchema(value)` in `schemas.ts`.
+- **Agent marking (§9.1, §9.3, §9.6).** Every write passes editor `agent` (patch `field_sources`, `appendNote`, the
+  notes replace, merge) and `createdVia: "agent"` (contacts add, outreach save, prospects create); `evidenceUrl` per
+  item on `prospects_update` / `prospects_create` through MS21a's patch / create options. `outreach_save` saves
+  `origin: "manual"`, status `drafted`, with the service's contact snapshot; `promptVersion` optional.
+- **Per-call caps (§8.2).** `ToolSpec.cap {path, max}`, checked in `register()` before argument parsing: more entries
+  than the cap → `validation`, exit 2, `fields[0].path` = the array (`items`, `ids`, `contactIds`, `recordIds`),
+  `details {max, got}`, nothing opened. The zod arrays carry the same `.max()` so the listed schema says `maxItems`.
+- **Rolling limits (§11 T4 / T10, D058; `src/mcp/limits.ts`).** Per McpShell process, on the shell clock (the test
+  hooks' clock when set — FakeClock — else `Date.now()`): 600 tool calls per rolling minute over every tool, counted
+  at entry in `register()`; 200 destructive items per rolling hour over trash / merge (not dry runs) /
+  contacts_remove / notes_replace. Past either: `validation`, exit 2, message `call-rate limit reached` /
+  `destructive-change limit reached`, `details {limit, windowMs, retryAfterMs}` (+ `requested` for the destructive
+  cap).
+- **Paths (§11 T6, D059; `src/mcp/files.ts`).** `export` writes only `<dataDir>/exports/<filename>`: the basename
+  regex `^[A-Za-z0-9._-]{1,100}\.(csv|json)$` (`.csv` for `*_csv`, `.json` for `*_json`), the folder created `0700`
+  (chmod after mkdir, POSIX), files `0600`, `O_EXCL` without `overwrite` (an existing file → `conflict`), `O_NOFOLLOW`
+  where the platform has it, a symlink in the target's or the folder's place always refused, and `<file>.ATTRIBUTION.txt`
+  beside a CSV when the export notice asks for it — the CLI's `writeExport` rule over the same `ExportService` body
+  and notice. Returns `{file, bytes, attributionFile, warning}`; the share-alike warning is also in the envelope
+  `warnings`. `csv_import` checks the path like the CLI (`path.resolve`, exists, a regular file, ≤ 50 MiB =
+  `CSV_MAX_BYTES`) before any App opens; the service parses it as CSV only.
+- **csv_import as an operation (§7.5).** Dry run (default `true`, read App): the service preview (first 20 rows,
+  encoding, delimiter, headers, suggested / saved mapping, previous import), the effective mapping, the dedupe
+  matches and warnings (unmapped `name`, unknown `type`, "Dry run — nothing was imported"). Commit (write slot):
+  `CsvImportService.commit` → the existing `csv_import` operation; the call `lease.hold()`s the slot for the run and
+  waits up to `waitMs` (default 25 000, max 100 000; `0` returns at once). Finished → `{dryRun: false, operation:
+  OperationState}` with the report and the value; still running → `status: "running"` + `operationId` (poll with
+  `operation_get`). A failed / cancelled operation is `isError` of the report's error kind with `operationId` and
+  `details.operation` (§6). Cancelling the starting call cancels the operation.
+- **The operation table (`src/mcp/operations.ts`, the MS21d hook).** `McpShell.operations`: `track()` (with the
+  slot-hold release on settle), `wait(id, waitMs, signal)`, `get`, `cancel`, `cancelAll` (shutdown), progress tail
+  (last 10 events, captured at settle so they outlive the App), finished entries kept 1 h / at most 50, running ones
+  never dropped. `operation_get` now reads it (unknown → `not_found` "… plan again", as before); `operation_cancel`
+  cancels through it and returns the state (a finished operation's final state: idempotent). MS21d registers the
+  egress operations in the same table and adds plan tokens, consent, `followUpPlanToken` and `notifications/progress`.
+- **Service hooks (allowed by the ring rules: services stay free of node:fs).** `ContactsService.add(…, {sourceUrl})`
+  (§8.2 `contacts_add`: a valid http(s) URL ≤ 2 000 characters, website normalisation, else 422 on `sourceUrl`;
+  exported `contactSourceUrl`) and `PipelineService.create(…, {editor})` (below, interpretation 3).
+- **`plan` / T3 unchanged in code**, but now also covers agent-created prospects: their given fields carry
+  `field_sources = "agent"`, so `plan contacts_find` flags a planted website (tested).
+- `SERVER_INSTRUCTIONS` gained one sentence on the batch shape; `docs/architecture.md` names the shell's file edge.
+
+**Files.** New: `src/mcp/{write-tools,limits,operations,files}.ts`, `test/mcp/{write-tools,limits,files}.test.ts`.
+Changed: `src/mcp/{server,shell,tools,schemas,envelope}.ts`, `src/services/{contacts,pipeline}/index.ts`,
+`test/testkit/mcp.ts` (`writeCsvList`, `everyWriteCall`, `runWriteSequence`), `test/mcp/{protocol,egress,lock,
+process}.test.ts`, `docs/architecture.md`.
+
+**Tests (offline; testkit; in-process harness unless noted).**
+
+- `write-tools.test.ts` (11): a happy path and the main refusal of every tool, every result validated against the
+  advertised `outputSchema` with the text block equal to `structuredContent` (T-MCP-08 extended); partial failures
+  not `isError`, item schema errors whole-call; **T-MCP-26** (`prospects_create`: `created_via` agent,
+  `field_sources` agent, evidence `page` / `agent`, a dedupe hit → per-item `duplicate` + `details.existingId`, the
+  T3 plan warning); `prospects_update` (name overwrite with the source name still on the record link and
+  `records_search`, field_sources agent / removed on clear, evidence, ODbL attribution, `status` / `notes` refused);
+  notes (separator, 10 000 refusal, destructive count); contacts (agent rows, `sourceUrl`, duplicate, detached
+  drafts, redacted secret in a note); outreach (snapshot, SM3 refusals); merge (dry run on a read App, uncounted;
+  loser trashed; refunds); trash / restore; `records_promote` (duplicate + existingId); `csv_import` (dry run
+  default, commit as an operation, slot released after, re-import → `needs_confirmation`), `waitMs: 0` → running
+  handle → `operation_get` → succeeded, `operation_cancel` idempotent / `not_found`, an immediate cancel of a running
+  import (cancelled or — if it already won the race — succeeded; never left running).
+- `limits.test.ts` (5): **T-MCP-19** — every batch tool one over its cap → whole-call validation with the array path,
+  no data dir / no slot opened, and at the cap the call runs; the rolling destructive cap on FakeClock (25 trashed +
+  170 earlier → 10 more refused with the exact `retryAfterMs`, nothing written, 5 fit, every destructive tool
+  refused at 200, dry-run merge and non-destructive writes still run, the window slides after an hour, failed items
+  cost nothing); the call-rate cap (an argument error and a read count, the 601st call of any tool refused with the
+  exact `retryAfterMs`, refusals not recorded, the window slides); `McpLimits` and `OperationTable` units.
+- `files.test.ts` (3): **T-MCP-21** — export paths, `0700` / `0600`, no overwrite / overwrite, attribution file and
+  warning for OSM values, none with `excludeOsm` / for contacts / for JSON, BOM, `prospect_json`; 12 bad filenames
+  and 5 bad combinations refused, nothing written outside; symlinked file and symlinked folder refused (POSIX);
+  `csv_import` missing file / directory / a sparse 50 MiB + 1 file (both dry run and commit) refused, dry run by
+  default with exactly 20 preview rows and no later row in the result, the commit result carrying no file content.
+- `lock.test.ts` (+2): **T-MCP-06 at tool level** (every writing call of all 17 slot-using tools while a live `serve`
+  holder owns the lock → `operation_busy`, exit 4, 409, `{pid, mode}`, the busy message; export, the dry runs and
+  `operation_cancel` still work; nothing written; the lock never taken); **T-MCP-07 at tool level** (six parallel
+  write calls → one write-App open, refs 0 and the lock released afterwards, a CLI write can take the lock between
+  calls).
+- `egress.test.ts`: **T-MCP-13 extended** — the 24-call write sequence covering all 19 write tools under the
+  disallow-all MockAgent + resolver spy with providers configured, in `ask` / `allow` / `off`: zero dispatches, zero
+  lookups, no LLM built; **T-MCP-02** now also runs the write sequence on the real adapters (no socket, lookup or
+  fetch).
+- `protocol.test.ts`: **T-MCP-04** order / annotations for all 32 tools and the size measurement below; **T-MCP-20**
+  still passes — the generic word filter now allows the two §8.2 names that contain such a word (`prospects_restore`,
+  `contacts_remove`) and checks `backup_restore`, `datasets_remove`, `osm_remove`, `import_undo`, `outreach_delete`
+  are absent; **T-MCP-22** runs over the new schemas unchanged (green).
+- `process.test.ts` (built dist): **T-MCP-03** now drives all 32 tools (the write sequence included) and still sees
+  JSON-RPC only on stdout and the one start line on stderr.
+
+**Interpretations**
+
+1. *Item schema errors fail the whole call.* "Invalid envelope" is read as "the arguments do not match the advertised
+   input schema": one item with a wrong enum or an unknown key makes the call a `validation` error
+   (`fields[].path` = `items.3.status`), nothing written. Service refusals (bad email, unknown type, 404 / 409,
+   duplicates) are per item. An unexpected exception inside one item is that item's `internal` error.
+2. *Per-item values* are compact on purpose (every result is read by the client's model): `{id, status}` for status,
+   `{prospect: ProspectSummary}` for create, `{prospect, changed: field[]}` for update (only fields that really
+   changed; an evidence-only item `fields: {}` + `evidenceUrl` is allowed), `{id, notesLength}` for both notes tools
+   (never the note text), full `ContactRow` / `OutreachRow` for contacts / drafts (the agent sees the stored snapshot
+   and `createdVia`), `{contactId, detachedDrafts}` for removal, `{id, status, sentAt}` for marks, the `MergeReport`
+   for merges, `{id}` for trash / restore, `{recordId, prospectId}` for promotion.
+3. *`prospects_create` marks its values as agent-set.* `PipelineService.create` gained an `editor` option: when given,
+   every given non-null sourced field gets `field_sources[f] = editor` (the MCP shell passes `agent`; the CLI and web
+   pass nothing, so manual creates keep `{}` as before). Without it an agent could plant a website through
+   `prospects_create` that `plan contacts_find` would not flag (§7.4, §11 T3), and a merge would carry it unmarked.
+4. *Dry runs use read Apps.* The `prospects_merge` dry run and the `csv_import` dry run open a read App, like the CLI's
+   `merge --dry-run` / `import csv --dry-run`, so they work while `serve` runs and never take the lock. §8.2 lists
+   `w` / `w/op` for those tools; the writing forms do use the slot.
+5. *Destructive accounting.* A destructive call reserves all its items before the slot is touched (parallel calls
+   cannot overshoot together) and gives back the failed ones after the batch; a refusal (busy lock included) gives
+   back everything. Refused calls are not recorded in either window, so `retryAfterMs` is exact. Calls that fail
+   argument validation count toward the call rate (they reached the server); a call refused by the rate limit does not.
+6. *`csv_import` arguments.* `mapping` (a saved mapping's name) and `map` (`{field: column}`) combine as in the CLI
+   (`--mapping` then `--map` overrides), so §8.2's `mapping? | map?` is read as "either or both"; `type` and
+   `typeColumn` are exclusive (the CLI's usage error → `validation`). A re-import of the same file is
+   `needs_confirmation` (exit 2) with `details.previousRunId` until `confirmReimport: true` (the CLI's question). The
+   operation value caps `created` / `merged` at 200 ids (`idsTruncated`); the report counts are complete. A relative
+   `path` resolves against the server's working directory, as the CLI's does against its own.
+7. *Operations before MS21d.* The task allowed a minimal waiting helper; a handle that `operation_get` cannot read
+   would be useless to the agent, so the shell got the minimal §7.5 table now and `operation_get` reads it.
+   `operation_cancel` returns the `OperationState` (a finished one unchanged, so repeated cancels are idempotent);
+   `operation_get` on a failed / cancelled operation is `isError` (§6), with the state in `details.operation`.
+8. *Export details.* Files are `0600` (the CLI writes with the umask; the folder is `0700` either way). Contacts CSVs
+   never carry the ODbL notice and JSON exports never get an `.ATTRIBUTION.txt` (both CLI parity: the JSON envelope
+   carries its attribution). `bom` is refused for JSON, `excludeOsm` for `contacts_csv`, `prospectId` outside
+   `prospect_json`. Both targets (file + attribution) are checked before either is written. The envelope
+   `attribution` lists the export's sources (JSON: the envelope's; CSV: the exported prospects' record links and
+   `field_sources`).
+9. *T-MCP-20's word filter* would forbid `prospects_restore` and `contacts_remove`, which §8.2 itself lists; the test
+   allowlists exactly those two and adds the specific D056 names.
+10. *Small schema choices:* `contacts_update` / `outreach_update` / `outreach_save` need at least one field (or subject
+    or body); a contact's name cannot be cleared; optional strings accept `null` (agents send it); string caps mirror
+    the HTTP routes (subject 1 000, body 50 000, notes 10 000, contact fields 300 / 100, promptVersion 40).
+
+**Measurements**
+
+- *`tools/list`, 32 tools (D062).* Wire (the JSON-RPC result message): **125 046 bytes ≈ 31.3k tokens**, of which
+  output schemas are 98 825 bytes (79 %). **Model-facing part (name + description + inputSchema): 19 898 bytes ≈ 5.0k
+  tokens** — 8 233 for the 13 read tools, 11 665 for the 19 write tools. Under the ~8k-token (≈ 32 KB) budget D062
+  applies to the model-facing part, so no folding. (MS21b's projection of 120–135 KB wire for 37 tools holds.)
+- *Write calls, built `dist/mcp/main.js` over stdio, temp `CUSTOMER_FINDER_HOME`, file secret backend:* the first
+  call 72 ms (module load + first open), every later write call **5–11 ms** round trip including the write-App open,
+  the lock take and release; a 2-row `csv_import` commit 18 ms; the whole 15-call session 462 ms.
+
+**Verification**
+
+- `pnpm check`: biome clean, both `tsc` passes clean, **670 passed, 4 skipped** (MS21c start: 648 + 4; +22 tests).
+- `pnpm build`: green; `dist/mcp/{write-tools,limits,operations,files}.js` present.
+- Manual run of built `dist/mcp/main.js` against a temp `CUSTOMER_FINDER_HOME` (seeded in-process with an in-memory
+  keyring, then the file secret backend; the OS keychain and `~/.local/share/customer-finder` untouched) over a raw
+  2025-era JSON-RPC exchange: 32 tools listed; prospects_create (1 created + 1 duplicate item), prospects_update,
+  notes_append, contacts_add, outreach_save, set_status, trash, restore, a merge dry run, csv_import dry run and
+  commit, export (written; the same name again → `conflict`; `../escape.csv` → `validation`); `prospects_get` showed
+  `field_sources {main_email: agent, notes: agent}`, the contact and the draft with `created_via` agent; exports
+  folder mode `700`; stdout JSON-RPC only; stderr the start line only; exit 0 on stdin EOF; no lock left behind.
+
+**Not done here (MS21d / MS21e):** plan tokens, consent (MRTR + legacy shim), the five egress tools and their
+operations in the table, `followUpPlanToken`, `notifications/progress`, the full T-MCP-18 (cancelling the starting
+call is implemented but not driven end to end through a client-side cancel), T-MCP-23 / -24 contract tests (MS21d);
+README / privacy / CHANGELOG, install-check stdio step, keychain / CI timings (MS21e).
+
+## MS21d — (A05) MCP egress: plan tokens, consent, egress tools, operations
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §1 V3 / V6–V8, §6, §7 (all), §8.1,
+§8.3, §11 T2 / T3 / T7 / T10, §14 (T-MCP-13…18, -23, -24), §15 MS21d, §16 ruling 1 (D052, D055, D056, D060).
+Branch `feat/mcp-server`. No new dependency (`@modelcontextprotocol/server` 2.4.0; `@modelcontextprotocol/client`
+2.4.0 dev only). The web UI edit fields and merge dialog are not part of this milestone.
+
+**What was built**
+
+- **Plan tokens (§7.2, spec-R268; `src/mcp/tokens.ts`).** `plan` mints `pln_` + 22 base64url characters (128 CSPRNG
+  bits) when egress is not `off`, and returns `planToken` + `expiresAt`. `PlanTokenStore` (on `McpShell`, so it
+  outlives the per-connection `McpServer`s) keeps the plan input, the normalised request the tool will run, the
+  plan, the opt-in / endpoint fingerprint and the tool binding; expiry = shell clock + 10 min (FakeClock in tests);
+  ≤ 64 live (expired evicted first, then the oldest). `peek()` during a consent round, `take()` only when execution
+  starts (after consent). Unknown / expired / used / another tool's token → `not_found` "… plan again" (§6); the
+  foreign case says which tool it was issued for. `--egress off`: `plan` still works, `planToken` / `expiresAt`
+  `null`, the warning says egress is off.
+- **Drift check (§7.2; `planDrift`).** `computePlan(app, input, egress)` (`src/mcp/plan.ts`) now returns `{plan,
+  request, fingerprint}` and runs again on the write slot's App right before the operation starts (and on a read App
+  before asking the human, so a stale plan is never put to them). A new host, a larger `maxRequests` (or `null` =
+  unbounded where it was bounded), a larger estimate field, or a changed fingerprint (LLM provider / base URL,
+  search provider / cx, Nominatim endpoint, OSM extract base URL, Overpass mode / endpoint / acknowledgement, NPI
+  opt-in, every source's enabled / opted-in) → `conflict` "the plan changed — plan again (<what>). Nothing was sent."
+  with `details.drift`; the token is spent. Fewer or smaller destinations pass.
+- **The five egress tools (§8.3, spec-R270; `src/mcp/egress-tools.ts`)**, listed after the 19 write tools: `geocode`,
+  `discover`, `contacts_find`, `datasets_import`, `osm_import`. Input exactly `{planToken, waitMs?}` (T-MCP-20 checks
+  it), so no argument can reach a D056 exclusion. Annotations: `readOnlyHint` false, `openWorldHint` true,
+  `idempotentHint` on `geocode` only, `destructiveHint` false. They run the existing operations — `app.resolve`,
+  `discovery.run` (sources mode only, `confirm: true` folded in: the consent covers `budgets.confirmAboveCalls`, and
+  the plan warns when the estimate is above it), `contacts.find`, `datasets.importDataset`,
+  `datasets.importOsmRegion` — with the write slot held through the operation (`lease.hold()`, released at settle).
+  Not listed with `--egress off`.
+- **Consent (§7.3, spec-R269).**
+  - `ask` (default), plan with ≥ 1 destination: the call returns an MRTR `InputRequiredResult` with one form
+    elicitation (`inputRequests.consent`); `message` = the plan summary (each host, purpose, request cap, what it
+    receives — the exact location text, the `network.contact` User-Agent, the agent-set website warning — then
+    "Accept: … / Decline: nothing is sent"); `requestedSchema {type: "object", properties: {}}`, so `action: "accept"`
+    IS the consent whatever the content. Decline / cancel → `cancelled` exit 130 "Declined — nothing was sent"; no
+    answer at all → `cancelled` "No answer to the consent question — nothing was sent".
+  - `requestState`: `createRequestStateCodec` with a per-process 32-byte random key on `McpShell`, `ttlSeconds` 600,
+    sealing `{tool, planToken, callToken}`; every `McpServer` passes `shell.consent.verify` as
+    `ServerOptions.requestState.verify`, so a tampered / expired / foreign-key state is JSON-RPC -32602 from the SDK
+    seam before any tool code runs. The tool additionally checks that the state belongs to this tool and this call's
+    token (a genuine state replayed into another call → `validation`).
+  - A client without form elicitation (2026-07-28: the request's `_meta` client-capabilities envelope; 2025-era: the
+    `initialize` capabilities) → `needs_confirmation` exit 2 "this client cannot ask you — restart with --egress
+    allow, or run the CLI", `details {plan, consent}` (the full plan and the consent text, ruling 1); nothing sent.
+  - `allow`: the valid token is the confirmation. A zero-destination plan needs the token only (any mode).
+  - `inputRequired.legacyShim: true` (explicit; the default): on 2025-era connections the same `InputRequiredResult`
+    goes out as a real `elicitation/create` — one consent code path for both eras.
+- **Second consent round (§7.3 end).** A dataset / OSM import that settles `needs_confirmation` (the HEAD size above
+  `datasets.maxDownloadBytes`) mints a follow-up token (same tool, same request, the size message, re-run with
+  `confirm: true`). `ask` + a client that can ask: a second elicitation in the same call (its `requestState` binds
+  the follow-up token and the call's original token; decline → `cancelled` "Declined — the download was not
+  started"). `allow`, or an import that outlived `waitMs` and was finished by `operation_get`: `status:
+  "needs_confirmation"` + `followUpPlanToken`, which the same tool accepts once (in `ask` mode it asks again, with
+  the size).
+- **Operations (§7.5, D055, spec-R271; `src/mcp/operations.ts`).** The MS21c table now tracks the egress operations
+  too: `waitMs` default 25 000, max 100 000, min 0 (`WaitMsSchema`, shared with `csv_import` / `operation_get`);
+  finished in time → the final `OperationState` (report + value), else `{operationId, status: "running",
+  progress}`; failed / cancelled are `isError`. Cancelling the call that started an operation (the client's
+  `notifications/cancelled` → the handler's abort signal) cancels the operation while that call is waiting;
+  cancelling an `operation_get` only stops its wait. Finished entries 1 h / ≤ 50, running never dropped. At settle
+  the table computes the result attribution (the App is still open) and, for imports, the follow-up token.
+- **Progress.** Only a request carrying `_meta.progressToken` gets `notifications/progress` (`ctx.mcpReq.notify`),
+  fed from `app.ops.subscribe` while that request waits (the egress call, `operation_get`, `csv_import`):
+  `progress` = the event's `seq`, `message` = the step name plus the event's *numeric* data only (`fetching i=2
+  n=7`) — never a URL, name, place or region string.
+- **Results (§5).** `geocode`: `{candidates: Resolved[], attribution}` and the envelope's Nominatim / OSM ODbL
+  attribution; `discover`: `{runId, prospectIds, …}` with the attribution of the saved prospects' records (ODbL for
+  OSM-backed); `contacts_find`: contacts come from the prospect's own pages — no licence attribution, value listed
+  as untrusted; imports: the imported source's attribution (`exporter.attribution`). Every egress result lists
+  `/value`, the progress data and the report's step / warning / error messages as untrusted.
+- `docs/architecture.md` names the egress tools, the tokens and the consent key.
+
+**Files.** New: `src/mcp/{tokens,egress-tools}.ts`, `test/mcp/{consent,operations,contract}.test.ts`. Changed:
+`src/mcp/{plan,operations,server,shell,tools,write-tools}.ts`, `test/testkit/mcp.ts` (elicitation handler and
+recording, wire log, `NOMINATIM_FIXTURE` / `stubNominatim`, `ok` / `planToken` / exported `toolCall`),
+`test/mcp/{protocol,tools,egress,process}.test.ts`, `docs/architecture.md`.
+
+**Tests (offline: harness MockAgent with a disallow-all default + resolver spy, or 127.0.0.1 stubs). Era per test.**
+
+- T-MCP-14 (`consent.test.ts`, modern): format, single use, expiry on FakeClock (valid at 10 min − 1 ms, gone at
+  10 min), tool binding, drift after an endpoint change / an NPI opt-in / an agent-replaced website (`conflict`,
+  zero attempts, no LLM built), the 64 cap (through the tool and on the store: expired first, then oldest), and
+  `planDrift` unit cases.
+- T-MCP-15 (modern + legacy): accept (content `{}`) runs exactly the planned request once; one form elicitation with
+  the empty schema and the location text / host / `network.contact`; decline and cancel → `cancelled`, nothing sent,
+  token spent. Tampered `requestState` (flipped MAC, forged body, garbage) → -32602 (modern, manual MRTR via
+  `callTool(…, {allowInputRequired: true})`); a genuine state replayed with another token → `validation`.
+- T-MCP-16 (modern + legacy): no elicitation capability → `needs_confirmation` + plan + consent text, nothing sent,
+  token kept; zero-destination discover runs on the token alone. `off`: plan without a token; the list half (no
+  egress tool) stays in `protocol.test.ts`.
+- T-MCP-17 (modern): `allow` against a 127.0.0.1 Nominatim stub configured as `location.nominatimEndpoint`: the plan
+  names `127.0.0.1:<port>` and `the location text "Emporia, KS"`; the stub saw exactly the planned path with the
+  `(+owner@shop.example)` User-Agent; no elicitation. The same plan in `ask` (declined) names text and host.
+- Second consent round (modern + legacy for `ask`): HEAD announces 2 MB over a 1 MB cap → second elicitation with
+  the size, accept → one GET and an imported extract with ODbL attribution; declined → no GET; `allow` →
+  `followUpPlanToken` (tool-bound, single use) → GET; an import finished by `operation_get` → `followUpPlanToken`,
+  then asked again with the size.
+- T-MCP-18 (`operations.test.ts`, modern): `waitMs: 0` handle with the slot held → `operation_get` finishes it with
+  value + attribution, slot released; `waitMs` bounds; client-side cancel of the starting call (`notifications/
+  cancelled` on the wire) → operation `cancelled`, slot released; cancelling an `operation_get` leaves it running;
+  progress notifications only with `onprogress` (a progressToken), messages numeric-only; the table bounds (50 / 1 h /
+  running kept) and the follow-up / attribution hooks on FakeClock.
+- T-MCP-13 extended (`egress.test.ts`, modern): every egress tool, `ask` and `allow`, with no token / an unknown token /
+  another tool's token, and in `ask` with a non-eliciting and a declining client: zero dispatches, zero DNS lookups,
+  no LLM built.
+- T-MCP-08 extended (`consent.test.ts`): running, succeeded, `not_found`, `validation`, `needs_confirmation` results of
+  `geocode` validate against its listed output schema; text block = structuredContent.
+- T-MCP-23 (`contract.test.ts`, **2026-07-28**, stdio): the SDK `Client` + `StdioClientTransport` spawns the built
+  `node dist/cli/main.js mcp` against a temp `CUSTOMER_FINDER_HOME` (file secret backend selected in-process first;
+  in-memory keyring) whose Nominatim endpoint is a 127.0.0.1 stub: prospects_list → contacts_add → outreach_save →
+  plan(geocode) → geocode; the client's `elicitation/create` handler is asked once (the MRTR round is driven by the
+  client SDK) before the stub saw anything; then exactly one request; a declined run sends nothing; stderr = the
+  start line only.
+- T-MCP-24 (**2025-era**, stdio): (a) the same SDK flow with `versionNegotiation: {mode: "legacy"}` — the TS client
+  *can* be forced into the legacy era, and the shim sends a real `elicitation/create`; (b) a raw JSON-RPC client in
+  the Hermes shape (`initialize` with `capabilities.elicitation = {}`, answering `{action: "accept", content: {}}`):
+  the stub had 0 requests when the server asked, 1 after; declined → `cancelled`, still 1; every stdout line
+  JSON-RPC; exit 0 on stdin EOF.
+- Updated: T-MCP-04 (37 tools in §8.1 → §8.2 → §8.3 order, egress annotations; `--egress off` lists 32), T-MCP-20
+  (egress input keys exactly `planToken`, `waitMs`; no plan property named mode / endpoint / provider / optIn /
+  enabled), T-MCP-22 (`planToken` / `followUpPlanToken` are opaque handles, not secrets), T-MCP-03 (all 37 tools over
+  stdio; the egress ones refused without a token, stdout clean), the `plan` tool test (token + `expiresAt`).
+- Era coverage summary: the in-process harness defaults to the modern era; consent accept/decline, no-elicitation
+  and the second round run in both; stdio contract: T-MCP-23 modern, T-MCP-24 legacy (SDK + raw). Hermes (python
+  `mcp` 2.0.0, `protocol: auto` = legacy-first) takes the 2025-era path that T-MCP-24 (b) reproduces; on a
+  2026-07-28 connection that client raises on `InputRequiredResult`, so Hermes must stay on its default — nothing to
+  code here (MS21e docs).
+
+**Interpretations**
+
+1. *Decline spends the token.* One token = one human decision: decline / cancel / no answer discard it ("plan again"
+   to ask again), so an agent cannot re-ask the same plan in a loop. A `needs_confirmation` refusal (client cannot
+   ask) does *not* spend it — the human may restart the server with `--egress allow`. A drift refusal spends it.
+2. *Drift is checked twice in `ask` mode* — before the question (so the human never consents to a stale plan) and
+   at execution on the write App — and once in `allow` mode. The fingerprint is a JSON of the opt-ins and endpoints
+   that decide destinations; secrets are not part of it (a changed key does not change where data goes).
+3. *`requestState` binds `{tool, planToken, callToken}`*, not just `{tool, planToken}`: `callToken` is the token the
+   agent passed in this call (equal to `planToken` for the first round, the original token for the size round), so
+   a state cannot be replayed into another call even before its TTL.
+4. *Form elicitation capability.* `elicitation.form` present, or a bare `elicitation: {}` (pre-mode clients, Hermes)
+   counts as form; `{url: {}}` alone does not.
+5. *Zero-destination plans* (e.g. sources-mode discover over imported records with enrichment off) run on the token
+   alone in every mode, but still re-check drift.
+6. *`discover` with `confirm: true`*: the CLI's "confirm above `budgets.confirmAboveCalls`" question is answered by
+   the §7.3 consent; the plan carries a warning naming the threshold so the human sees it in the consent text.
+7. *Cancelling the starting call* cancels the operation only while that call is still waiting; after it returned a
+   handle, `operation_cancel` is the way (there is no request left to cancel).
+8. *Second round in `ask` mode after `operation_get`*: `operation_get` cannot elicit on behalf of the tool, so it
+   returns `followUpPlanToken`; calling the tool with it asks the size question (consistent with `allow`).
+9. *Operation kinds* are the service's: `geocode`, `discover`, `find_contacts`, `dataset_import` (both imports).
+10. *Progress `progress` value* is the event sequence number (monotonic, as the spec requires); no `total` — the
+    operations do not know one up front.
+
+**SDK observations (2.4.0)**
+
+- *Capabilities per era.* 2026-07-28: per request, in `ctx.mcpReq.envelope[CLIENT_CAPABILITIES_META_KEY]` (the
+  request's `_meta` envelope; nothing session-wide). 2025-era: `server.server.getClientCapabilities()` from
+  `initialize`. These are the same views the SDK's own capability gate uses; the factory's `ctx.era` tells which.
+- *Legacy shim* (default on, kept explicit): a handler returning `inputRequired(...)` on a 2025-era connection makes
+  the server send `elicitation/create` on the same request and re-enter the handler with `inputResponses` filled;
+  `requestState` round-trips internally. On modern connections the client SDK's MRTR driver fulfils the
+  `inputRequests` through the same `elicitation/create` handler locally (no server→client request on the wire);
+  `callTool(…, {allowInputRequired: true})` returns the raw `InputRequiredResult`.
+- *`requestState.verify`* runs before the handler on every request carrying `requestState`; a throw → JSON-RPC
+  -32602 whose message names `requestState`. It verifies authenticity / TTL only — binding to the call is the tool's
+  job (interpretation 3). Because `serveStdio` creates an `McpServer` per connection (and per discarded
+  `server/discover` probe), the codec key must live in the process-wide shell.
+- *Progress*: the token is `ctx.mcpReq._meta?.progressToken`; `ctx.mcpReq.notify` sends
+  `notifications/progress` related to the request. The SDK client sets a token only when `onprogress` is given.
+- *Cancellation*: a client `AbortSignal` sends `notifications/cancelled`; the server aborts `ctx.mcpReq.signal`.
+
+**Measurements**
+
+- *`tools/list`, 37 tools (D062).* Wire: **146 968 bytes ≈ 36.7k tokens** (output schemas 116 459 bytes, 79 %) —
+  above MS21b's 120–135 KB projection because each egress output schema carries the full `OperationState` with its
+  value schema. **Model-facing (name + description + inputSchema): 23 158 bytes ≈ 5.8k tokens** — 8 374 read (the
+  `plan` description grew), 11 678 write, 3 106 egress. Under D062's ~8k-token budget: no folding.
+- *Built dist over stdio, temp `CUSTOMER_FINDER_HOME`, file secret backend, 127.0.0.1 Nominatim stub (manual):*
+  2025-era / ask: `initialize` 496 ms (CLI spawn → server spawn → module load), `tools/list` 6 ms, `plan` 24 ms,
+  `geocode` including the `elicitation/create` round 33 ms; 2026-07-28 / allow: `server/discover` 482 ms, `tools/list`
+  6 ms, `plan` 23 ms, `geocode` 24 ms. One stub request per run; stdout JSON-RPC only; stderr the start line; exit 0.
+
+**Verification**
+
+- `pnpm check`: biome clean (256 files), both `tsc` passes clean, **697 passed, 4 skipped** (MS21c: 670 + 4; +27).
+- `pnpm build`: green; `dist/mcp/{tokens,egress-tools}.js` present; the contract tests run against it.
+- Manual run above (`node <scratch>/ms21d-manual.mjs <repo>`): both eras, both modes, geocode succeeded once each.
+
+**Not done here (MS21e):** README / privacy / CHANGELOG (incl. the Hermes `protocol` note), install-check stdio step,
+keychain / CI timings; the web UI edit fields and merge dialog.
+
+## MS21e — (A05) Web UI additions, docs, install-check
+
+Spec: [`docs/spec/amendment-A05-mcp-server.md`](spec/amendment-A05-mcp-server.md) §3, §4, §7.3, §9.1–§9.5, §10 (the
+web UI line), §12 (install-check step), §13, §14 (T-REL-03 ext.), §15 MS21d (web part) + MS21e (D049–D062). Branch
+`feat/mcp-server`, three commits (`MS21d: web UI …`, `MS21e: docs …`, `MS21e: install-check …`), not pushed. No new
+dependency; nothing under `src/mcp` changed.
+
+**What was built**
+
+- **Web UI (MS21d web part; `web/src/views/prospect-actions.tsx`, wired into the prospect detail).**
+  - *Edit details* (spec-R275): a form for name, location, address, website, e-mail, phone and description, opened
+    from the detail. Only changed fields are sent to `PATCH /api/v1/prospects/:id`; an emptied field is sent as
+    `null`. The server's `fields[].path` errors are shown under their field (`Field` gained an `error` prop, the input
+    gets `aria-invalid`), the general message as an alert; the button re-enables; "Saved" stays after the form closes.
+  - *Append a note* (spec-R276): `POST …/notes/append {text}`, never a PATCH of the whole note; "Note added" on
+    success; the notes field shows the server's joined text.
+  - *Merge into…* (spec-R278): a panel in the detail. Find the prospect to keep by name / place / notes text or
+    `#id` (the open prospect and trashed ones are never offered); choosing one runs `POST /api/v1/prospects/<keep>/merge
+    {mergeId, dryRun: true}` and shows the preview — contacts / drafts / search results / record links moved (with the
+    contacts folded into existing ones), the fields filled on the keeper, the conflicts (`keeps “…”, drops “…”`) and
+    the report's warnings (the restore notice). Only the button "Merge into <keeper>" runs `dryRun: false`; the modal
+    then opens the kept prospect (new optional `onOpen` prop; the Prospects and Discover views pass it).
+  - *"Added by an agent"* (spec-R277): `AgentBadge` for `createdVia: "agent"` on the prospect (detail badges and list
+    rows), contacts and drafts. A manual row an agent created shows it *instead of* "Added by you"; another provenance
+    shows both.
+  - *Plan destinations* (spec-R279): the Discover plan panel has "Where requests go" (host — purpose; at most N
+    requests. Receives: …) and the above-threshold confirmation repeats the list; an empty list says "No request leaves
+    this computer for this plan."
+  - Styles: `.badge-agent`, `.field-error`, `[aria-invalid]`, `.merge-preview`, `.destinations`. Built bundle
+    `index-*.js` 105.68 kB (30.54 kB gzip).
+- **Docs.** README: "Use it from an AI agent (MCP)" (what it is; egress modes and what consent looks like; the
+  per-call lock limitation; Claude Code `claude mcp add customer-finder --env CUSTOMER_FINDER_HOME=… -- customer-finder
+  mcp` and the `--egress allow` variant; the Hermes `mcp_servers.customer_finder` block with `env` and the commented
+  `DBUS_SESSION_BUS_ADDRESS`; the `protocol: auto` note; the 13 / 19 / 5 tool table; the D056 exclusions; the link to
+  privacy). `docs/privacy.md`: "MCP clients (AI agents)" (stdio, no network listener, nothing opened before the first
+  call; no new egress class or host; egress only through the five tools after `plan` and consent; `--egress`
+  ask / allow / off; everything a tool returns goes to the agent's model provider; secrets never cross MCP; stderr /
+  log vs `privacy.verboseLog`) plus a "Turning things off" line. `docs/architecture.md`: the mcp shell in the
+  diagram, the ring with its files (consolidating the MS21b–d notes), a new "Processes and the instance lock" section
+  (process table, the in-process lock table of D051, shutdown, `McpShell` state), the agent egress flow, the MCP
+  security boundary and `exports/` in the data directory. CHANGELOG: an `[Unreleased]` section above `[1.0.0-rc.1]`
+  (Added: MCP server, field edits, note append, outreach add, merge, `created_via`, evidence URLs, plan destinations,
+  the dependency; Changed: the busy message, invalid e-mail on manual add; Fixed: the field_sources / licence defect).
+- **install-check (§12).** A new step 4 after `--version`, against the *installed* bin with a raw JSON-RPC exchange
+  over stdio (no SDK client: the global install does not have it), one process per era: 2026-07-28 `server/discover` +
+  `tools/list` with the `_meta` envelope (`protocolVersion`, `clientInfo`, `clientCapabilities`), and 2025-era
+  `initialize` + `notifications/initialized` + `tools/list`. It asserts the tools capability, serverInfo
+  `customer-finder` at package.json's version (modern: `_meta["io.modelcontextprotocol/serverInfo"]`), 37 distinct
+  tools incl. `plan`, `geocode`, `prospects_list`, `contacts_add`, `outreach_save`, every stdout line JSON-RPC 2.0, the
+  stderr start line, and exit 0 after stdin closes. The data dirs of the MCP and the `serve` steps first select the
+  file secret backend (below).
+
+**Files.** New: `web/src/views/prospect-actions.tsx`, `test/web/a05.test.tsx`. Changed: `web/src/components/{ui,
+attribution}.tsx`, `web/src/views/{prospect-detail,prospects,discover}.tsx`, `web/styles.css`,
+`test/web/server.test.tsx`, `README.md`, `docs/privacy.md`, `docs/architecture.md`, `CHANGELOG.md`,
+`test/release.test.ts`, `scripts/install-check.mjs`, `.github/workflows/ci.yml` (the install-check job's comment
+only), this log.
+
+**Tests (offline).**
+
+- `test/web/a05.test.tsx` (happy-dom, scripted API):
+  - **T-WEB-13** the edit form: starts from the stored values; changed-only PATCH body incl. `mainEmail`, `mainPhone`,
+    `address` and a cleared field as `null`; a 422 `fields: [{path: "mainEmail"}]` shown under Email with
+    `aria-invalid`, the alert, the button re-enabled; the corrected save closes the form, keeps "Saved" and shows the
+    new values; an unchanged form sends nothing.
+  - **T-WEB-14** append: disabled while empty; a 422 shows and re-enables; success posts `{text}` to `notes/append`,
+    shows "Note added" and the joined notes; no PATCH sent.
+  - **T-WEB-15** merge: search by name (the open prospect and a trashed one not offered; `trashed` not requested) and
+    by `#3` (looks the id up); choosing runs only the dry run; the preview lists every count, the folded contacts,
+    filled fields, the conflict and the restore warning; the confirmation posts `dryRun: false` (with the CSRF
+    header), calls `onChanged` and opens the keeper.
+  - **T-WEB-16** spec-R179 / R173 / R170: a late search answer and a late preview answer never overwrite the newer
+    ones; a new search clears a shown preview and drops one still in flight; a 409 `operation_busy` on the merge is
+    shown and re-enables the button, nothing opens; a hostile conflict value renders as text (no `<img>`).
+  - **T-WEB-17** "Added by an agent" on an agent prospect (not "Added by you", the title says AI agent), an agent
+    contact, an agent draft and list rows; app rows without it; a web-search row an agent wrote shows both badges.
+  - **T-WEB-18** the plan panel and the confirmation list each destination (host, purpose, cap, what it receives);
+    an empty list says nothing leaves the computer.
+- `test/web/server.test.tsx` **T-WEB-19** (real server, real services, the browser-like fetch through the CSRF /
+  Origin middleware): the real `mainEmail` 422 lands under Email and nothing is stored; the corrected edit stores
+  email / phone / address with `field_sources` `manual`; append joins with a blank line; the merge preview of the
+  real dry run (contact moved, Email / Phone / Address filled, the name conflict, the restore notice) changes
+  nothing; the confirmed merge moves the contact, fills the keeper, trashes the loser and opens the keeper; the
+  write log is exactly PATCH 422, PATCH 200, append 200, merge 200 (dry run), merge 200.
+- `test/release.test.ts` **T-REL-03 (A05 ext.)**: the section `## MCP clients (AI agents)` (anchored heading, the
+  text up to the next `## `) contains `stdio`, `no network listener`, `model provider`, `--egress` with `ask` /
+  `allow` / `off`, `plan`, "secrets never cross MCP", `privacy.verboseLog`, and every name of `EGRESS_TOOLS` (pinned
+  to the five); the README section has the Claude Code command and its `--egress allow` form, the Hermes block,
+  `DBUS_SESSION_BUS_ADDRESS`, `protocol: auto`, the `serve` limitation, every tool name of `READ_TOOLS` /
+  `WRITE_TOOLS` / `EGRESS_TOOLS`, and the privacy anchor link.
+- Mutation checks (restored by content, hashes verified): 13 web mutants — the preview seq guard, changed-only
+  fields, field-error capture, excluding the open prospect, the dry-run flag, a new search not clearing a shown
+  preview / an in-flight one, the badge ignoring `createdVia` (prospect, contact, draft), the destinations not
+  rendered, append as a PATCH, the merge error hidden — **all killed** (T-WEB-13…18). Docs: removing the privacy
+  heading, an egress tool name, "No network listener", the Hermes `command:` line or a tool from the README table
+  each fails T-REL-03 (A05 ext.); dropping one of the two "model provider" mentions survives (the phrase is still
+  there — equivalent). install-check with the expected tool count set to 36 → `FAIL: modern tools/list: 37 tools,
+  expected 36`, exit 1.
+
+**Interpretations**
+
+1. *"The edit form gains the new fields"*: the detail had no field-edit form before (status and notes only), so
+   MS21e adds one. It offers the fields a person edits by hand — name, location, address, website, e-mail, phone,
+   description. Type, calendar feed and the event fields stay on the CLI `edit` / the agent's `prospects_update`, to
+   keep the detail uncluttered (spec-R178).
+2. *Merge direction.* "Merge into…" is an action of the prospect being merged away: the open prospect is `mergeId`,
+   the chosen one the keeper (`:id`), as in the CLI's `merge <keep-id> <merge-id>`. The keeper search is submitted
+   (not live), returns at most 20 (`q` matches name, location, description and notes, as the list route does); digits
+   or `#digits` also look the id up. The merge panel is inline in the detail, not a nested modal, so Escape keeps
+   closing exactly one dialog.
+3. *Stale guards.* Searches use `useLoad`'s sequence number; previews have their own sequence, bumped by every choice
+   and every new search, so neither an older search nor a preview for a keeper the user moved away from can replace
+   what is shown.
+4. *Agent badge wording.* The spec's "added by an agent" is written in the UI's label case, "Added by an agent", with
+   a title naming the MCP server. Prospects created by an agent's `discover` keep their provenance badge
+   (`created_via` stays `app` for discovery-saved rows); the badge marks rows an MCP client *wrote*.
+5. *Destinations in the dialog.* The plan panel is the "plan dialog" of §9.5; the above-threshold confirmation lists
+   them again so the consent and the destinations sit together.
+6. *install-check eras in two processes.* The era is fixed per stdio connection: after `server/discover` the server
+   refuses `initialize` (`-32022 Unsupported protocol version: 2025-11-25`, seen while writing the step), so each era
+   gets its own `customer-finder mcp` process. Neither exchange calls a tool, so neither opens the database (T-MCP-25).
+7. *No keychain in install-check.* "Select the file backend first" is done by a child `node` that imports the
+   installed package's `dist/app/container.js` and runs `createApp` with an in-memory keyring (the tests' `test.keyring`
+   seam) and `setSecretBackend("file")`, for **both** temp data dirs. Before, the `serve` step started on `auto` and
+   probed the OS keychain (a throw-away entry under the temp dir's namespace); now the check never touches the
+   keychain on a developer machine or a CI runner. The native `@napi-rs/keyring` module still loads (static import),
+   so a broken prebuilt binary would still fail the step. What no longer runs: `serve` on a fresh `auto` data dir (the
+   unavailable-keychain start is covered by the BrokenKeyring unit tests).
+8. *README placement.* The agent section sits after Quick start; the Hermes `--egress allow` form is shown as a
+   comment on `args` to keep the block short.
+
+**§4 keychain-backend timing (task D).** Not measured: the tests, the manual runs and install-check never touch the OS
+keychain, and the CI workflow has no step that times it. The file-backend numbers
+stand (MS21a: warm read open 1.2 ms median; MS21b in-suite: 1.6–4.0 ms median, this run's `pnpm check` printed median
+4.0 ms, p90 9.1 ms over 40 calls with the whole suite in parallel). **Keychain-backend open cost: untested**; it adds
+the keychain probe and reads to the first open per App, so it matters for the per-call read Apps and should be timed
+on a desktop session before the release.
+
+**Verification**
+
+- `pnpm check`: biome clean (258 files), both `tsc` passes clean, **705 passed, 4 skipped** (MS21d: 697 + 4; +8:
+  T-WEB-13…18, T-WEB-19, T-REL-03 A05 ext.). After the web commit alone: 704 + 4.
+- `pnpm build`: green (tsc, migrations copy, vite: `dist/web/assets/index-qBVfCGh7.js`, `style-BeikGw_1.css`).
+- `node scripts/install-check.mjs` (npm registry, Fedora 44, Node 22.22.3), **PASS** in 22 s:
+
+  ```
+  [install-check] packed customer-finder-1.0.0-rc.1.tgz
+  [install-check] installed; lifecycle scripts that ran under npm: none
+  [install-check] customer-finder --version → 1.0.0-rc.1
+  [install-check] mcp (2026-07-28 server/discover): serverInfo customer-finder 1.0.0-rc.1, tools/list 37 tools incl. plan + geocode, 2 JSON-RPC lines on stdout, exit 0 on stdin EOF
+  [install-check] mcp (2025-era initialize): serverInfo customer-finder 1.0.0-rc.1, tools/list 37 tools incl. plan + geocode, 2 JSON-RPC lines on stdout, exit 0 on stdin EOF
+  [install-check] serve: launch 303 + cf_session, /api/v1/session 200 (http://127.0.0.1:43653)
+  [install-check] PASS
+  ```
+
+  The seeding was checked separately against the repo build: afterwards `secret status --json` reports `choice` and
+  `active` `file`, error `null`.
+
+**Not done here:** the §15 MS21e smoke test with live clients (Claude Code via `--mcp-config` / `--strict-mcp-config`,
+Hermes via a temporary entry, against a temp `CUSTOMER_FINDER_HOME`), the full OS matrix via `workflow_dispatch`
+(needs a push, which this milestone does not do — the install-check job now also runs the MCP step on macOS and
+Windows, untested there), and the keychain-backend timing above. The §16 / D062 tool-budget numbers are unchanged
+(wire 146 968 bytes, model-facing 23 158 bytes ≈ 5.8k tokens).
+
+
+## A05 review fixes (R1–R18)
+
+Independent review of MS21a–e (`a05-review.md`, findings R1–R18); orchestrator rulings per finding, D063 for R3.
+Spec: A05 §17 (new), §6 error shape; `docs/privacy.md` (MCP clients) and `CHANGELOG.md` updated. Two new test files:
+`test/mcp/review.test.ts` (18 tests, MCP boundary) and `test/integration/a05-review.test.ts` (4 tests, services /
+container / CLI).
+
+**RED evidence.** Both files were run against the pre-fix tree, a detached worktree at `08547ec` with only the two
+test files and the test-kit change copied in: **22 failed / 22**. Each test failed for its own finding (the first
+failing assertion is quoted per finding below). After the fixes: 22 / 22 green.
+
+**Per finding**
+
+- **R1 / R17 (major), contacts_find shows exactly what is sent; drift covers it.**
+  - Fix: `domain/planner` `contactsFindPlan` takes the planned website (`{href, host, hasQuery}`, normalised the way
+    the run normalises it, or `invalid`), `maxRedirects`, the exact `contactQueries` and `websiteByAgent`.
+  - The website destination's `sends`: `GET <exact URL>`, the same-site page rule (`contactPagesRule`) and the
+    no-cookies line.
+  - Warnings: the redirect rule, a query string, and an agent website (`field` = `field_sources.website = agent`;
+    `row` = `created_via = agent`, which includes MCP CSV imports).
+  - `mcp/plan.ts` fingerprint adds `network.contact`, `fetch.maxRedirects`, the exact website URL, name and location,
+    and a hash of the business profile. `mcp/tokens.ts` `planDrift` compares each destination's whole content: a
+    same-host `sends` change is drift ("<host> would receive something else: …").
+  - Discover: `PROSPECT_WEBSITES_SENDS` plus the redirect rule. Verified in `services/discovery`: enrichment builds
+    its candidates from `out.prospectIds`, which holds only prospects that run inserted (`insertGroup` → `inserted`),
+    with websites from their source records or search results. No agent-editable field reaches it, so no agent
+    warning is needed there.
+  - Tests: T-MCP-27a (plan + consent: exact URL, page rule, redirects, query and agent warnings), T-MCP-27b (drift on
+    a same-host URL swap, a name change, `fetch.maxRedirects`, `network.contact`), T-MCP-27d (discover text);
+    T-DISC-24 updated to the new text.
+  - RED: `expected 'plain GET requests (nothing of yours)' to be 'GET https://evil.example/p?d=secret'`. On the URL
+    swap the old tree had no conflict and ran on to the provider check (`config_error … missing API key`).
+- **R2 (major), process-wide pacing and cache.**
+  - Fix: `NominatimShared` (the 1 req/s slot and query cache) and `NpiPacing` hold the adapters' former per-instance
+    state.
+  - `app/container.ts`: `AppShared` / `createAppShared()`, and `AppOptions.shared` (default: a fresh one per App, so
+    the CLI and the server are unchanged).
+  - `McpShell.shared` is created once per process and passed to every `createApp`; `src/mcp` still imports no
+    adapter.
+  - Overpass: its single flight is already module-level and its caps are in `api_usage`, so nothing changed.
+  - Tests: T-MCP-28 (two geocodes on two Apps of one process: the second waits until FakeClock +1000 ms; the first
+    text again on a third App is served from the cache with no request) and T-NPI-06 (two `NpiSource` instances, one
+    pacing object, ≥ 1 s apart).
+  - RED: `expected [ 'Emporia, KS', 'Topeka, KS' ] to deeply equal [ 'Emporia, KS' ]` (no wait);
+    `expected … to have a length of 1 but got 2` (NPI).
+  - Test changes: two existing tests reused the same geocode text twice. Under the shared cache the second call is
+    now a hit, so T-MCP-15 (expiry part) and the progress test use a second text. No assertion was weakened.
+- **R3, csv_import path rule (D063).**
+  - Fix: `mcp/files.ts` `csvImportFile(path, dataDir)` resolves the real path and refuses, before the file is opened,
+    any of:
+    - a dot-directory component;
+    - a path under `/proc`, `/sys` or `/dev` (checked on the real path);
+    - a path inside the data directory;
+    - not a regular file;
+    - an extension other than `.csv` / `.tsv` / `.txt` (case-insensitive);
+    - 0 B or more than 50 MiB.
+
+    Refusals are `validation` with `fields[0].path = "path"`. The CLI is unchanged.
+  - Test kit: `importableTmpdir()`, because the harness temp dirs sit under `~/.hermes/cache` (a dot-directory) on
+    this host.
+  - Test: T-MCP-29 (each refusal, for both dry run and commit: `.ssh/…csv`, a link into it, `id_rsa` / `.json`, empty,
+    sparse 50 MiB + 1, `/proc/self/environ`, `/dev/null`, `exports/x.csv`, the database; accepted `LIST.CSV`,
+    `list.Tsv`, `list.txt`).
+  - RED: the `.ssh/id_test.csv` dry run succeeded and echoed its rows.
+- **R4, MCP CSV import is agent-written.**
+  - Fix: `CsvImportService` request `createdVia` is plumbed through `sources/persist` (`insertGroup`,
+    `mergeIntoExisting`, `fillNullFields`, `attachRecordDetails`), giving created prospects and contacts
+    `created_via = agent` and filled fields `field_sources = agent`.
+  - The MCP `csv_import` commit passes `createdVia: "agent"`.
+  - `plan` (contacts_find) warns for `created_via = agent` prospects (R1).
+  - Tests: T-CSV-12 (service; the default stays `app` / `csv_import`) and T-MCP-30 (MCP, including both warnings).
+  - RED: `"createdVia": "app"` where `agent` was expected.
+- **R5, merge contact folding.**
+  - Fix: `services/merge` `foldContact` appends the dropped contact's notes to the keeper contact's with a blank line
+    between (`appendNoteText`), and refuses (`validation`, `fields[0].path = "contacts"`) past 10 000 characters.
+  - `verified` is carried only when every email / phone the dropped contact holds equals what the kept contact ends
+    up with (email case-insensitive, phone by digits).
+  - One report line per fold (contact ids, field names, notes appended or not, verified carried or dropped; no stored
+    text), before the restore notice.
+  - Test: T-MRG-07 (dry run equals the real run; notes appended; verified carried for Pat, dropped for Ann, whose kept
+    phone differs; overflow refused with nothing written).
+  - RED: no fold line in `warnings` (`toMatch … got undefined`).
+- **R6, cancel before start.**
+  - Fix: `mcp/egress-tools.ts` `execute` and the `csv_import` commit check `ctx.signal.aborted` inside the write slot
+    after the drift check and before `planTokens.take` / the service start, so nothing starts and the token stays
+    valid.
+  - After `track`, an abort that landed before the listener was attached is honoured with an explicit `aborted`
+    check.
+  - Test: T-MCP-31 (abort while `slot.acquire` is held: no request, no tracked operation; the same token then runs).
+  - RED: `expected [ 'Emporia, KS' ] to deeply equal []`.
+- **R7, first opens and older schemas.**
+  - Finding as reproduced: the review predicted `operation_busy` for parallel first calls, and that does not happen.
+    `acquireInstanceLock` treats a same-pid lock as a leftover and takes it over. A second database-creating open
+    therefore silently re-took the lock, and the first App's close deleted the file while the write slot was still
+    open, so another process could then take the lock. This is worse than the predicted error, and the fix covers
+    both.
+  - Fix (a): `McpShell.#ensureSchema()` runs single-flight before the first read App. If `readOpenNeedsWrite(dataDir)`
+    (no database, or `pendingMigrationCount > 0`), it opens once through the write slot (shared with any write call).
+    It retries after a failure.
+  - Fix (b): `createApp({access: "read"})` meets `read_only_pending` (new `NeedsWriteOpen`), releases the read App and
+    retries as a write open: lock, backup, migrate. The same applies in the CLI.
+  - Tests: T-MCP-32 (two `shell.read` calls and `slot.acquire` at once on a fresh install: the lock stays ours while
+    the lease is held and another pid is refused; then six parallel first tool calls succeed), T-MCP-33 (MCP
+    `prospects_list` + `app_status` on a v2 database: one slot open, schema 3), and T-DB-09 (container read open on v2
+    migrates with a `pre-migration-v2-*` backup; CLI `list --json` on v2 exits 0).
+  - RED: `expected undefined to be <pid>` (lock file gone while the slot was held); `The database needs a migration
+    but was opened read-only` (MCP and CLI).
+- **R8, untrusted completeness; T-MCP-09 is property-based.**
+  - Fix (`mcp/tools.ts`): outreach `promptVersion`; `COVERAGE_UNTRUSTED` (`label`, `coverageNote`, `notes/*`) in
+    `types_list`, `coverage` and `plan`; `sources_list` scopes and vintage; `runs_list` scope and vintage;
+    `usage_summary` group; plan purposes and warnings; `outreach_brief.system`; operation step names; `app_status`
+    secret error; badges; merge warnings.
+  - Test: T-MCP-09 (property) samples every tool of the catalogue (asserted complete), successes and errors alike. It
+    walks every string leaf of `data` / `error` and requires a covering pointer, an app-owned key (explicit
+    allowlist: ids, enums, timestamps, app vocabularies) or a per-tool app-text pointer (registry texts, coverage
+    actions, `outreach_brief.promptVersion` = literal `outreach@2`).
+  - RED: 178 uncovered leaves (e.g. `coverage data:/items/0/coverageNote`, `sources_list …/scope/region`,
+    `outreach_brief data:/system`, every error `/message`).
+- **R9, attribution.**
+  - Fix: `outreach_brief` carries `prospectsAttribution` of its prospect, and the `csv_import` dry run carries
+    `attributionOf(matches)`.
+  - Test: T-MCP-11 ext. (OSM-backed brief → ODbL, manual → none; a dry-run match of the OSM church → ODbL).
+  - RED: `expected [] to deeply equal [ 'ODbL-1.0' ]`.
+- **R10, operation bound.**
+  - Fix: `OperationTable.admit()` refuses with `operation_busy` (exit 4) once `MAX_RUNNING_OPERATIONS = 50` are
+    running. It is called before any start (egress tools and the csv commit), so the token stays valid.
+  - Per-kind rule checked against the CLI and server: geocodes take no `OperationManager` lock anywhere (only
+    discovery, import and per-prospect contact search do). All MCP operations run on the one write-slot App, so its
+    OperationManager is shared exactly as in a single-App shell, and parallel geocodes queue on the shared Nominatim
+    slot (R2). No new geocode lock.
+  - Test: T-MCP-34. RED: the 51st start ran (`expected {} to match … operation_busy`).
+- **R11, exit codes.**
+  - Fix: `OperationError` carries the final report. `envelope.exitCodeOf` uses `exitCodeOfReport` from
+    `domain/model`, the single mapping the CLI already imports, for operation errors and `exitCodeOfKind` otherwise.
+  - Test: T-MCP-12 ext. (no website, no search provider → `no_data_source`, exit 1 = `exitCodeOfReport`).
+    RED: `expected 3 to be 1`.
+- **R12, consent text.**
+  - Fix: `consentLine` replaces C0/C1 controls, U+061C, U+180E, U+200B–200F, U+2028–202E, U+2060–2064, U+2066–206F and
+    U+FEFF with a visible `\u{hex}`. It is applied to every data-built line (sends, warnings, follow-up size text).
+    The regex is built from code points, because Biome's `noControlCharactersInRegex` rejects a literal.
+  - Test: T-MCP-35 (refusal consent with RLO / ZWSP in the location; the builder with U+2028 / U+2029 / `\n` / RLO /
+    LRI keeps exactly four lines). RED: raw U+202E in the consent.
+- **R13, export overwrite.**
+  - Fix: `writeExportFile` checks every target (the file, the sidecar, a stale sidecar) before writing; `fchmod 0600`
+    after open; a stale `.ATTRIBUTION.txt` is removed when the new export has none.
+  - Test: T-MCP-36 (0644 → 0600; `excludeOsm` overwrite removes the sidecar; a link in the sidecar's place → conflict
+    with the main file untouched). RED: `expected 420 to be 384`.
+- **R14, fatal errors.**
+  - Fix: `mcp/run.ts` `fatalHandler(close, out, 3000)` runs once for `uncaughtException` and `unhandledRejection`. It
+    prints one fixed line with the error's class only (no message), awaits `handle.close()` (operations cancelled,
+    Apps closed, lock released) bounded by 3 s, then exits 1. `main.ts` catches start-up errors with the same line.
+  - Test: T-MCP-37 (order write → closed → exit 1; message not printed; a hanging close still exits; the real shell's
+    lock file is gone). RED: `fatalHandler` did not exist.
+- **R15, no change** (orchestrator ruling). Merge re-points sent drafts' `contact_id` to the kept person on purpose;
+  the drafts' recipient snapshots stay. Recorded in A05 §17.
+- **R16, merge dry run busy.**
+  - Fix: `MergeOptions.busy`. The MCP dry run passes `id => shell.slot.live?.ops.isLocked(prospectLock(id))`, using
+    the new `WriteSlot.live`, which never opens an App. Chosen: the same `operation_busy` item error as the real
+    merge.
+  - Test: T-MCP-38. RED: the dry run succeeded while a contact search held the prospect.
+- **R18, error envelopes untrusted.**
+  - Fix: `errorResult` adds `untrusted` (`/message`, plus `/details` and `/fields/*/message` when present), and
+    `ErrorEnvelopeSchema` gains it. Batch tools add `BATCH_ERROR_UNTRUSTED` (`/results/*/error/{message,details,
+    fields/*/message}`). The server instructions say so.
+  - Tests: T-MCP-39 and the property walk (R8). RED: no `untrusted` on the error envelope.
+
+**Rings / constraints.** `src/mcp` still imports no adapter: the shared state is opaque `AppShared` from
+`app/container`, and the T-ARCH tests are green. Services gained no `node:fs` (`csv-import` only plumbs
+`createdVia`). No network in tests. No test was weakened; the three existing-test edits are listed under R1 / R2.
+
+**Verification**
+
+- `pnpm check`: biome clean (260 files), both `tsc` passes clean, **727 passed, 4 skipped** (MS21e: 705 + 4; +22: the
+  two review files).
+- `pnpm build`: green (tsc, migrations copy, vite: the web bundle is unchanged, `dist/web/assets/index-qBVfCGh7.js`).
+- `node scripts/install-check.mjs`: **PASS**. Packed and installed with no lifecycle scripts, `--version`
+  1.0.0-rc.1, both MCP eras (37 tools, 2 JSON-RPC lines, exit 0 on stdin EOF), `serve` launch 303 + session 200.
+
+**New concerns (not fixed here)**
+
+- `acquireInstanceLock`'s same-pid takeover is still the rule for every shell. It is correct for a crashed process's
+  leftover. Within one process, only the MCP shell opens more than one App, and R7 now serialises its write opens.
+  A future multi-App shell must do the same.
+- The redirect warning describes the fetch gate's rule. Redirect targets are not known at plan time, so they cannot
+  be listed.
+
+## MS21 — client smoke (Claude Code, Hermes) and CI matrix
+
+Against a temp `CUSTOMER_FINDER_HOME` (`~/.hermes/cache/scratch/cf-smoke/home`, file secret backend selected through the
+container with an in-memory keyring, three prospects from a CSV, `location.nominatimEndpoint` = a loopback stub on
+`127.0.0.1:47811` that logs every request). `~/.local/share/customer-finder` was not touched (DB mtime 2026-10-30).
+
+| Client | Mode | Result |
+|---|---|---|
+| Claude Code 2.1.314, `claude -p --mcp-config … --strict-mcp-config` (2026-07-28) | ask | `prospects_list`, `contacts_add`, `outreach_save` (a draft the model wrote) ok; `plan(geocode)` ok with `needsConsent: true`; `geocode` → `cancelled` "Declined — nothing was sent" (a non-interactive session cannot answer the elicitation); stub log empty |
+| Claude Code 2.1.314, interactive (PTY) | ask | the elicitation dialog showed "customer-finder wants to run geocode. Accept to allow it to send: the location text "Emporia, KS" and a User-Agent with your network.contact → 127.0.0.1:47811 … Decline: nothing is sent." Stub log empty before Accept; after Accept exactly one request `/search?q=Emporia%2C+KS&format=jsonv2&addressdetails=1&limit=5`; candidates returned with the ODbL attribution |
+| Hermes (python mcp 2.0.0, default `protocol: auto`), registered with `hermes mcp add cf_smoke …` (37/37 tools), `hermes chat --oneshot` | ask | `prospects_list`, `contacts_add`, `outreach_save`, `plan` ok; `geocode` → Hermes logged `MCP server 'cf_smoke' elicitation request: customer-finder wants to run geocode…`, the non-interactive session declined → `cancelled`, stub log empty. With `--yolo` the elicitation is still declined (fail-closed), stub empty. The entry was removed afterwards; `~/.hermes/config.yaml` is byte-identical to the backup taken before |
+
+**Found and fixed by the smoke.** `plan`'s advertised `inputSchema` had a root `oneOf` (one member per action). Hermes's
+schema normaliser collapsed it to "no parameters", so the model saw a parameterless tool (OpenAI-style function
+calling refuses a root union as well). `plan` now advertises one flat strict object (`action` enum + every action's
+fields, optional, each described); `toPlanRequest` checks the per-action shape and answers a validation tool error
+(exit 2) for a missing field or another action's key. T-MCP-04 now requires every tool's input to be a flat object
+(no root `oneOf/anyOf/allOf/not/if`) and checks the per-action validation. Commit 4b78295.
+
+**CI.** Run 41357246157 (workflow_dispatch @b0ee69a): Linux and macOS × Node 22.19.0 / 24.21.0 green; Windows × both
+red on one test: `test/mcp/process.test.ts` "2025-era client … SIGTERM exits 0" got exit `null`, because Windows
+has no catchable SIGTERM (`kill()` terminates). The test now shuts down through stdin EOF on Windows (the portable path
+clients use, already green there in the EOF test) and keeps SIGTERM on POSIX. Commit 897e73b.
+
+**Not exercised:** the Accept path in Hermes (it needs an interactive Hermes approval prompt); the OS keychain
+backend timing; Hermes with `protocol: stateless` (known to raise on `InputRequiredResult`, A05 V7).
+
+Run 41357960409 (workflow_dispatch @897e73b): all 9 jobs green — `check` on ubuntu / macos / windows × Node 22.19.0 and
+24.21.0, `install-check` on ubuntu / macos / windows (the MCP stdio step in both eras included).
+
+## Fix — sources-mode estimate without a search provider (owner-approved follow-up, PR #2 open question 1)
+
+`SourcesService.plan` passed `searchConfigured: cfg.search.provider !== null` to the planner, but an unset provider is
+stored as `"none"` (config default), so every sources-mode plan counted `budgets.enrichmentLookups` enrichment searches
+even with no search provider. The run itself was right (it enriches only when `settings.search()` is ready), and the
+plan destinations were right (they already compared with `"none"`); only `estimate.maxEnrichmentSearches`, the
+estimate total and therefore the `budgets.confirmAboveCalls` threshold were inflated. Now `!== "none"`.
+T-DISC-25 (test/integration/a05-merge-plan.test.ts): RED on the old line (`expected 4 to be +0`), GREEN with the fix.
+
+## PR #2 review fixes (P2-1–P2-9)
+
+The fixes for the second independent review of PR #2 (`b89dc6e`; report `review-pr2.md`). The owner ruled on P2-1
+(D077); the orchestrator approved the rest. Rule text: A05 §17 "PR #2 review fixes"; new decisions D078 and D079.
+
+New tests, ids continuing the tables:
+- `test/mcp/review-pr2.test.ts`: T-MCP-41–49;
+- `test/integration/review-pr2.test.ts`: T-PIPE-12, T-DB-10, T-EXP-09, T-MRG-08, T-SET-14, T-CLI-10;
+- `test/web/review-pr2.test.tsx`: T-WEB-20, T-WEB-21.
+
+The tests use literals, not the fix's new exports, so on `b89dc6e` they fail on the behaviour. The one exception is
+the `isWithin` unit test, which needs a helper that the fix exports. **RED:** the three new files were copied into a
+scratch worktree at `b89dc6e` (`~/cf-red-pr2`, `node_modules` linked, removed afterwards) and run there. Result:
+**23 of 24 failed on an assertion.** The one that passed is the intended control (T-MCP-47 drift: "a drifted plan
+still spends its token", unchanged behaviour). T-WEB-21 passed vacuously at first, because `undefined` is "not
+null". It was tightened to `toBeInstanceOf(HTMLElement)` and then failed too. The existing tests changed for P2-3
+and P2-5 also failed there on their assertions: T-MCP-04 annotations, T-MCP-19 deltas, and the T-MCP-09 property test
+(once the whitelist entry is gone). On the fixed tree all of them pass.
+
+| Finding | Fix | Tests | RED on `b89dc6e` |
+|---|---|---|---|
+| P2-1 (D077) | `mcp.importDirs` (config schema: absolute, `path.resolve`d, de-duplicated, ≤ 20, default `[]`). Set it with `config set` (CLI) or Settings → "AI agents (MCP)" (web, one folder per line). `csvImportFile(path, dataDir, importDirs)` first checks that the real path lies inside the real path of a listed folder, by whole segments (`isWithin`, case-folded on win32/darwin). The refusal is the same for missing files, and names the setting and `customer-finder config set mcp.importDirs`. D063 follows. `.txt` dropped. The check runs on the read App for a dry run, and again on the write slot's App for an import. `app_status.csvImportDirs` = the count | T-MCP-41 (×3), T-SET-14, T-CLI-10, T-WEB-21; T-MCP-29 / T-MCP-34 / the testkit list the harness base | `Chrome Passwords.csv` in `Downloads` previewed (`expected false to be true`, the preview carried `bank.example`); `Unrecognized key: "mcp"`; `expected undefined to deeply equal { importDirs: [] }`; no settings section |
+| P2-2 | Migration `0004_updated_via.sql`. `updatedVia` on the rows, set by `editor` on every edit path (pipeline patch / appendNote, contacts update / setPrimary, outreach update / mark, merge, MCP import fill). `ContactsService.update` clears `verified` when the email or phone changes (normalised; reformatting only keeps it). Exports `updated_via` (CSV last column, JSON). "Edited by an agent" badge | T-MCP-42, T-PIPE-12 (×3), T-DB-10, T-EXP-09, T-WEB-20 | `verified: true` after the agent changed the email; `expected undefined to be null` (no column); `0004_updated_via.sql` missing; CSV columns end at `created_via`; no badge |
+| P2-3 | `W_DI` on `prospects_update` / `contacts_update` / `outreach_update`, and `D` on `export`. `batch(…, {overwrites})` reserves the items that would clear or overwrite a stored non-empty value, on the write slot's App before any write, then settles to the items that really did. An export that replaces a non-empty file counts 1. Pure additions and same-value saves count 0 | T-MCP-43 (×2), T-MCP-04 (annotations), T-MCP-19 (deltas) | `destructiveHint` false; `expected +0 to be 1` for an overwrite; `{ notes_replace: 50 }` without `contacts_update: 1` |
+| P2-4 | `MergeService`: a field filled from a `created_via = agent` loser gets `field_sources = "agent"`, also over `csv_import`. OSM entries keep their source | T-MCP-44, T-MRG-08 | `expected { notes: 'agent' } to match { website: 'agent' }` (the warning disappeared); `csv_import` copied |
+| P2-5 | `records_search.untrusted` += `/items/*/statement`; the T-MCP-09 whitelist entry removed | T-MCP-45, T-MCP-09 (property) | `untrusted` lacked it; the property walk found the gap once the whitelist entry was gone |
+| P2-6 | `DISGUISING = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\p{Default_Ignorable_Code_Point}]/gu` | T-MCP-46 (table, property 500 runs, consent over the wire) | `U+00ad: expected 'a\u00adb'` (raw); tag characters reached the consent text |
+| P2-7 | `PlanTokenStore.restore(entry)`: when `def.start` throws, the token goes back (until its own expiry; trimmed by seq). Drift still spends the token | T-MCP-47 (×2, one a control) | second call `not_found "Unknown, used or expired plan token"` |
+| P2-8 | `SourcesService.promote(id, {createdVia})`; MCP passes `agent`. The testkit seeds a promotable record; the MS21c write sequence (T-MCP-02 / 13 egress spies) now requires `failed === 0` for every write tool | T-MCP-48, T-PIPE-12, MS21c | `createdVia: "app"` after an MCP promote |
+| P2-9 | README: write calls hold the lock per call, and egress tools / `csv_import` imports hold it until the operation ends. §11 T10: "≤ 50 running plus ≤ 50 finished" (`MAX_RUNNING_OPERATIONS`, `MAX_FINISHED` are two constants, so the spec was fixed, not the code) | T-MCP-49 | README still said "only for the length of each write call" |
+
+**Existing tests changed on purpose:**
+- T-MCP-04: four annotation rows (P2-3).
+- T-MCP-19 per-call caps: records the per-tool deltas; the `contacts_update` item that overwrote "Owner" now counts (P2-3).
+- T-MCP-09 property: the `statement` whitelist entry is removed, and `updatedVia` is an app-owned key (P2-5 / P2-2).
+- T-MCP-29: the base is listed; `.txt` moves to the refused extensions; `/` is listed for the `/proc` case (P2-1).
+- T-MCP-34: the base is listed (P2-1).
+- The `app_status` snapshot: `schemaVersion` 4 and `csvImportDirs: 1`.
+- Schema-version assertions use `loadMigrations().length`, and the migration-name check is at index 2 (P2-2).
+- T-EXP contacts CSV: `updated_via` is the last column (P2-2).
+- MS21c egress: every write must succeed (P2-8).
+- Web fixtures: `updatedVia: null`, `mcp`.
+

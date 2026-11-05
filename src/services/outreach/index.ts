@@ -2,8 +2,14 @@
 // (drafts-only: drafted → sent → replied | bounced), and the server-built `mailto:` hand-off (spec-R080…R086).
 // Nothing is ever sent by the app (D027). Layer S2.
 import { decodeOutreach, outcomeMessage } from "../../domain/decode/index.js";
-import type { OperationReport, OutreachOrigin, OutreachStatus } from "../../domain/model/index.js";
-import { outreachTransition, ServiceError } from "../../domain/model/index.js";
+import type {
+  CreatedVia,
+  FieldEditor,
+  OperationReport,
+  OutreachOrigin,
+  OutreachStatus,
+} from "../../domain/model/index.js";
+import { CREATED_VIA, editorShell, FIELD_EDITORS, outreachTransition, ServiceError } from "../../domain/model/index.js";
 import { deriveSlots, outreachPrompt } from "../../domain/prompts/index.js";
 import type { Redactor } from "../../domain/redact/index.js";
 import { redactAndTruncate } from "../../domain/redact/index.js";
@@ -59,6 +65,16 @@ const blank = (v: string | null | undefined): string | null => {
   return t === "" ? null : t;
 };
 
+function outreachEditor(v: unknown): FieldEditor {
+  if (v === undefined) return "manual";
+  if (!(FIELD_EDITORS as readonly unknown[]).includes(v)) {
+    throw new ServiceError("validation", "editor must be manual or agent", {
+      fields: [{ path: "editor", message: "Invalid" }],
+    });
+  }
+  return v as FieldEditor;
+}
+
 export class OutreachService {
   constructor(
     private readonly deps: {
@@ -94,6 +110,49 @@ export class OutreachService {
     return this.deps.store.repos.outreach.listFor(prospectId);
   }
 
+  /** The rendered outreach@2 prompt for a prospect and its recipient (spec-R080); pure over the config in force. */
+  #prompt(p: ProspectRow, to: ContactRow | null, cfg: ReturnType<SettingsService["current"]>) {
+    const catalogue = this.deps.catalogue.promptCatalogue();
+    const slots = deriveSlots(cfg.business, catalogue, { location: p.location ?? "" });
+    const typeLabel = catalogue.find((t) => t.id === p.type)?.label ?? p.type;
+    return outreachPrompt(slots, {
+      name: p.name,
+      type: typeLabel,
+      description: p.description,
+      eventName: p.eventName,
+      eventDate: p.eventDate,
+      eventDateText: p.eventDateText,
+      contactName: to?.name ?? null,
+      contactTitle: to?.title ?? null,
+    });
+  }
+
+  /**
+   * A05 `outreach_brief` (D060): the app's own outreach@2 system and user text for a prospect (prospect values inside
+   * the escaped untrusted block) and the recipient, so an MCP client's model drafts in the app's voice. Nothing is
+   * sent and no LLM is needed; the business profile is required as for every drafting use case (spec-R030).
+   */
+  brief(
+    prospectId: number,
+    contactId?: number | null,
+  ): {
+    promptVersion: string;
+    system: string;
+    user: string;
+    recipient: { contactId: number; name: string; title: string | null; email: string | null } | null;
+  } {
+    const p = this.#prospect(prospectId);
+    const to = this.recipient(prospectId, contactId);
+    this.deps.settings.requireProfile();
+    const prompt = this.#prompt(p, to, this.deps.settings.current());
+    return {
+      promptVersion: prompt.promptId,
+      system: prompt.system,
+      user: prompt.user,
+      recipient: to ? { contactId: to.id, name: to.name, title: to.title, email: to.email } : null,
+    };
+  }
+
   /** Generate (spec-R080, R081): an operation (3 min) whose `ok` result is a draft preview — nothing is persisted. */
   async generate(
     prospectId: number,
@@ -106,19 +165,7 @@ export class OutreachService {
     if (!llm.ok) throw new ServiceError("config_error", llm.message);
     const cfg = this.deps.settings.current();
     return this.deps.ops.start("draft", async (ctx) => {
-      const catalogue = this.deps.catalogue.promptCatalogue();
-      const slots = deriveSlots(cfg.business, catalogue, { location: p.location ?? "" });
-      const typeLabel = catalogue.find((t) => t.id === p.type)?.label ?? p.type;
-      const prompt = outreachPrompt(slots, {
-        name: p.name,
-        type: typeLabel,
-        description: p.description,
-        eventName: p.eventName,
-        eventDate: p.eventDate,
-        eventDateText: p.eventDateText,
-        contactName: to?.name ?? null,
-        contactTitle: to?.title ?? null,
-      });
+      const prompt = this.#prompt(p, to, cfg);
       this.deps.logger?.verbose("outreach.prompt", { system: prompt.system, user: prompt.user });
       const started = this.deps.clock.now().getTime();
       const req = {
@@ -180,8 +227,17 @@ export class OutreachService {
     });
   }
 
-  /** Save (spec-R081): a `drafted` row with origin, contact, recipient snapshot and prompt version. */
-  save(prospectId: number, input: SaveDraftInput): OutreachRow {
+  /**
+   * Save (spec-R081): a `drafted` row with origin, contact, recipient snapshot and prompt version. A05 spec-R277:
+   * `createdVia` `app` (default: the CLI's `outreach add`, the web app) or `agent` (an MCP client's own draft).
+   */
+  save(prospectId: number, input: SaveDraftInput, opts: { createdVia?: CreatedVia } = {}): OutreachRow {
+    const createdVia = opts.createdVia ?? "app";
+    if (!(CREATED_VIA as readonly string[]).includes(createdVia)) {
+      throw new ServiceError("validation", "createdVia must be app or agent", {
+        fields: [{ path: "createdVia", message: "Invalid" }],
+      });
+    }
     this.#prospect(prospectId);
     const subject = blank(input.subject);
     const body = input.body === null || input.body === undefined || input.body.trim() === "" ? null : input.body;
@@ -214,17 +270,23 @@ export class OutreachService {
         origin: input.origin,
         promptVersion: input.origin === "llm" ? promptVersion : (promptVersion ?? null),
         notes: blank(input.notes),
+        createdVia,
       },
       this.deps.clock.nowIso(),
     );
     return this.#row(id);
   }
 
-  /** Edit in place (spec-R082): subject / body only while `drafted`; notes any time. */
+  /**
+   * Edit in place (spec-R082): subject / body only while `drafted`; notes any time. PR #2 review P2-2: a row whose
+   * values changed records the editor's shell (`manual` → `app`, `agent`) in `updated_via`.
+   */
   update(
     outreachId: number,
     patch: { subject?: string | null; body?: string | null; notes?: string | null },
+    opts: { editor?: FieldEditor } = {},
   ): OutreachRow {
+    const editor = outreachEditor(opts.editor);
     const cur = this.#row(outreachId);
     const upd: Partial<OutreachRow> = {};
     if (patch.subject !== undefined || patch.body !== undefined) {
@@ -238,6 +300,9 @@ export class OutreachService {
       upd.body = body;
     }
     if (patch.notes !== undefined) upd.notes = blank(patch.notes);
+    if ((["subject", "body", "notes"] as const).some((k) => upd[k] !== undefined && upd[k] !== cur[k])) {
+      upd.updatedVia = editorShell(editor);
+    }
     this.deps.store.repos.outreach.update(outreachId, upd, this.deps.clock.nowIso());
     return this.#row(outreachId);
   }
@@ -250,8 +315,16 @@ export class OutreachService {
     this.deps.store.repos.outreach.delete(outreachId);
   }
 
-  /** SM3 (spec-R083): drafted → sent (sets `sent_at`); sent → replied | bounced; anything else → 409. */
-  mark(outreachId: number, status: Exclude<OutreachStatus, "drafted">): OutreachRow {
+  /**
+   * SM3 (spec-R083): drafted → sent (sets `sent_at`); sent → replied | bounced; anything else → 409. PR #2 review
+   * P2-2: the marked row records the editor's shell in `updated_via`.
+   */
+  mark(
+    outreachId: number,
+    status: Exclude<OutreachStatus, "drafted">,
+    opts: { editor?: FieldEditor } = {},
+  ): OutreachRow {
+    const editor = outreachEditor(opts.editor);
     const cur = this.#row(outreachId);
     const event =
       status === "sent"
@@ -265,7 +338,7 @@ export class OutreachService {
     const next = outreachTransition(cur.status, event);
     if (next === null || next === "removed")
       throw new ServiceError("conflict", `Cannot mark a ${cur.status} message as ${status}`);
-    const patch: Partial<OutreachRow> = { status: next };
+    const patch: Partial<OutreachRow> = { status: next, updatedVia: editorShell(editor) };
     if (next === "sent") patch.sentAt = this.deps.clock.nowIso();
     this.deps.store.repos.outreach.update(outreachId, patch, this.deps.clock.nowIso());
     return this.#row(outreachId);

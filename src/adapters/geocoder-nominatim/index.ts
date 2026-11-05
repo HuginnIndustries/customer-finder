@@ -2,8 +2,10 @@
 // PH13). A configured endpoint (class 2: loopback / LAN allowed, validated at save): `GET <endpoint>/search?q=<text>
 // &format=jsonv2&addressdetails=1&limit=5` with `User-Agent: customer-finder/<v> (+<network.contact or "local
 // install">)`, no redirects, connect / total timeouts, a 256 KiB streaming cap, a process-wide rate limit of one
-// request per second (queued, cancellable; the app constructs exactly one instance) and a per-query cache for the
-// process lifetime. The response is read defensively (zod, all optional). Never rejects. Usage rows are written by
+// request per second (queued, cancellable) and a per-query cache for the process lifetime. Both live in a
+// `NominatimShared` object: an App owns one by default, and a shell that opens many Apps in one process (the MCP
+// server opens one per call, A05 §4) passes the same object to every App (review R2), so the limit and the cache
+// stay process-wide. The response is read defensively (zod, all optional). Never rejects. Usage rows are written by
 // the geocode service (spec-M31), which skips them for cache hits.
 import { Agent, type Dispatcher, request } from "undici";
 import { z } from "zod";
@@ -19,6 +21,29 @@ export const NOMINATIM_MIN_INTERVAL_MS = 1_000;
 export const NOMINATIM_CONNECT_TIMEOUT_MS = 5_000;
 export const NOMINATIM_TOTAL_TIMEOUT_MS = 10_000;
 
+/** Entries the per-query cache keeps (oldest dropped first; a long-lived MCP process must not grow without bound). */
+export const NOMINATIM_CACHE_MAX = 1_000;
+
+/**
+ * The process-wide part of the geocoder (review R2): the 1 request / s slot and the per-query cache. One object per
+ * process; every NominatimGeocoder of that process shares it.
+ */
+export class NominatimShared {
+  readonly cache = new Map<string, GeoCandidate[]>();
+  /** Earliest time (ms) the next request may start (process-wide ≤ 1/s). */
+  nextSlot = 0;
+
+  remember(key: string, candidates: GeoCandidate[]): void {
+    this.cache.delete(key);
+    this.cache.set(key, candidates);
+    while (this.cache.size > NOMINATIM_CACHE_MAX) {
+      const oldest = this.cache.keys().next().value;
+      if (oldest === undefined) break;
+      this.cache.delete(oldest);
+    }
+  }
+}
+
 export interface NominatimOptions {
   /** `location.nominatimEndpoint`, read per request (hot config, spec-R045). */
   endpoint: () => string;
@@ -29,6 +54,8 @@ export interface NominatimOptions {
   redactor: Redactor;
   /** Transport (default: an undici `Agent` with the connect timeout). Tests pass a `MockAgent`. */
   dispatcher?: Dispatcher;
+  /** The process-wide rate limit and cache (review R2); default: a fresh one for this instance. */
+  shared?: NominatimShared;
 }
 
 const num = z.union([z.number(), z.string()]).optional().nullable();
@@ -89,13 +116,13 @@ const CANCEL = Symbol("cancel");
 export class NominatimGeocoder implements Geocoder {
   readonly #o: NominatimOptions;
   #dispatcher: Dispatcher | null;
-  readonly #cache = new Map<string, GeoCandidate[]>();
-  /** Earliest time (ms) the next request may start (process-wide ≤ 1/s). */
-  #nextSlot = 0;
+  /** The rate-limit slot and the cache, shared by every instance of the process (review R2). */
+  readonly #s: NominatimShared;
 
   constructor(opts: NominatimOptions) {
     this.#o = opts;
     this.#dispatcher = opts.dispatcher ?? null;
+    this.#s = opts.shared ?? new NominatimShared();
   }
 
   get userAgent(): string {
@@ -126,12 +153,12 @@ export class NominatimGeocoder implements Geocoder {
     if (!base.ok) return { kind: "error", message: "Nominatim endpoint is not a valid http(s) URL", retryable: false };
     const q = collapseWhitespace(text);
     const key = NominatimGeocoder.cacheKey(base.url.href, q);
-    const hit = this.#cache.get(key);
+    const hit = this.#s.cache.get(key);
     if (hit) return { kind: "ok", candidates: structuredClone(hit), attribution: OSM_ATTRIBUTION_TEXT, cached: true };
     // rate limit: reserve the next 1 s slot, wait for it (cancellable)
     const now = this.#o.clock.now().getTime();
-    const slot = Math.max(now, this.#nextSlot);
-    this.#nextSlot = slot + NOMINATIM_MIN_INTERVAL_MS;
+    const slot = Math.max(now, this.#s.nextSlot);
+    this.#s.nextSlot = slot + NOMINATIM_MIN_INTERVAL_MS;
     try {
       await this.#o.clock.sleep(slot - now, signal);
     } catch {
@@ -141,7 +168,7 @@ export class NominatimGeocoder implements Geocoder {
     const url = new URL(`${base.url.href.replace(/\/+$/, "")}/search`);
     url.search = new URLSearchParams({ q, format: "jsonv2", addressdetails: "1", limit: "5" }).toString();
     const out = await this.#get(url.href, signal);
-    if (out.kind === "ok") this.#cache.set(key, structuredClone(out.candidates));
+    if (out.kind === "ok") this.#s.remember(key, structuredClone(out.candidates));
     return out;
   }
 

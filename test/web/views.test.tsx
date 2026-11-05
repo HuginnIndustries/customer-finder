@@ -120,6 +120,7 @@ describe("MS15 web views", () => {
       disclosure: null,
       coverage: [],
       sources: null,
+      destinations: [],
     };
     const f = fakeApi([
       [
@@ -189,6 +190,7 @@ describe("MS15 web views", () => {
       disclosure: null,
       coverage: [],
       sources: null,
+      destinations: [],
     };
     const f = fakeApi([
       ["GET", "/api/v1/catalogue", () => ({ json: [] })],

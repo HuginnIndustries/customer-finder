@@ -14,9 +14,9 @@ import type { Dispatcher } from "undici";
 import { createDatasetAdapters, DATASET_HOSTS } from "../adapters/datasets/index.js";
 import { HttpDownloader } from "../adapters/download/index.js";
 import { FetchGate, type FetchGateOptions } from "../adapters/fetch-gate/index.js";
-import { NominatimGeocoder } from "../adapters/geocoder-nominatim/index.js";
+import { NominatimGeocoder, NominatimShared } from "../adapters/geocoder-nominatim/index.js";
 import type { PiLlmClient } from "../adapters/llm-pi/index.js";
-import { NpiSource } from "../adapters/npi-registry/index.js";
+import { NpiPacing, NpiSource } from "../adapters/npi-registry/index.js";
 import { WorkerPbfImporter } from "../adapters/osm-extract/index.js";
 import { OverpassSource } from "../adapters/overpass/index.js";
 import { createSearchProvider } from "../adapters/search/index.js";
@@ -31,7 +31,7 @@ import {
   SECRETS_FILE,
   UnavailableSecretStore,
 } from "../adapters/secrets/index.js";
-import { createSqliteStoreOpener, StoreOpenError } from "../adapters/sqlite/index.js";
+import { createSqliteStoreOpener, pendingMigrationCount, StoreOpenError } from "../adapters/sqlite/index.js";
 import { RandomIds, SystemClock } from "../adapters/system/clock.js";
 import { SystemResolver } from "../adapters/system/dns-resolver.js";
 import { FilePendingStore, FsBackupDirectory } from "../adapters/system/files.js";
@@ -57,7 +57,8 @@ import { DatasetsService } from "../services/datasets/index.js";
 import { DiscoveryService } from "../services/discovery/index.js";
 import { ExportService } from "../services/export/index.js";
 import { GeocodeService, type ResolveValue } from "../services/geocode/index.js";
-import { OperationManager, type OperationResult } from "../services/operations/index.js";
+import { MergeService } from "../services/merge/index.js";
+import { OperationManager, type OperationResult, prospectLock } from "../services/operations/index.js";
 import { OutreachService } from "../services/outreach/index.js";
 import { PipelineService } from "../services/pipeline/index.js";
 import { type LlmFactory, SettingsService } from "../services/settings/index.js";
@@ -93,15 +94,47 @@ export interface AppTestHooks {
   isAlive?: (pid: number) => boolean;
 }
 
+/**
+ * Adapter state that must be process-wide (A05 review R2): the Nominatim 1 request / s slot and its per-query cache,
+ * and the NPI Registry pacing queue. The CLI and the server open one App per process and let it create its own; the
+ * MCP shell opens an App per call, so it creates one `AppShared` and passes it to every `createApp`. Opaque to the
+ * shells (they never import adapters). The Overpass single flight is module-level and its daily caps are persisted in
+ * `api_usage`, so it needs nothing here.
+ */
+export interface AppShared {
+  readonly nominatim: NominatimShared;
+  readonly npi: NpiPacing;
+}
+
+/** A fresh process-wide adapter state (review R2): create once per process, pass as `AppOptions.shared`. */
+export function createAppShared(): AppShared {
+  return { nominatim: new NominatimShared(), npi: new NpiPacing() };
+}
+
+/**
+ * Whether a read-only open of `dataDir` would have to write first: no database yet, or migrations pending (review R7).
+ * `createApp({access: "read"})` upgrades such an open to a write open (it takes the instance lock for it); the MCP
+ * shell asks first so it can do that once through its shared write slot instead of contending with itself.
+ */
+export function readOpenNeedsWrite(dataDir: string): boolean {
+  const db = dataPaths(path.resolve(dataDir)).database;
+  return !existsSync(db) || pendingMigrationCount(db) > 0;
+}
+
 export interface AppOptions {
   /** Default: `$CUSTOMER_FINDER_HOME` / the platform data directory (spec §Data directory). */
   dataDir?: string;
-  /** `write` takes the instance lock and opens the database read-write; `read` opens it read-only without the lock. */
+  /**
+   * `write` takes the instance lock and opens the database read-write; `read` opens it read-only without the lock —
+   * except when the database does not exist yet or needs a migration: then the open is a write open (review R7).
+   */
   access: "write" | "read";
   /** Lock mode label (`cli`, `serve`). */
   lockMode?: string;
   /** Long-running shells (the server) start the trash retention timer. */
   longRunning?: boolean;
+  /** Process-wide adapter state (review R2; the MCP shell passes one object to every App). Default: this App's own. */
+  shared?: AppShared;
   test?: AppTestHooks;
 }
 
@@ -129,6 +162,8 @@ export interface App {
   readonly catalogue: CatalogueService;
   readonly pipeline: PipelineService;
   readonly trash: TrashService;
+  /** A05 spec-M52: prospect merge (busy while an operation holds either prospect's lock). */
+  readonly merge: MergeService;
   readonly discovery: DiscoveryService;
   readonly contacts: ContactsService;
   readonly outreach: OutreachService;
@@ -231,27 +266,36 @@ export async function createApp(opts: AppOptions): Promise<App> {
   const ids = t.ids ?? new RandomIds();
   const version = appVersion();
   ensureDir(root);
-  // a read-only command on a fresh install has no database to read: it creates one (and takes the lock for that)
-  const access = opts.access === "read" && !existsSync(paths.database) ? "write" : opts.access;
-  const cleanups: (() => void)[] = [];
+  const shared = opts.shared ?? createAppShared();
+  // a read-only command on a fresh install has no database to read: it creates one (and takes the lock for that);
+  // review R7: the same for a database that needs a migration (found by the read-only open, which then retries)
+  let access = opts.access === "read" && !existsSync(paths.database) ? "write" : opts.access;
+  let cleanups: (() => void)[] = [];
   let release: () => void = () => {};
-  if (access === "write") {
-    release = takeInstanceLock(root, {
-      mode: opts.lockMode ?? "cli",
-      nowIso: clock.nowIso(),
-      ...(t.isAlive ? { isAlive: t.isAlive } : {}),
-    });
-  }
-  try {
-    return await build();
-  } catch (e) {
-    for (const c of cleanups.reverse()) c();
-    release();
-    throw e;
+  for (;;) {
+    cleanups = [];
+    release = () => {};
+    if (access === "write") {
+      release = takeInstanceLock(root, {
+        mode: opts.lockMode ?? "cli",
+        nowIso: clock.nowIso(),
+        ...(t.isAlive ? { isAlive: t.isAlive } : {}),
+      });
+    }
+    try {
+      return await build(access === "read");
+    } catch (e) {
+      for (const c of cleanups.reverse()) c();
+      release();
+      if (e instanceof NeedsWriteOpen && access === "read") {
+        access = "write";
+        continue;
+      }
+      throw e;
+    }
   }
 
-  async function build(): Promise<App> {
-    const readOnly = access === "read";
+  async function build(readOnly: boolean): Promise<App> {
     if (!readOnly) for (const d of [paths.logs, paths.backups, paths.cache, paths.imports, paths.state]) ensureDir(d);
     const redactor = new Redactor();
     let settingsRef: SettingsService | null = null;
@@ -266,6 +310,9 @@ export async function createApp(opts: AppOptions): Promise<App> {
     try {
       store = await opener.open(paths.database, { readOnly, backupDir: paths.backups });
     } catch (e) {
+      // review R7: an older schema opened read-only → retried as a write open, which migrates (backup first)
+      if (e instanceof StoreOpenError && e.code === "read_only_pending" && readOnly)
+        throw new NeedsWriteOpen("the database needs a migration");
       if (e instanceof StoreOpenError) {
         throw new ServiceError("config_error", `Cannot open ${paths.database}: ${e.message}`);
       }
@@ -407,6 +454,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
         usage,
         store,
         redactor,
+        pacing: shared.npi,
         ...dispatcherOpt,
       }),
     };
@@ -417,6 +465,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       version,
       clock,
       redactor,
+      shared: shared.nominatim,
       ...dispatcherOpt,
     });
     const geocode = new GeocodeService({
@@ -441,6 +490,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
     const suggest = new TypeSuggestService({ clock, ops, settings, catalogue, redactor, logger });
     const pipeline = new PipelineService({ store, clock });
     const trash = new TrashService({ store, clock, logger });
+    const merge = new MergeService({ store, clock, busy: (id) => ops.isLocked(prospectLock(id)) });
 
     if (!readOnly) {
       // crash recovery (spec-R066; A01 import runs) and the persisted re-classification queue (spec-R214)
@@ -487,6 +537,7 @@ export async function createApp(opts: AppOptions): Promise<App> {
       catalogue,
       pipeline,
       trash,
+      merge,
       discovery,
       contacts,
       outreach,
@@ -547,6 +598,9 @@ export async function createApp(opts: AppOptions): Promise<App> {
     return app;
   }
 }
+
+/** Thrown by `build` when a read-only open meets pending migrations (review R7); `createApp` retries as a write open. */
+class NeedsWriteOpen extends Error {}
 
 function sameDir(a: string, b: string): boolean {
   const norm = (p: string) => {

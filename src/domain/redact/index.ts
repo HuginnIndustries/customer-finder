@@ -41,6 +41,14 @@ export class Redactor {
     return this.#secrets.size;
   }
 
+  /**
+   * Registers every secret another redactor knows. A long-lived shell (the MCP server, A05 §5) collects the secrets of
+   * each App it opens, so a result built before or after an App is open is still redacted (spec-R265).
+   */
+  registerAll(other: Redactor): void {
+    for (const s of other.#secrets) this.register(s);
+  }
+
   #compiled(): RegExp | null {
     if (this.#secrets.size === 0) return null;
     if (!this.#pattern) {

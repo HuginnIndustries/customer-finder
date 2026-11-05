@@ -1,11 +1,13 @@
 // spec-M33 cli/commands — pipeline (list / show / status / note), contacts, drafts and outreach, trash with confirmed
 // purge (spec-R189), exports (CSV + `<file>.ATTRIBUTION.txt` beside a CSV with OSM values, spec-R253) and backups
-// (restore is offline and confirmed, spec-R101).
-import { writeFileSync } from "node:fs";
+// (restore is offline and confirmed, spec-R101). A05 §10 (MS21a): `edit` (spec-R275), `note --append` (spec-R276),
+// `outreach add` (spec-R277) and the confirmed `merge` (spec-R278).
+import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { PROSPECT_STATUSES, type ProspectStatus } from "../../domain/model/index.js";
 import { RESTORE_CONFIRM_MESSAGE } from "../../services/backup/index.js";
 import type { ExportOptions } from "../../services/export/index.js";
+import type { MergeReport } from "../../services/merge/index.js";
 import { PURGE_CONFIRMATION_TEXT } from "../../services/trash/index.js";
 import { intArg } from "../args.js";
 import { fields, table, UsageError } from "../output.js";
@@ -41,6 +43,50 @@ function writeExport(
     { file: target, bytes: Buffer.byteLength(body), attributionFile: attribution, warning: notice.warning },
     () => `Wrote ${target}${attribution ? ` and ${attribution}` : ""}\n`,
   );
+}
+
+/** `edit` flags → `PipelineService.patch` fields (spec-R275). */
+const EDIT_FLAGS: Readonly<Record<string, string>> = {
+  name: "name",
+  type: "type",
+  location: "location",
+  description: "description",
+  website: "website",
+  email: "mainEmail",
+  phone: "mainPhone",
+  address: "address",
+};
+
+/** The HTTP route's draft body cap (spec-M34), applied to `--body` / `--body-file`. */
+const BODY_MAX = 50_000;
+
+function draftBody(ctx: Ctx): string {
+  const body = ctx.str("body");
+  const file = ctx.str("body-file");
+  if ((body === undefined) === (file === undefined)) throw new UsageError("Give exactly one of --body or --body-file");
+  let text = body as string;
+  if (file !== undefined) {
+    try {
+      text = readFileSync(path.resolve(file), "utf8").replace(/^\uFEFF/, "");
+    } catch (e) {
+      throw new UsageError(`Cannot read --body-file ${file}: ${(e as NodeJS.ErrnoException).code ?? String(e)}`);
+    }
+  }
+  if (text.length > BODY_MAX) throw new UsageError(`The body is longer than ${BODY_MAX} characters`);
+  return text;
+}
+
+function mergeText(r: MergeReport): string {
+  const m = r.moved;
+  const lines = [
+    `${r.dryRun ? "Dry run — nothing was changed. " : ""}Merge #${r.mergeId} into #${r.keepId}:`,
+    `  moved: contacts ${m.contacts}, outreach ${m.outreach}, sources ${m.sources}, records ${m.records}`,
+  ];
+  for (const d of m.contactsMergedInto) lines.push(`  contact ${d.from} folded into contact ${d.into}`);
+  if (r.filledFields.length > 0) lines.push(`  filled: ${r.filledFields.join(", ")}`);
+  for (const c of r.conflicts) lines.push(`  kept ${c.field}: ${c.kept} (dropped: ${c.dropped})`);
+  for (const w of r.warnings) lines.push(`  note: ${w}`);
+  return `${lines.join("\n")}\n`;
 }
 
 const EXPORT_FLAGS = {
@@ -109,12 +155,68 @@ export const pipelineCommands: Command[] = [
   },
   {
     path: ["note"],
-    usage: '<id> "<text>"',
-    positionals: [2, 2],
+    usage: '<id> "<text>" | <id> --append "<text>"',
+    positionals: [1, 2],
+    options: { append: { type: "string" } },
     access: "write",
     async run(ctx) {
-      const p = ctx.app.pipeline.patch(intArg(ctx.args[0], "id"), { notes: ctx.args[1] });
-      ctx.print(p, () => `Saved note for ${p.id}\n`);
+      const id = intArg(ctx.args[0], "id");
+      const append = ctx.str("append");
+      if ((append === undefined) !== (ctx.args.length === 2)) {
+        throw new UsageError('Usage: customer-finder note <id> "<text>" | note <id> --append "<text>"');
+      }
+      const p =
+        append === undefined
+          ? ctx.app.pipeline.patch(id, { notes: ctx.args[1] })
+          : ctx.app.pipeline.appendNote(id, append, "manual");
+      ctx.print(p, () => `${append === undefined ? "Saved" : "Appended to"} note for ${p.id}\n`);
+      return 0;
+    },
+  },
+  {
+    path: ["edit"],
+    usage:
+      "<id> [--name ..] [--type ..] [--location ..] [--description ..] [--website ..] [--email ..] [--phone ..] [--address ..]",
+    positionals: [1, 1],
+    options: Object.fromEntries(Object.keys(EDIT_FLAGS).map((k) => [k, { type: "string" as const }])),
+    access: "write",
+    async run(ctx) {
+      const id = intArg(ctx.args[0], "id");
+      const fields: Record<string, string> = {};
+      for (const [flag, field] of Object.entries(EDIT_FLAGS)) {
+        const v = ctx.str(flag);
+        if (v !== undefined) fields[field] = v;
+      }
+      if (Object.keys(fields).length === 0) throw new UsageError("Give at least one field to edit (e.g. --email ..)");
+      // an empty value clears the field (and its field_sources entry, spec-R275)
+      const p = ctx.app.pipeline.patch(id, fields, { editor: "manual" });
+      ctx.print(p, () => `Updated ${p.id}: ${Object.keys(fields).join(", ")}\n`);
+      return 0;
+    },
+  },
+  {
+    path: ["merge"],
+    usage: "<keep-id> <merge-id> [--dry-run] [--yes]",
+    positionals: [2, 2],
+    options: { "dry-run": { type: "boolean" } },
+    access: (o) => (o["dry-run"] === true ? "read" : "write"),
+    async run(ctx) {
+      const keep = intArg(ctx.args[0], "keep-id");
+      const drop = intArg(ctx.args[1], "merge-id");
+      // the dry run validates first (404 / 409 / busy before any question) and is what the confirmation describes
+      const preview = ctx.app.merge.merge(keep, drop, { dryRun: true, editor: "manual" });
+      if (ctx.bool("dry-run")) {
+        ctx.print(preview, () => mergeText(preview));
+        return 0;
+      }
+      const loser = ctx.app.pipeline.getRow(drop);
+      const keeper = ctx.app.pipeline.getRow(keep);
+      await ctx.confirm(
+        `Merge #${loser.id} (${loser.name}) into #${keeper.id} (${keeper.name})? Its contacts, drafts, sources and ` +
+          `record links move to #${keeper.id} and #${loser.id} goes to the trash; restoring it does not undo the merge.`,
+      );
+      const r = ctx.app.merge.merge(keep, drop, { editor: "manual" });
+      ctx.print(r, () => mergeText(r));
       return 0;
     },
   },
@@ -217,6 +319,31 @@ export const pipelineCommands: Command[] = [
       ctx.print(rows, () =>
         table(rows as unknown as Record<string, unknown>[], ["id", "status", "origin", "subject", "createdAt"]),
       );
+      return 0;
+    },
+  },
+  {
+    path: ["outreach", "add"],
+    usage: "<prospect-id> [--subject ..] (--body .. | --body-file <file>) [--contact <cid>]",
+    positionals: [1, 1],
+    options: {
+      subject: { type: "string" },
+      body: { type: "string" },
+      "body-file": { type: "string" },
+      contact: { type: "string" },
+    },
+    access: "write",
+    async run(ctx) {
+      const id = intArg(ctx.args[0], "prospect-id");
+      const body = draftBody(ctx);
+      const contact = ctx.str("contact") ? intArg(ctx.str("contact"), "--contact") : null;
+      // a draft written by the user: origin manual, created_via app (spec-R277)
+      const o = ctx.app.outreach.save(
+        id,
+        { subject: ctx.str("subject") ?? null, body, contactId: contact, origin: "manual" },
+        { createdVia: "app" },
+      );
+      ctx.print(o, () => `Saved draft ${o.id} for prospect ${o.prospectId}\n`);
       return 0;
     },
   },

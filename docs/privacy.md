@@ -112,6 +112,55 @@ credential files) are never read. Only the key you saved in the app is used.
 The provider's own terms govern what it does with prompts. Use a local `openai_compatible` server if nothing should
 leave your network.
 
+## MCP clients (AI agents)
+
+`customer-finder mcp` lets an AI agent (Claude Code, Hermes or another MCP client) use the app. It changes nothing
+about where the app itself sends data, but it adds one new recipient you should know about: the agent's model.
+
+- **No network listener.** The agent's client starts the server and talks to it over stdio (the server's stdin and
+  stdout) only. The server opens no port, accepts no connection, and sends nothing at startup; it does not even open
+  the database until the first tool call.
+- **No new egress class or host.** Read and local-write tools never touch the network. Only five egress tools do:
+  `geocode`, `discover` (sources mode), `contacts_find`, `datasets_import` and `osm_import`. They run the same
+  operations as the CLI and the web UI, to the hosts listed above, and only after the agent has called `plan`. A plan
+  lists every host, what that host receives and the request cap; its token is single-use, expires after 10 minutes,
+  and the plan is recomputed before anything is sent (a changed plan is refused). Every egress call also needs
+  consent, as set by `--egress`.
+- **What a contact search fetches.** The plan and the consent prompt show the exact website address stored for the
+  prospect: scheme, host, path and query. They also show the rule for the same-site pages fetched after it (up to
+  `budgets.contactPages`, default 6), the two exact search queries, and that redirects (up to `fetch.maxRedirects` per
+  page, each re-checked) may lead to other public hosts. You get a warning when the address has a query string, and when an agent chose it (set by an MCP
+  client, or brought in by a CSV import the agent ran). Check that address before you accept. Discovery fetches only
+  the homepages of prospects that run found, with plain GET requests that carry nothing of yours.
+- **Files an agent can read.** `csv_import` via MCP reads files only from the folders you list in the
+  `mcp.importDirs` setting, and from the folders inside them. No folder is listed by default, so an agent can read no
+  file until you add one. You can add one with `customer-finder config set mcp.importDirs '["/home/you/lists"]'` or
+  in the web app under Settings → AI agents (MCP). An agent can neither read nor change this list; `app_status` tells
+  it only how many folders are listed. The check uses the file's real path, so a link that leads out of a listed
+  folder is refused. Inside a listed folder, the tool reads only `.csv` or `.tsv` files of at most 50 MiB. It still
+  refuses files inside a hidden (dot) directory such as `~/.ssh`, under `/proc`, `/sys` or `/dev`, and inside the
+  app's data directory. **What the agent imports, including the dry-run preview of the first rows, goes to its model
+  provider.** So don't list a folder that holds password-manager or browser exports, recovery codes or other
+  secrets, such as `Downloads`. Prospects and contacts an agent creates are marked as created by the agent. Rows it
+  changes are marked as edited by the agent. A contact whose email or phone it changes is no longer marked verified.
+- **`--egress` (you set it in the client's configuration).** `ask` (the default): each egress call with a destination
+  asks you through your client's consent prompt (an MCP form elicitation showing the plan); declining sends nothing,
+  and a client that cannot ask is refused. `allow`: you consent in advance to every egress call the agent plans; the
+  plan token is then the only check the app makes, and your client's own tool approval is the human gate. `off`: the
+  egress tools are not offered at all.
+- **Everything a tool returns goes to the agent's model provider.** The client passes tool results to the model the
+  agent runs on, so prospect names, websites, contact names, e-mail addresses and phone numbers, notes, outreach
+  drafts and your business profile go to that **model provider** (for example Anthropic for Claude Code, or whichever
+  provider you configured in Hermes). That provider's terms apply, not this app's AI-provider settings. Run the agent
+  on a local model if this data must not leave your machine.
+- **Secrets never cross MCP.** No tool reads, sets or lists API keys; `app_status` says only whether a key is set.
+  Every result and error passes through the same redaction as the logs. Keys, settings, the business profile, source
+  opt-ins and other trust settings cannot be changed through MCP.
+- **Logs.** The server writes to the usual redacted log in your data directory. Its stderr, which clients such as
+  Hermes copy into their own log files, gets one start line (version, data directory, egress mode) and, for a fatal
+  error, one fixed line naming only the error's class. Neither carries personal data unless you turn on `privacy.verboseLog`, which adds personal data to the log
+  file in your data directory only.
+
 ## What is never sent
 
 - The SQLite database, backups, exports and logs never leave your machine. Exports are files you choose to share.
@@ -125,3 +174,4 @@ leave your network.
 - Web search: set `search.provider` to `none` and clear the key (`secret clear search:<provider>`).
 - AI provider: clear `llm.provider`. Imports, the key-free sources discovery, records search and exports keep working.
 - `network.contact`: set it to an empty string.
+- MCP: remove the server from your agent's configuration, or start it with `--egress off` (no egress tools).

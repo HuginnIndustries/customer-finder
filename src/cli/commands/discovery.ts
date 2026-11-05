@@ -86,6 +86,14 @@ function planText(p: ReturnType<Ctx["app"]["discovery"]["plan"]>): string {
   );
   for (const c of p.coverage)
     lines.push(`  coverage ${c.typeId}: ${c.status}${c.actions?.length ? ` — ${c.actions.join("; ")}` : ""}`);
+  // A05 spec-R279: every host the run may contact and what it receives
+  lines.push(p.destinations.length === 0 ? "destinations: none" : "destinations:");
+  for (const d of p.destinations) {
+    lines.push(
+      `  ${d.host} (class ${d.egressClass}), ≤ ${d.maxRequests} request${d.maxRequests === 1 ? "" : "s"}: ${d.purpose}`,
+    );
+    lines.push(`    sends: ${d.sends.join("; ")}`);
+  }
   if (p.disclosure) lines.push(p.disclosure);
   return `${lines.join("\n")}\n`;
 }

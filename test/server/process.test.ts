@@ -120,7 +120,9 @@ describe.skipIf(process.platform === "win32")("MS14 server process", () => {
     expect(open.out().trim()).toBe(info.launchUrl);
     const busy = run(["note", "1", "hello"], home);
     expect(await busy.exit).toBe(4);
-    expect(busy.err()).toContain(`customer-finder is running (pid ${info.pid}) — use the web app or stop it`);
+    expect(busy.err()).toContain(
+      `customer-finder serve (pid ${info.pid}) holds the data directory — stop it or use the web app`,
+    );
     const list = run(["list", "--json"], home);
     expect(await list.exit).toBe(0);
     p.child.kill("SIGTERM");

@@ -1,9 +1,10 @@
 // spec-M35 web/views/prospects — the pipeline list (spec-R178: list + detail panel, one primary action): status
 // counts, filters, rows with source badges (AI-knowledge marked, spec-R172), the OSM credit when an OSM-derived row
-// is listed (spec-R252), and the detail modal.
+// is listed (spec-R252), and the detail modal. PR #2 review P2-2: the "Edited by an agent" badge on rows an MCP
+// client edited last.
 import { useCallback, useState } from "preact/hooks";
 import type { CatalogueTypeView, Page, ProspectRow } from "../../../src/server/api-types.js";
-import { OsmCredit, ProvenanceBadge, prospectHasOsm } from "../components/attribution.js";
+import { AgentEditBadge, OsmCredit, ProvenanceBadge, prospectHasOsm } from "../components/attribution.js";
 import { ErrorMessage, Field } from "../components/ui.js";
 import { STATUS_LABELS, useApi, useLoad } from "../state.js";
 import { ProspectDetailModal } from "./prospect-detail.js";
@@ -34,7 +35,8 @@ export function ProspectTable(props: { rows: readonly ProspectRow[]; onOpen: (id
             <td>{p.location ?? ""}</td>
             <td>{STATUS_LABELS[p.status] ?? p.status}</td>
             <td>
-              <ProvenanceBadge provenance={p.provenance} />
+              <ProvenanceBadge provenance={p.provenance} createdVia={p.createdVia} />
+              <AgentEditBadge updatedVia={p.updatedVia} />
             </td>
           </tr>
         ))}
@@ -121,7 +123,12 @@ export function ProspectsView(props: { openId: number | null; onOpen: (id: numbe
       {rows.length > 0 && <ProspectTable rows={rows} onOpen={(id) => props.onOpen(id)} caption="Prospects" />}
       {rows.some(prospectHasOsm) && <OsmCredit />}
       {props.openId !== null && (
-        <ProspectDetailModal id={props.openId} onClose={() => props.onOpen(null)} onChanged={reloadAll} />
+        <ProspectDetailModal
+          id={props.openId}
+          onClose={() => props.onOpen(null)}
+          onChanged={reloadAll}
+          onOpen={(id) => props.onOpen(id)}
+        />
       )}
     </section>
   );

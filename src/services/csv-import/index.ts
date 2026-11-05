@@ -23,8 +23,8 @@ import {
   suggestMapping,
 } from "../../domain/csv-import/index.js";
 import { isWebsiteKey, namesMatch, prospectDedupeKey, recordMergeKeys } from "../../domain/dedupe/index.js";
-import type { NormalisedRecord, OperationReport } from "../../domain/model/index.js";
-import { ServiceError } from "../../domain/model/index.js";
+import type { CreatedVia, NormalisedRecord, OperationReport } from "../../domain/model/index.js";
+import { CREATED_VIA, ServiceError } from "../../domain/model/index.js";
 import type { Clock } from "../../ports/clock.js";
 import type { Logger } from "../../ports/logger.js";
 import type { TabularReader } from "../../ports/sources.js";
@@ -86,6 +86,11 @@ export interface CommitRequest extends CsvFile {
   saveMappingAs?: string;
   /** Confirms the import of a file whose SHA-256 equals an earlier, not-undone import. */
   confirmReimport?: boolean;
+  /**
+   * Which shell started the import (A05 review R4; default `app`). `agent` (MCP): the prospects and dataset contacts it
+   * creates are `created_via = agent`, and a value it fills into an existing prospect has `field_sources[f] = agent`.
+   */
+  createdVia?: CreatedVia;
 }
 
 export interface CsvImportValue {
@@ -264,6 +269,11 @@ export class CsvImportService {
       break;
     }
     validateMapping(req.mapping, headers);
+    if (req.createdVia !== undefined && !(CREATED_VIA as readonly string[]).includes(req.createdVia)) {
+      throw new ServiceError("validation", "createdVia must be app or agent", {
+        fields: [{ path: "createdVia", message: "app | agent" }],
+      });
+    }
     if (req.fixedType !== undefined && !this.deps.catalogue.list().some((t) => t.id === req.fixedType)) {
       throw new ServiceError("validation", `Unknown type ${req.fixedType}`, {
         fields: [{ path: "fixedType", message: "Unknown type" }],
@@ -416,19 +426,20 @@ export class CsvImportService {
           );
           value.records = ids.length;
           tx.records.setImportTypes(toInsert.map((x, i) => ({ recordId: ids[i] as number, orgTypeId: typeOf(x.c) })));
+          const via = req.createdVia === "agent" ? { createdVia: "agent" as const } : {};
           toInsert.forEach((x, i) => {
             const member: GroupMember = { recordId: ids[i] as number, record: x.c.record };
             if (x.match && x.decision === "merge") {
-              mergeIntoExisting(tx, x.match.prospectId, [member], at);
+              mergeIntoExisting(tx, x.match.prospectId, [member], at, via);
               if (!value.merged.includes(x.match.prospectId)) value.merged.push(x.match.prospectId);
               return;
             }
             if (x.decision === "keep") value.kept++;
-            let out = insertGroup(tx, [member], typeOf(x.c), precedence, at);
+            let out = insertGroup(tx, [member], typeOf(x.c), precedence, at, via);
             if (out.kind === "duplicate" && x.decision === "keep") {
               // "keep separate" with a colliding website key: the separate prospect is keyed by name + location
               const key = prospectDedupeKey({ website: null, name: out.draft.name, location: out.draft.location });
-              out = insertGroup(tx, [member], typeOf(x.c), precedence, at, { dedupeKey: key });
+              out = insertGroup(tx, [member], typeOf(x.c), precedence, at, { dedupeKey: key, ...via });
             }
             if (out.kind === "inserted") value.created.push(out.prospectId);
             else value.duplicateKeys++;

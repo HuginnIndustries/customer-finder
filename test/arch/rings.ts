@@ -50,6 +50,7 @@ export const SERVICE_LAYERS: Record<string, number> = {
   export: 0,
   backup: 0,
   geocode: 0,
+  merge: 0,
   settings: 1,
   catalogue: 1,
   datasets: 1,
@@ -84,6 +85,8 @@ const SERVICE_BANNED_BUILTINS = new Set([
 ]);
 
 const SERVER_PACKAGES = new Set(["hono", "@hono/node-server", "zod"]);
+/** A05 spec-M51: the MCP shell's packages — the SDK server (and its subpaths, e.g. `/stdio`) and zod (D050). */
+export const MCP_PACKAGES = new Set(["@modelcontextprotocol/server", "zod"]);
 const WEB_PACKAGES = new Set(["preact", "preact/hooks"]);
 
 const BUILTINS = new Set(builtinModules);
@@ -172,6 +175,7 @@ type Ring =
   | { ring: "app" }
   | { ring: "cli" }
   | { ring: "server" }
+  | { ring: "mcp" }
   | { ring: "web" }
   | { ring: "other" };
 
@@ -196,6 +200,8 @@ export function ringOf(file: string): Ring {
       return { ring: "cli" };
     case "server":
       return { ring: "server" };
+    case "mcp":
+      return { ring: "mcp" };
     default:
       return { ring: "other" };
   }
@@ -267,17 +273,28 @@ function checkRelative(from: Ring, to: Ring, target: string, ref: ImportRef, v: 
       return;
     }
     case "app":
-      if (to.ring === "cli" || to.ring === "server" || to.ring === "web") v(`app must not import shells (${to.ring})`);
+      if (to.ring === "cli" || to.ring === "server" || to.ring === "mcp" || to.ring === "web")
+        v(`app must not import shells (${to.ring})`);
       return;
     case "cli":
     case "server":
       if (to.ring === "adapters") v(`${from.ring} must not import adapters (only app constructs them)`);
       else if (
         to.ring === "web" ||
+        to.ring === "mcp" ||
         (to.ring === "cli" && from.ring === "server") ||
         (to.ring === "server" && from.ring === "cli")
       )
         v(`${from.ring} must not import ${to.ring}`);
+      return;
+    case "mcp":
+      // A05 spec-M51: app, services, domain and ports (types only); never adapters or another shell
+      if (to.ring === "mcp" || to.ring === "app" || to.ring === "services" || to.ring === "domain") return;
+      if (to.ring === "ports") {
+        if (!ref.typeOnly) v("mcp may import ports types only (use `import type`)");
+        return;
+      }
+      v(`mcp must not import ${to.ring}`);
       return;
     case "web":
       if (to.ring === "web") return;
@@ -324,6 +341,9 @@ function checkPackage(from: Ring, spec: string, v: (rule: string) => void): void
       return;
     case "cli":
       if (!builtin && pkg !== "zod") v(`cli may not import ${pkg}`);
+      return;
+    case "mcp":
+      if (!builtin && !MCP_PACKAGES.has(pkg)) v(`mcp may not import ${pkg}`);
       return;
     case "web":
       if (builtin) v("web has no node:* import");

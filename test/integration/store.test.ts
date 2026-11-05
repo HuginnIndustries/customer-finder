@@ -19,7 +19,7 @@ import { emporiaOsmRecords } from "../testkit/osm-synthetic.js";
 import { seedRecords } from "../testkit/seed-records.js";
 import { tempDb } from "../testkit/temp-db.js";
 
-/** The shipped schema version (0001 + the A04 migration 0002). */
+/** The shipped schema version (0001 + the A04 migration 0002 + the A05 migration 0003). */
 const LATEST = loadMigrations().length;
 
 let dir: string;
