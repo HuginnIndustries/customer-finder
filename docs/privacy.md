@@ -222,6 +222,17 @@ write at the same time. Read tools keep running in the MCP server.
 - **Stopping the MCP server** cancels the operations it started in `serve`, as it cancels its own; the web app shows
   them as cancelled.
 
+## Responsible use
+
+- Prospect websites are fetched only when you start a discovery run or contact finding: the homepage plus at most
+  `budgets.contactPages` same-site pages (default 6), up to `budgets.concurrency` (default 3) at a time. The app does
+  **not** read or honour `robots.txt`; respect each site's terms and opt-outs yourself.
+- Outreach is yours to send. Follow the rules on unsolicited messages where your recipients are (CAN-SPAM in the
+  US; GDPR / PECR and similar in the EU and UK): identify yourself and honour opt-outs.
+- Keep the licence terms of the data you use: ODbL attribution (and share-alike for a published database) for
+  OpenStreetMap values, and each publisher's terms for the U.S. federal datasets and the NPI Registry. See the
+  README's *Responsible use* section.
+
 ## What is never sent
 
 - The SQLite database, backups, exports and logs never leave your machine. Exports are files you choose to share.

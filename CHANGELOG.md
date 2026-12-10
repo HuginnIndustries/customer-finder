@@ -3,7 +3,20 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — branches `feat/mcp-server` (amendment A05) and `feat/mcp-route-serve` (amendment A06)
+## [Unreleased] — branches `feat/mcp-server` (amendment A05), `feat/mcp-route-serve` (amendment A06) and `release/public-prep`
+
+### Security
+
+- Dependency bumps for public advisories: `undici` 8.14.1 (TLS certificate validation bypass and others), `zod` 4.6.7,
+  `hono` 4.13.24, `@hono/node-server` 2.1.11; dev `happy-dom` 21.0.4 and `vite` 8.3.8. `pnpm-workspace.yaml`
+  overrides pin the vulnerable transitive ranges (`undici`, `ws`, `zod`, `cross-spawn`, `vite`, `css-what`). D083.
+
+### Changed
+
+- Public-release prep (D083): the live-shape test fixtures (`test/fixtures/sources/live/`) no longer contain data
+  about individuals; `scrub.py` replaces officer, official and contact fields with synthetic values and keeps the
+  byte shape. README: install from `main`, a Responsible-use section; NOTICE: attribution for the OpenStreetMap and
+  U.S. federal data in the test fixtures; SECURITY.md: reporting channel.
 
 ### Added
 
@@ -151,7 +164,7 @@ versions follow [Semantic Versioning](https://semver.org/).
     and give back their share of the in-flight budget; a call refused as busy with a stalled body gets its 429 within
     the same 10 s. Before, a stalled body held its share for up to 5 minutes.
 
-## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
+## [1.0.0-rc.1] — unreleased
 
 First feature-complete build of v1 (spec milestones MS0–MS20 plus review amendments A02–A04). Not published to npm.
 

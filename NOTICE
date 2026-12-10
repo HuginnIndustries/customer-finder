@@ -8,4 +8,16 @@ It is a standalone reimplementation of the "Customer Finder" feature of Aimbroid
 texts appear only as test fixtures under test/fixtures/ and are not part of any build output.
 
 Data obtained with this software may carry its own terms, shown with each record: OpenStreetMap data
-is (c) OpenStreetMap contributors and available under the Open Database License (ODbL-1.0).
+is (c) OpenStreetMap contributors and available under the Open Database License (ODbL-1.0),
+https://www.openstreetmap.org/copyright. Users who download OpenStreetMap extracts or query Nominatim
+or Overpass with this software must keep that attribution, and ODbL share-alike applies to any
+database they publish from it.
+
+The test fixtures under test/fixtures/sources/ include:
+- OpenStreetMap data (c) OpenStreetMap contributors, ODbL-1.0 (https://www.openstreetmap.org/copyright),
+  in test/fixtures/sources/live/overpass/ and test/fixtures/sources/live/nominatim/;
+- excerpts of U.S. federal public data published by NCES (CCD, EDGE, PSS), NCES IPEDS, the IRS
+  (EO Business Master File, Form 990-N), USGS (The National Map) and CMS (NPPES NPI Registry).
+In the live/ captures, fields about individuals (names, personal addresses, e-mail addresses,
+telephone numbers, licence numbers) were replaced with synthetic values; see
+test/fixtures/sources/live/README.md.

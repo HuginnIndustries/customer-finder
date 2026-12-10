@@ -7,7 +7,7 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: v1 feature-complete on `build/v0`, awaiting owner review** (version `1.0.0-rc.1`, not published).
+> **Status: v1 release candidate** (version `1.0.0-rc.1`, not published to npm).
 > Every spec milestone is done (MS0–MS20 and review amendments A02–A04; see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)).
 > That covers the key-free sources, contacts, outreach drafts, the CLI, the hardened local web UI and your own AI
 > provider through `@earendil-works/pi-ai` 1.0.4 (MS1 gate passed). Before a release, two manual checks remain:
@@ -16,10 +16,10 @@ optional. Everything is stored on your machine.
 
 ## Install (one line, from the repository)
 
-You need Node.js ≥ 22.19 (corepack ships with Node), git, and access to the private repository:
+You need Node.js ≥ 22.19 (corepack ships with Node) and git:
 
 ```bash
-git clone -b build/v0 https://github.com/HuginnIndustries/customer-finder.git && cd customer-finder && corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build && npm install -g .
+git clone https://github.com/HuginnIndustries/customer-finder.git && cd customer-finder && corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build && npm install -g .
 ```
 
 The command installs the exact locked dependency tree with no install scripts and no compiler, builds `dist/`, and
@@ -203,13 +203,37 @@ Agents never see your API keys, cannot change settings, the business profile or 
 trash, restore a backup or undo an import. **Everything a tool returns is sent by your agent to its own model provider:** see
 [`docs/privacy.md`](docs/privacy.md#mcp-clients-ai-agents).
 
+## Responsible use
+
+customer-finder collects publicly available information about organisations so that you can contact them. You are
+responsible for how you use it:
+
+- **Websites.** Contact finding fetches an organisation's homepage plus at most `budgets.contactPages` same-site pages
+  (default 6, max 10), up to `budgets.concurrency` (default 3) at a time, only when you start it. Requests carry an
+  identifying User-Agent (`customer-finder/<version> (+local install)`). The app does **not** read or honour
+  `robots.txt`; respect a site's terms and opt-outs yourself, and keep the budgets low.
+- **Rate limits.** Nominatim is limited to one request per second and runs only on an explicit button press.
+  Overpass and the NPI Registry are off until you opt in and acknowledge their usage policies; Overpass runs a
+  rate-limit preflight and has daily caps. Set `network.contact` so public OpenStreetMap services can reach you.
+- **Consent and outreach.** The app never sends e-mail; outreach stops at copy, `mailto:` or "mark sent". The laws
+  on unsolicited messages are yours to follow (for example CAN-SPAM in the US; GDPR / PECR and similar rules for
+  people in the EU and UK): identify yourself, honour opt-outs, and don't contact people who asked not to be.
+  Contacts named in public datasets (990-N officers, IPEDS chief administrators, NPI authorized officials) are
+  stored as unverified.
+- **Data licences.** OpenStreetMap data is © OpenStreetMap contributors under ODbL-1.0: keep the attribution that
+  exports add (`ATTRIBUTION.txt`), and share-alike applies if you publish a derived database. U.S. federal datasets
+  (NCES, IPEDS, IRS, USGS, CMS NPPES) are public data; check each publisher's terms before reusing them for
+  marketing, especially the NPI Registry. Each record shows its source and vintage.
+
+Details of every request the app makes: [`docs/privacy.md`](docs/privacy.md).
+
 ## Origin
 
 A standalone port of the "Customer Finder" feature from Aimbroidery
 (`TheAmericanMaker/Aimbroidery` @ `afa2416`). The feature was mapped with a CodeCartographer
 `full-with-deep-audit` run (7/7 phases), then amended (A01: key-free data sources and an expandable type
-catalogue). The analysis workspace, with all findings, probes, research notes and evidence, lives at
-`<analysis workspace>/.codecarto/`.
+catalogue). The analysis workspace (findings, probes, evidence) is kept outside this repository; the research notes
+the spec cites are in [`docs/research/`](docs/research/).
 
 No Aimbroidery code is copied. The four v1 prompt texts appear only as test fixtures
 (`test/fixtures/prompts/v1/`, extracted byte-for-byte by the analysis probe) that prove the new template engine
@@ -229,7 +253,7 @@ reproduces them; they never ship (D025).
 | Licensing | "© OpenStreetMap contributors" (ODbL) credit and export notices; dataset publisher and vintage shown per record |
 | Scope v1 | Sources → prospects → contacts → outreach drafts (copy / `mailto:` / mark sent), pipeline, trash, CSV/JSON export. No email sending, no chat assistant, single user. Roadmap: state business registries, self-hosted SearXNG, more datasets |
 | AI | Bring your own provider via `@earendil-works/pi-ai@1.0.4` (exact pin) behind an internal `LlmClient`: Anthropic, OpenAI, OpenRouter, Groq, xAI, Mistral, DeepSeek or any OpenAI-compatible endpoint (local models included); Gemini via OpenRouter |
-| Repository | `HuginnIndustries/customer-finder` (private) |
+| Repository | `HuginnIndustries/customer-finder` |
 
 ## Repository contents
 
@@ -248,7 +272,7 @@ reproduces them; they never ship (D025).
 | `src/adapters/sqlite/migrations/0001_init.sql` | Final schema incl. source registry, type → source mappings, import runs, source records with FTS5 + R*Tree; verified by a 132-case probe (`test/fixtures/probes/probe.py`, runs in place against this file) |
 | `test/fixtures/prompts/` | v1 oracle texts (`v1/`), v1 prompt templates, shipped templates (incl. `suggest_types@1`), golden renders and v1→v2 diffs |
 | `test/fixtures/probes/spec-toolchain/` | pnpm 12.9.1 install probe behind the build-script policy (`allowBuilds`) of the spec |
-| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/` |
+| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/`. `live/` holds trimmed real captures of the public sources with every field about an individual replaced by synthetic values (`live/scrub.py`, see `live/README.md`) |
 
 ## License
 
