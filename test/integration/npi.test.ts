@@ -127,7 +127,7 @@ describe("MS20c NPI Registry (spec-M46)", () => {
       city: "EMPORIA",
       state: "KS",
       postcode: "66801",
-      contactName: "REDACTED",
+      contactName: "ALEX SAMPLE",
       contactTitle: "Dentist",
       codes: { taxonomy_query: "Dentist", taxonomy_code: "1223G0001X" },
     });

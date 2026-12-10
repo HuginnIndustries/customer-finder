@@ -188,15 +188,15 @@ describe("live shapes (smoke 2026-10-06)", () => {
     expect(r.report.warnings).toEqual([]); // before: "join skipped (schema_drift: field count 27 != 26)"
     expect(counts(t, "irs_bmf")).toEqual([10, 10, 0]);
     const by = (ein: string) => t.store.repos.records.findByKey("irs_bmf", ein);
-    // a real 990-N website + principal officer
+    // a real 990-N website + principal officer (officer name synthetic: see live/scrub.py)
     expect(by("204364310")).toMatchObject({
       website: "https://ksathletictrainers.org/",
-      contactName: "REDACTED",
+      contactName: "Jordan Sample",
       contactTitle: "Principal Officer",
     });
     // junk in the website field ("N/A", "K of C 3067") is dropped, the officer is kept
     expect(by("237086754")?.website).toBeUndefined();
-    expect(by("237086754")?.contactName).toBe("REDACTED");
+    expect(by("237086754")?.contactName).toBe("MORGAN SAMPLE");
     expect(by("237542058")?.website).toBeUndefined();
     // churches: X20 NTEE and blank NTEE with FOUNDATION 10
     for (const ein of ["204152450", "431622001", "480623889"]) expect(types(t, by(ein)?.id ?? -1)).toContain("church");
