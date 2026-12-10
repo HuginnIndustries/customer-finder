@@ -20,7 +20,7 @@ date_utc: 2026-10-06
 | Field | Value |
 |---|---|
 | **Project name** | `customer-finder` (repository and npm package name; D028) |
-| **Repository** | `github.com/HuginnIndustries/customer-finder` (private; D040, supersedes the location part of D028); local clone `<local clone>`; pushes only with the user's approval |
+| **Repository** | `github.com/HuginnIndustries/customer-finder` (D040, supersedes the location part of D028); pushes only with the user's approval |
 | **CLI command** | `customer-finder` (subcommands in §CLI command surface; `customer-finder serve` starts the local web app) |
 | **Primary language / runtime** | TypeScript (ES2023 target, ESM only) on **Node.js ≥ 22.19.0** (`engines.node: ">=22.19.0"`, floor set by pi-ai 1.0.4 and undici 8.11.2); development pin `.nvmrc` = `24.21.0` (Node 24 LTS "Krypton", 2026-09-07); CI matrix 22.19.0 + 24.21.0 |
 | **Form factor** | **FF:B** local web app: one Node process, HTTP server bound to `127.0.0.1` only, browser UI; **FF:C** CLI built first as the test shell (D024) |
@@ -72,8 +72,8 @@ templates over a business profile, v1 text reproducible byte-for-byte as a test 
 provider normalisation mapping, the official-site scorer, the contact-page strategy and the pipeline data model.
 The 63 recorded defects (bundle §Defect Synthesis) are designed out and each "fix before porting" / "port
 differently" row is a named test (§Defect traceability). As shipped, the Aimbroidery feature is non-functional for
-every BYO provider (missing `apiKey`, *observed fact*, mechanical 1.1, spike arch-OQ1) and its fetch gate is
-bypassable (*observed fact*, sem-4.1); neither may survive into this build.
+every BYO provider (missing `apiKey`, *observed fact*, mechanical 1.1, spike arch-OQ1) and its URL guard
+falls short of §FetchGate (*observed fact*, sem-4.1); neither may survive into this build.
 
 ## Spec Conventions
 
@@ -3132,7 +3132,7 @@ runtime** until spec-PP3 (sem-OQ1).
 | M2.2 search test ignores `ok:false` | T-SET-02 | M2.7 UI handlers stuck | T-WEB-06, T-SRV-11 |
 | M2.3 byte-index panic | T-DOM-03, T-CONT-11 | M2.8 contact delete FK | T-CONT-09 |
 | M1.6 unvalidated JSON | T-DEC-01..03, T-DISC-09 | M6.2 Google without cx | T-SET-03 |
-| M1.7 URL throw aborts scoring | T-DOM-06 | sem-4.1 SSRF gate bypass | T-GATE-01..06 |
+| M1.7 URL throw aborts scoring | T-DOM-06 | sem-4.1 URL-guard gaps | T-GATE-01..06 |
 | M1.8 prefix same-origin | T-DOM-02, T-CONT-06 | sem-5.1 AI test certifies unusable config | T-SET-07, T-LLM-11 |
 | M1.9 feed sniff on markdown | T-DOM-07 | sem-3.2 quadratic extraction | T-DOM-10, T-OPS-04 |
 | M1.10 modal reopen / trashed lookups | T-TRASH-01, T-WEB-03, T-CONT-15 | sem-3.3 caps after buffering | T-GATE-07, T-SRCH-11 |
@@ -3142,7 +3142,7 @@ runtime** until spec-PP3 (sem-OQ1).
 | LG8 (sem-3.5, sem-3.8) ownership, stale lookups | T-CONT-14, T-WEB-03 | sem-4.8 untrusted URL opening | T-WEB-02 |
 | sem-5.8 draft without contact | T-OUT-01 | sem-5.9 contact prompt fields without schema | T-PRM-06 (D-P2.3/2.4 hunks), T-CONT-17 |
 
-**Port differently → named tests:** M6.1 plaintext search key → T-SEC-02, T-SEC-05; M6.3 Crawl4AI endpoint →
+**Port differently → named tests:** M6.1 search-key storage → T-SEC-02, T-SEC-05; M6.3 Crawl4AI endpoint →
 T-SET-06 (postponed; v2 T-C4A-*); sem-3.1 unbounded fan-out → T-DISC-13, T-DISC-14; sem-4.2 keys in errors →
 T-DOM-11, T-SEC-07; sem-4.3 untrusted prompts / auto-fetch → T-PRM-09, T-DISC-19, T-CONT-10; sem-4.5 location leak →
 T-LOC-01, T-LOC-09; sem-5.3 remove neither restores nor deletes → T-TRASH-01..04; sem-5.4 preview spends (assistant

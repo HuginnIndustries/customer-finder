@@ -20,6 +20,9 @@
 > file:line and changed only by explicit deltas), C05 (untrusted-input items cite an R-SEM rule).
 > **Stable ids introduced here:** `port-K*` kernel components, `port-D*` design decisions, `port-X*` undecided option
 > tables, `port-AH*` acceptance-harness suites, `port-H*` new hazards, `port-OQ1`, `port-CF1`, `port-CF2`.
+> **Public edition.** Security findings about the upstream application are stated only at the level of the
+> requirement they produced for this port (e.g. §P-FETCH, R-SEM-01, R-SEM-02); reproduction details stay in the
+> private analysis workspace.
 
 ---
 
@@ -39,8 +42,8 @@ store/currentUser, settingsRepo, credentialVault, debugLog, syncHealth, DB boots
 registry, Tauri invoke, plugin-opener, IntegrationSettings and host tables (`customers`, `users`, `email_log`). As
 shipped it **does not work**: all three LLM calls omit the API key, so pinned pi-ai 0.73.1 sends no request and
 resolves with `stopReason:"error"`, which the UI reports as "No prospects found" [fact] mechanical 1.1/2.1, probe
-`.codecarto/scratch/spikes/arch-OQ1/report.md`. Its page-fetch SSRF gate is bypassable through redirects, DNS
-answers and IPv6 literals [fact] semantic sem-4.1 (probes `sem-fetch-ssrf`, `proto-url-guard`).
+`.codecarto/scratch/spikes/arch-OQ1/report.md`. Its page-fetch URL guard does not meet the fetch-gate
+requirements of this port [fact] semantic sem-4.1; the port replaces it (§P-FETCH, R-SEM-01).
 
 What a rebuild must preserve is the **behavioural IP**: the query templates, the three prompts and their JSON
 contracts, the provider normalisation, the official-site heuristic, the contact-page strategy, and the pipeline
@@ -74,7 +77,7 @@ trigger named here.
    header support as an [external] claim under **arch-OQ4**. This bundle uses the semantic reading: as-is
    transport is a [fact], header support is unverified, and redaction is mandatory regardless (port-D7).
 3. Config-model (architecture section) still says the search-key storage is "unknown (arch-OQ2)". arch-OQ2 is
-   **closed**: the key is stored plaintext (mechanical 6.1). The newer statement wins.
+   **closed** (mechanical 6.1): the storage does not meet the port's secret-handling rules. The newer statement wins.
 4. Coverage gaps inherited from upstream phases: the host chat UI that confirms assistant actions is absent from the
    snapshot (affects only `[OQ3-b]`); the webview runtime (mech-OQ1, proto-OQ1) and live provider shapes
    (arch-OQ4, mech-OQ2) were never exercised. Findings that land in these gaps keep `verify at runtime`.
@@ -178,7 +181,7 @@ behaviour.
 |---|---|---|---|
 | store/currentUser | `CustomerFinder.tsx:84,223,241` → `created_by` | **Drop** (single local user, `[OQ3-d]`) | No `created_by` column in the port DDL |
 | settingsRepo (host `settings` KV) | `webSearch.ts:61-72`, `prospectEngine.ts:643-647` | `app_config` single-row JSON validated against `config_version` (port-K10 `SettingsService`; §P-CONFIG) | Re-read per operation (hot config), with one source of truth (fixes the mount-time flag, ctr-F03) |
-| credentialVault (AI keys) + plaintext `web_search_api_key` (M6.1) | `providerConfig.ts:67-70`; `webSearch.ts:64` | `SecretStore`: OS keychain (`@napi-rs/keyring` candidate) with an encrypted-file fallback (passphrase → KDF → AES-GCM). Covers **both** AI and search keys | Secrets never stored in SQLite, never sent to shells, never logged (R-SEM-02) |
+| credentialVault (AI keys) + a separate search-key setting (M6.1) | upstream settings code | `SecretStore`: OS keychain (`@napi-rs/keyring` candidate) with an encrypted-file fallback (passphrase → KDF → AES-GCM). Covers **both** AI and search keys | Secrets never stored in SQLite, never sent to shells, never logged (R-SEM-02) |
 | debugLog (in-memory ring, exportable) | ~30 sites in `prospectEngine.ts` | `Logger` port → local JSONL with rotation; redactor always on; PII (names, emails) only at an opt-in verbose level | The host buffer held names, URLs and queries (state-and-storage) |
 | syncHealth (`recordSyncError("startup", …)`) | `webSearch.ts:186,243,266` | **Provider health panel** in Settings: last outcome per provider, shape-drift count, last error (redacted) | Fixes M2.11 (wrong kind, never cleared) |
 | DB bootstrap (`getAdapter`, host migrations, Postgres twin) | all repository calls | Own SQLite file; **single-flight** open; `PRAGMA user_version` migrations in one transaction; WAL; `foreign_keys=ON` and `busy_timeout` per connection | Postgres dropped (ctr-N05, sem-5.6 leave behind); sem-3.7 rule applied |
@@ -198,10 +201,10 @@ behaviour.
 | LLM library | `@mariozechner/pi-ai ^0.73.1`, lockfile 0.73.1 [fact] M6.7 | **`[PI-1]` `@earendil-works/pi-ai@1.0.4` pinned exactly**, used through its stable `createModels()` / `createProvider()` API, **not** `/compat`, behind the kernel's own `LlmClient` interface | `@mariozechner/pi-ai` is deprecated ("please use @earendil-works/pi-ai instead going forward"); 0.73.1 is the last version under the old scope [fact] `npm view`. 1.0.4: Node ≥ 22.19, MIT; `/compat` is documented as temporary and slated for deletion; the API changed between 0.73 and 1.0; `completeSimple` still **resolves** with `stopReason:"error"` on setup failures (`dist/api/lazy.js:36-46`); options include `signal`, `apiKey`, `fetch`, `timeoutMs` (SDK default 10 min) and `maxRetries` (SDK default 2) [fact, package source read; not executed] (`.codecarto/scratch/evidence/porting/dependency-and-policy-notes.md` §1). Cost: heavy exact-pinned transitive SDKs (OpenAI, Anthropic, Google GenAI, AWS Bedrock). **`[PI-2]`**: own thin adapters for OpenAI-compatible chat completions (covers OpenAI, Ollama, OpenRouter, Groq, xAI, LM Studio, llama.cpp), Anthropic Messages and Gemini. Fewer dependencies and full egress control, but the wire formats must be maintained. PI-2 is mandatory for a Rust kernel |
 | Search HTTP | reqwest 0.12 via Tauri commands | Node `undici` (8.11.2 latest) with a custom `lookup`/connect hook for IP pinning and `redirect: 'manual'` (FetchGate) | Rust kernel: reqwest with `redirect::Policy::none()` plus a custom `dns::Resolve`, using `Url::host()` (enum) rather than `host_str()` (H3) |
 | HTML parsing | regex extraction (`webSearch.ts:379-459`) | Tokenizer/parser (`htmlparser2` 12.0.0 or `parse5` 8.0.1) in a worker or the backend process (R-SEM-05) | The regexes are quadratic on malformed input (sem-3.2 probe) |
-| IP classification | `std::net` predicates over a bracketed string (broken for IPv6) | `ipaddr.js` 2.5.0 (or an equivalent hand table), tested with the P6 table | H3 |
+| IP classification | `std::net` predicates over the host string | `ipaddr.js` 2.5.0 (or an equivalent hand table), tested with the P6 table | H3 |
 | Schema validation | zod ^3.23.8 | zod 4.x (4.6.5 latest) or typebox; one schema per provider response and per prompt version | port-H7: v3→v4 API differences if host schemas are copied |
 | SQLite | tauri-plugin-sql (sqlx) | `better-sqlite3` 13.0.3 (synchronous, transactional) | `node:sqlite` works on Node 22.22.3 but prints an ExperimentalWarning [fact]; Rust kernel: `rusqlite` |
-| Secrets | credentialVault (AES-GCM) + plaintext search key | `@napi-rs/keyring` 2.1.0 + encrypted-file fallback | `keytar` 7.9.0 is not npm-deprecated, but its upstream is reported archived [external] |
+| Secrets | credentialVault (AES-GCM) + search-key setting | `@napi-rs/keyring` 2.1.0 + encrypted-file fallback | `keytar` 7.9.0 is not npm-deprecated, but its upstream is reported archived [external] |
 | Crawl4AI | optional HTTP | optional adapter, **off by default** | sem-OQ1 / arch-OQ4 unresolved |
 | UI | React 19 + Tailwind + lucide | shell-specific `[FF]` | not part of the kernel |
 
@@ -839,7 +842,7 @@ mount-time flag).
 |---|---|---|---|
 | H1 SDK error semantics: `completeSimple` resolves on error; env-key fallback | protocols; mechanical 1.1/2.1 | Silent "no results" | Outcome classifier on `stopReason`; explicit `apiKey`; runtime test against the pinned library (port-AH3) |
 | H2 webview CSP decides reachable LLM endpoints (mech-OQ1) | protocols; mechanical 6.4 | LAN Ollama blocked in a webview | Design is independent of the answer: LLM HTTP never runs in a webview (FF:A sidecar/native). Row stays `verify at runtime` for the as-is diagnosis |
-| H3 URL-parser semantics (bracketed IPv6 `host_str`, WHATWG IPv4 forms, trailing dot) | protocols P6 probe | SSRF gate bypass | Typed-host parsing + post-resolution IP checks; the P6 table as tests |
+| H3 URL-parser semantics (bracketed IPv6 `host_str`, WHATWG IPv4 forms, trailing dot) | protocols P6 probe | URL-guard weakness | Typed-host parsing + post-resolution IP checks; the P6 table as tests |
 | H4/H5 truncation units (bytes vs UTF-16 vs "chars") | protocols; mechanical 2.3 | Panic or split surrogate | Code-point-safe truncation; name the unit in config |
 | H6 charset only from the header | protocols | Mojibake | Header then `<meta>` |
 | H7 timestamp format without a zone | protocols | Local-time misparse, mis-sorting | ISO-8601 `Z` with ms; tie-break by id |
@@ -879,7 +882,7 @@ diagnoses keep **verify at runtime** even where the port design no longer depend
 | M2.1 | mechanical (probe F) | Provider errors become "no prospects/contacts" or an empty draft | high | fix before porting | `LlmOutcome` classification table (C02) |
 | M2.2 | mechanical | Search Test Connection ignores `ok:false` → always "successful" | high | fix before porting | `SettingsService.testSearch` uses the real adapter and maps `SearchOutcome` |
 | M2.3 | mechanical (probe) | Rust byte-index truncation panics on multi-byte text | high | fix before porting | Code-point-safe truncation; R-SEM-12; port-AH7 multi-byte fixture |
-| M6.1 | mechanical | Search API key stored plaintext | high | port differently | `SecretStore` (keychain / encrypted file) for AI and search keys |
+| M6.1 | mechanical | Search API key storage below the port's secret rules | high | port differently | `SecretStore` (keychain / encrypted file) for AI and search keys |
 | M1.6 | mechanical (probes) | LLM JSON cast, not validated (object wrapper TypeError, NOT NULL abort) | medium | fix before porting | Decoder v2 with per-item validation; DDL CHECKs |
 | M1.7 | mechanical (probe) | `new URL` throw aborts official-site scoring | medium | fix before porting | Per-result parse guard in the scorer |
 | M1.8 | mechanical (probe) | Same-origin test is a string prefix | medium | fix before porting | Exact-origin comparison (R-SEM-08) |
@@ -898,7 +901,7 @@ diagnoses keep **verify at runtime** even where the port design no longer depend
 | M6.2 | mechanical | Google without `cx` counts as configured | medium | fix before porting | Config validation on save; Test fails |
 | M6.3 | mechanical | Crawl4AI endpoint not validated; silent non-use | medium | port differently | Validate on save; separate Test; health panel |
 | M6.4 | mechanical | Webview CSP may block plain-HTTP LAN LLM endpoints | medium | verify at runtime | Design is answer-independent: no LLM HTTP from a webview; port test "LAN Ollama reachable" replaces ctr-A49's dependence on mech-OQ1 |
-| sem-4.1 | semantic (probes R1–R3, proto-url-guard) | SSRF gate bypass via redirects, DNS and IPv6 literals | high | fix before porting | FetchGate §P-FETCH (R-SEM-01); port-AH1 |
+| sem-4.1 | semantic (probes R1–R3, proto-url-guard) | URL guard incomplete (the checks §P-FETCH requires) | high | fix before porting | FetchGate §P-FETCH (R-SEM-01); port-AH1 |
 | sem-5.1 | semantic | AI Test Connection certifies a config the feature cannot use | high | fix before porting | One `LlmClient` (R-SEM-14); ctr-A47 |
 | sem-3.1 | semantic | Unbounded paid-API fan-out | medium | port differently | Budgets, concurrency cap, estimate, ledger (R-SEM-07) |
 | sem-3.2 | semantic (probe) | Quadratic regex extraction on the UI thread | medium | fix before porting | Parser off the UI thread, caps + time budget (R-SEM-05) |
@@ -924,7 +927,7 @@ diagnoses keep **verify at runtime** even where the port design no longer depend
 | LG7 = M6.9 | mechanical | Autocomplete hard-coded to keyless SerpAPI | low | port differently | port-X3 |
 | LG8 = sem-3.5, sem-3.8 | semantic | Long operations not owned by their UI scope and not mutually exclusive; stale autocomplete wins | low | fix before porting | `operation_id` + AbortSignal; per-prospect lock; sequence guards (R-SEM-11) |
 | LG9 = sem-3.6, sem-3.7 | semantic | Confirm payload persisted without re-validation (3.6); DB bootstrap without an in-flight memo (3.7) | low | 3.6 port differently `[OQ3-b]`; 3.7 leave behind | Confirm re-validates and expires (R-SEM-13); the port's own bootstrap is single-flight |
-| LG10 = sem-4.7, sem-4.8 | semantic (probe K3; opener source) | Custom key header forwarded across hosts on redirect (4.7); untrusted http(s) URLs opened without a port-side policy (4.8) | low | 4.7 port differently; 4.8 fix before porting | No-redirect provider clients (R-SEM-03); shell allowlist + destination shown (R-SEM-09) |
+| LG10 = sem-4.7, sem-4.8 | semantic (probe K3; opener source) | Credential-header handling on redirect (4.7); untrusted http(s) URLs opened without a port-side policy (4.8) | low | 4.7 port differently; 4.8 fix before porting | No-redirect provider clients (R-SEM-03); shell allowlist + destination shown (R-SEM-09) |
 | LG11 = sem-5.8, sem-5.9, sem-5.10 | semantic | Generic draft saved without its contact (5.8, ctr-N01); contact prompt asks for fields with no schema (5.9); "5 results" bounds only organic results (5.10) | low | 5.8, 5.9 fix before porting; 5.10 port differently | `outreach.contact_id` + recipient snapshot; D-P2.3/D-P2.4; budget counts normalised results |
 | ctr-N05 | contracts | Host Postgres migration omits prospect tables | (contract finding) | leave behind | SQLite only; explicit export/backup (§Host-only data paths) |
 
@@ -987,9 +990,8 @@ search fixtures, a local web server with redirect and DNS fixtures, and an in-me
 
 - The feature's LLM calls omit the API key, and pinned pi-ai 0.73.1 resolves with `stopReason:"error"` without
   sending a request (arch-OQ1 spike; M1.1, M2.1).
-- The SSRF gate is bypassable by redirect, DNS and IPv6 literals (probes `sem-fetch-ssrf`, `proto-url-guard`;
-  sem-4.1).
-- The search key is stored plaintext (M6.1, upstream `registry.ts` at afa2416).
+- The upstream URL guard does not meet the fetch-gate requirements of §P-FETCH (sem-4.1).
+- The upstream search-key storage does not meet the secret-handling rules of this port (M6.1).
 - The three prompts, the query templates, the denylist, the scorer, the contact paths and the feed regexes are
   quoted above from `prospectEngine.ts` (lines cited).
 - The host Trash, Postgres migration and export paths do not cover prospects (upstream files at afa2416; ctr-N04,
