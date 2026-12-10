@@ -4,3 +4,13 @@ allowBuilds:
   "@google/genai": false
   protobufjs: false
   fsevents: false
+
+# Security overrides for transitive dependencies (public-release prep; `pnpm audit` must stay clean).
+# Each pins a vulnerable range to the first fixed release line the direct dependents accept.
+overrides:
+  "undici@<8.12.2": "8.14.1" # @earendil-works/pi-ai > openai: TLS certificate validation bypass and others
+  "ws@<8.23.0": "8.23.2" # @earendil-works/pi-ai > openai / @google/genai
+  "zod@<4.6.6": "4.6.7" # @modelcontextprotocol/server > core
+  "cross-spawn@<7.1.1": "7.1.2" # @modelcontextprotocol/client (dev)
+  "vite@<8.3.3": "8.3.8" # @preact/preset-vite > @prefresh/vite (dev)
+  "css-what@<8.1.0": "8.1.0" # @preact/preset-vite > vite-prerender-plugin (dev)
