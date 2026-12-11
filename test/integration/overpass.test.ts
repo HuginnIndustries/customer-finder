@@ -29,8 +29,8 @@ const STATUS_WAIT = fx("status-wait.txt");
 const STATUS_300 = STATUS_WAIT.replace("in 45 seconds", "in 300 seconds");
 const BODY_200 = fx("interpreter-200.json");
 const BODY_504 = fx("interpreter-504.txt");
-/** Live captures of the 2026-10-06 smoke test (test/fixtures/sources/live/README.md). */
-const LIVE = path.resolve(import.meta.dirname, "../fixtures/sources/live/overpass");
+/** Synthetic responses in the shapes of the 2026-10-06 smoke test (test/fixtures/sources/shapes/README.md). */
+const LIVE = path.resolve(import.meta.dirname, "../fixtures/sources/shapes/overpass");
 const live = (f: string) => readFileSync(path.join(LIVE, f), "utf8");
 const ORIGIN = "https://overpass-api.de";
 const DAY = 24 * 60 * 60 * 1000;
@@ -270,13 +270,13 @@ describe("MS20b Overpass (spec-M44)", () => {
     expect(body).toBe(live("query-emporia-food_drink.txt"));
     expect(out.records).toHaveLength(46);
     expect(out.dataTimestamp).toBe("2026-10-06T13:03:34Z");
-    const dq = out.records.find((x) => x.sourceKey === "node/1408027130");
-    expect(dq).toMatchObject({ name: "Dairy Queen", city: "Emporia", state: "KS", postcode: "66801" });
+    const dq = out.records.find((x) => x.sourceKey === "node/9100000000");
+    expect(dq).toMatchObject({ name: "Example Brand 1", city: "Emporia", state: "KS", postcode: "66801" });
     expect(dq?.phone).toMatch(/^\+1620\d{7}$/);
-    expect(dq?.website).toMatch(/^https:\/\/www\.dairyqueen\.com\//);
-    const way = out.records.find((x) => x.sourceKey === "way/264422290");
-    expect(way).toMatchObject({ name: "Taqueria el Marmol", street: "23 East 6th Avenue" });
-    expect(way?.lat).toBeCloseTo(38.4047575, 6);
+    expect(dq?.website).toMatch(/^https:\/\/www\.example-brand-1\.example\//);
+    const way = out.records.find((x) => x.sourceKey === "way/910000037");
+    expect(way).toMatchObject({ name: "Example Restaurant 37", street: "470 Sample Street" });
+    expect(way?.lat).toBeCloseTo(38.4087575, 6);
   });
 
   it("T-OVP-07 daily caps: after 50 requests in 24 h the 51st is skipped_budget; 500/day on the public host → 422; meter 50/50", async () => {

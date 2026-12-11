@@ -18,9 +18,9 @@ const FIXTURE = readFileSync(
   path.resolve(import.meta.dirname, "../fixtures/sources/nominatim/emporia-ks.json"),
   "utf8",
 );
-/** The live jsonv2 answer for "Emporia, KS" captured in the 2026-10-06 smoke test (live/README.md). */
+/** The jsonv2 shape of the "Emporia, KS" answer seen in the 2026-10-06 smoke test (shapes/README.md). */
 const LIVE = readFileSync(
-  path.resolve(import.meta.dirname, "../fixtures/sources/live/nominatim/emporia-ks.jsonv2.json"),
+  path.resolve(import.meta.dirname, "../fixtures/sources/shapes/nominatim/emporia-ks.jsonv2.json"),
   "utf8",
 );
 const DEFAULT = "https://nominatim.openstreetmap.org";

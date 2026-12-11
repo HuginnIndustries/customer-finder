@@ -1,0 +1,6 @@
+[out:json][timeout:25];
+area(id:3600129669)->.a;
+(
+  nwr["amenity"~"^(restaurant|cafe|bar|pub|fast_food)$"]["name"](area.a);
+);
+out center tags;

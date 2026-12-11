@@ -1,0 +1,78 @@
+{
+ "ipeds_hd/hd2025.csv": {
+  "bytes": 4553,
+  "sha256": "2b59ea24c5642fdf1c5352710c1ae59dbb34016aa52c57767fad80dc4b38db4f"
+ },
+ "irs_990n/data-download-epostcard.txt": {
+  "bytes": 8168,
+  "sha256": "40d041013c5fc0f629fd2864bf19406e810cec2823de7c20af51de270ae094a8"
+ },
+ "irs_bmf/eo_ks.csv": {
+  "bytes": 1897,
+  "sha256": "a8d6aab67785d1f7503d8bd33facddc9c3848e103f25fc71786c5479cdd1f0ed"
+ },
+ "nces_ccd/EDGE_GEOCODE_PUBLICLEA_2425.TXT": {
+  "bytes": 851,
+  "sha256": "b96853417cd1c6193030d0391c5bbad3dcf7a36e9f4f085cdee3ae2052b0a10d"
+ },
+ "nces_ccd/EDGE_GEOCODE_PUBLICSCH_2425.TXT": {
+  "bytes": 1364,
+  "sha256": "9b7216e4d46215b7015d7be8b73e82a3af5fac1b68ee9020972d244490500889"
+ },
+ "nces_ccd/ccd-listing-40.json": {
+  "bytes": 21877,
+  "sha256": "84597e0af4d89315d8c5888852cef061a1079bc659891b26745850efc75187a2"
+ },
+ "nces_ccd/ccd-listing-41.json": {
+  "bytes": 5429,
+  "sha256": "a793da2bfb16eac48f589dcdc9b44cc6e2d43f9789d38c372ad77f41480cb6fa"
+ },
+ "nces_ccd/ccd_lea_029_2526_w_0a_050626.csv": {
+  "bytes": 3577,
+  "sha256": "48d1531ba3828afb534c54b6cb64a25f3f3baab8729daaedd47d945fc8da8e4d"
+ },
+ "nces_ccd/ccd_sch_029_2526_w_0a_050626.csv": {
+  "bytes": 2990,
+  "sha256": "9852a7a7bf79f1fb28b2910c2742874f85c2bac0d43e1ea097a9bbac33d7efbb"
+ },
+ "nces_pss/pss2324_pu.csv": {
+  "bytes": 11531,
+  "sha256": "2b3cd0b9850039e0b2a896ffa61cd029ac0f9420b431844c8c8743a1815c6223"
+ },
+ "nominatim/emporia-ks.jsonv2.json": {
+  "bytes": 590,
+  "sha256": "87486dab05cec921cda2eeacce3e0bd86ed049e93e8e4796af535ec51848d41b"
+ },
+ "npi_registry/api-emporia-ks-dentist.json": {
+  "bytes": 13311,
+  "sha256": "90dbf948ccc7db3732cbbdd41570650fd7cf993f9af4f615046889737eb1729c"
+ },
+ "overpass/interpreter-200-emporia-food_drink.json": {
+  "bytes": 24937,
+  "sha256": "6d672774b83cc097d803aa7852c90b6bb41159079a75db12a7375882cd57ce3c"
+ },
+ "overpass/interpreter-504.html": {
+  "bytes": 695,
+  "sha256": "9e8d149c02b9ab7719f9e6cfdf696730c39abead6f27e39eb13793b7d2adbb82"
+ },
+ "overpass/query-emporia-food_drink.txt": {
+  "bytes": 144,
+  "sha256": "d0c9a46a830c23d4902545c748ae62adaa01c1ec347fede17a6fed4db112de71"
+ },
+ "overpass/status.txt": {
+  "bytes": 213,
+  "sha256": "09ade340d5aafac40b22f14be2218f3aeaeb94a5ba9f8a36452a7dc63a8b6461"
+ },
+ "usgs_structures/layer16_ks_example.json": {
+  "bytes": 3481,
+  "sha256": "632fb3d3d186c254c3fb788e8933d1f02653607c6703f06d5ab5ae923627bdce"
+ },
+ "usgs_structures/layer3_ks_offset0_count3.json": {
+  "bytes": 4127,
+  "sha256": "a390b7c2335a574b2a0bfc6a198b331cd7f42c41da3b7fac212017a1712515a8"
+ },
+ "usgs_structures/layer3_ks_offset586.json": {
+  "bytes": 3475,
+  "sha256": "e7a5c0e5853729f2a0a8177333ffe930357e70d6debe74b4bcd533279f76dbc3"
+ }
+}

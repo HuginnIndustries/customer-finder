@@ -13,10 +13,12 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- Public-release prep (D083): the live-shape test fixtures (`test/fixtures/sources/live/`) no longer contain data
-  about individuals; `scrub.py` replaces officer, official and contact fields with synthetic values and keeps the
-  byte shape. README: install from `main`, a Responsible-use section; NOTICE: attribution for the OpenStreetMap and
-  U.S. federal data in the test fixtures; SECURITY.md: reporting channel.
+- Public-release prep (D083): the repository ships no copies of the public datasets. The trimmed live captures in
+  `test/fixtures/sources/live/` are replaced by synthetic fixtures with the same layouts (`shapes/`: invented
+  organisations, people, addresses and identifiers); `scripts/live-capture/` plus the opt-in
+  `test/integration/live-capture.test.ts` re-check the parsers against your own local download (git-ignored).
+  README: install from `main`, Data sources and Responsible-use sections; NOTICE: no bundled data;
+  SECURITY.md: reporting channel.
 
 ### Added
 

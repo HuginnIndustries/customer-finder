@@ -1,0 +1,889 @@
+{
+  "version": 0.6,
+  "generator": "Overpass API 0.7.62.11 87bfad18",
+  "osm3s": {
+    "timestamp_osm_base": "2026-10-06T13:03:34Z",
+    "timestamp_areas_base": "2026-10-05T17:16:21Z",
+    "copyright": "The data included in this document is from www.openstreetmap.org. The data is made available under ODbL."
+  },
+  "elements": [
+    {
+      "type": "node",
+      "id": 9100000000,
+      "lat": 38.4032071,
+      "lon": -96.2033952,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "100",
+        "addr:postcode": "66801-9000",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "amenity": "fast_food",
+        "brand": "Example Brand 1",
+        "brand:wikidata": "Q99999001",
+        "cuisine": "ice_cream;burger;chicken",
+        "name": "Example Brand 1",
+        "phone": "+1 620-555-0100",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-1.example/locations/0/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000001,
+      "lat": 38.4063672,
+      "lon": -96.1949148,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "110",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "fast_food",
+        "brand": "Example Brand 2",
+        "brand:wikidata": "Q99999002",
+        "cuisine": "burger",
+        "drive_through": "yes",
+        "internet_access": "wlan",
+        "name": "Example Brand 2",
+        "opening_hours": "04:00-24:00",
+        "phone": "+1 620-555-0101",
+        "play_area": "outside",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-2.example/locations/1/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000002,
+      "lat": 38.4087209,
+      "lon": -96.1902763,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "120",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Placeholder Road",
+        "amenity": "fast_food",
+        "brand": "Example Brand 3",
+        "brand:wikidata": "Q99999003",
+        "cuisine": "burger",
+        "drive_in": "yes",
+        "name": "Example Brand 3",
+        "opening_hours": "Mo-Th 06:00-23:00; Fr-Sa 06:00-24:00; Su 06:00-23:00",
+        "phone": "+1 620-555-0102",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-3.example/locations/2/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000003,
+      "lat": 38.423325,
+      "lon": -96.2181394,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "130",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "amenity": "fast_food",
+        "brand": "Example Brand 2",
+        "brand:wikidata": "Q99999002",
+        "cuisine": "burger",
+        "drive_through": "yes",
+        "internet_access": "wlan",
+        "name": "Example Brand 2",
+        "opening_hours": "06:00-22:00",
+        "phone": "+1 620-555-0103",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-2.example/locations/3/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000004,
+      "lat": 38.4248908,
+      "lon": -96.2151394,
+      "tags": {
+        "addr:state": "KS",
+        "amenity": "restaurant",
+        "brand": "Example Brand 4",
+        "brand:wikidata": "Q99999004",
+        "cuisine": "american",
+        "name": "Example Brand 4",
+        "official_name": "Example official name 4",
+        "phone": "+1 620-555-0104",
+        "website": "https://www.example-brand-4.example/locations/4/",
+        "website:menu": "https://www.example-brand-4.example/menu/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000005,
+      "lat": 38.4201128,
+      "lon": -96.2206668,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "150",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "cafe",
+        "branch": "Example branch 5",
+        "brand": "Example Brand 5",
+        "brand:wikidata": "Q99999005",
+        "cuisine": "coffee_shop",
+        "internet_access": "yes",
+        "name": "Example Brand 5",
+        "official_name": "Example official name 5",
+        "phone": "+1 620-555-0105",
+        "ref": "9005",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-5.example/locations/5/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000006,
+      "lat": 38.4208657,
+      "lon": -96.2154949,
+      "tags": {
+        "amenity": "fast_food",
+        "brand": "Example Brand 6",
+        "brand:wikidata": "Q99999006",
+        "cuisine": "burger;ice_cream",
+        "name": "Example Brand 6",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000007,
+      "lat": 38.4135549,
+      "lon": -96.2133779,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "170",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "amenity": "fast_food",
+        "brand": "Example Brand 7",
+        "brand:wikidata": "Q99999007",
+        "cuisine": "sandwich",
+        "name": "Example Brand 7",
+        "opening_hours": "09:00-22:00",
+        "phone": "+1 620-555-0107",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-7.example/locations/7/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000008,
+      "lat": 38.4086597,
+      "lon": -96.2179526,
+      "tags": {
+        "amenity": "restaurant",
+        "cuisine": "chinese",
+        "name": "Example Restaurant 8"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000009,
+      "lat": 38.4097253,
+      "lon": -96.2130963,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "190",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "fast_food",
+        "brand": "Example Brand 8",
+        "brand:wikidata": "Q99999008",
+        "check_date": "2024-06-21",
+        "cuisine": "sandwich",
+        "drive_through": "yes",
+        "name": "Example Brand 8",
+        "opening_hours": "10:00-23:00",
+        "phone": "+1 620-555-0109",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-8.example/locations/9/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000010,
+      "lat": 38.4032329,
+      "lon": -96.1998138,
+      "tags": {
+        "addr:housenumber": "200",
+        "addr:postcode": "66801",
+        "addr:street": "Placeholder Road",
+        "amenity": "fast_food",
+        "brand": "Example Brand 9",
+        "brand:wikidata": "Q99999009",
+        "cuisine": "ice_cream;burger",
+        "name": "Example Brand 9",
+        "official_name": "Example official name 10",
+        "opening_hours": "Mo-Th,Su 10:30-22:00; Fr-Sa 10:30-22:30",
+        "phone": "+1-620-555-0110",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000011,
+      "lat": 38.4250154,
+      "lon": -96.2133229,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "210",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "alt_name": "Example alt name 11",
+        "amenity": "fast_food",
+        "brand": "Example Brand 10",
+        "brand:wikidata": "Q99999010",
+        "cuisine": "chicken",
+        "name": "Example Brand 10",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-10.example/locations/11/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000012,
+      "lat": 38.4292224,
+      "lon": -96.2118983,
+      "tags": {
+        "amenity": "fast_food",
+        "cuisine": "sandwich",
+        "name": "Example Fast Food 12"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000013,
+      "lat": 38.405962,
+      "lon": -96.1810506,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "230",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "restaurant",
+        "cuisine": "mexican",
+        "name": "Example Restaurant 13",
+        "opening_hours": "Mo-Su 11:00-22:00",
+        "phone": "+1-620-555-0113"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000014,
+      "lat": 38.4079111,
+      "lon": -96.1791771,
+      "tags": {
+        "amenity": "restaurant",
+        "cuisine": "barbecue",
+        "name": "Example Restaurant 14"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000015,
+      "lat": 38.399912,
+      "lon": -96.1825036,
+      "tags": {
+        "amenity": "restaurant",
+        "cuisine": "mexican",
+        "name": "Example Restaurant 15"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000016,
+      "lat": 38.413815,
+      "lon": -96.1653876,
+      "tags": {
+        "amenity": "fast_food",
+        "cuisine": "sandwich",
+        "name": "Example Fast Food 16"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000017,
+      "lat": 38.416519,
+      "lon": -96.1666826,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housename": "Example housename 17",
+        "addr:housenumber": "270",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "restaurant",
+        "cuisine": "burger",
+        "name": "Example Restaurant 17"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000018,
+      "lat": 38.4120274,
+      "lon": -96.1705128,
+      "tags": {
+        "amenity": "restaurant",
+        "cuisine": "chinese",
+        "name": "Example Restaurant 18"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000019,
+      "lat": 38.4078606,
+      "lon": -96.1774582,
+      "tags": {
+        "amenity": "cafe",
+        "name": "Example Cafe 19",
+        "opening_hours": "Mo-Fr 07:00-20:00;Sa 08:00-20:00;Su 11:00-19:00",
+        "phone": "+1-620-555-0119",
+        "website": "https://place19.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000020,
+      "lat": 38.4048942,
+      "lon": -96.1824427,
+      "tags": {
+        "amenity": "pub",
+        "email": "info@place20.example",
+        "name": "Example Pub 20",
+        "opening_hours": "Mo-We 14:00-24:00; Th 14:00-02:00; Fr-Sa 12:00-02:00; Su 12:00-24:00",
+        "phone": "+1-620-555-0120",
+        "website": "https://place20.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000021,
+      "lat": 38.4082207,
+      "lon": -96.1789454,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "310",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "fast_food",
+        "brand": "Example Brand 11",
+        "brand:wikidata": "Q99999011",
+        "cuisine": "sandwich",
+        "name": "Example Brand 11",
+        "official_name": "Example official name 21",
+        "phone": "+1 620-555-0121",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-11.example/locations/21/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000022,
+      "lat": 38.4117815,
+      "lon": -96.1764417,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "320",
+        "addr:state": "KS",
+        "addr:street": "Placeholder Road",
+        "amenity": "cafe",
+        "email": "info@place22.example",
+        "name": "Example Cafe 22",
+        "website": "https://place22.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000023,
+      "lat": 38.4056075,
+      "lon": -96.2114772,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "330",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "amenity": "restaurant",
+        "cuisine": "mexican",
+        "name": "Example Restaurant 23",
+        "opening_hours": "Mo-Th 11:00-21:00; Fr,Sa 11:00-22:00; Su 11:00-15:00",
+        "source": "https://news.example/article-23.html"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000024,
+      "lat": 38.4142699,
+      "lon": -96.1773572,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "340",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "amenity": "restaurant",
+        "cuisine": "mexican",
+        "name": "Example Restaurant 24",
+        "opening_hours": "Mo-Sa 11:00-20:00",
+        "phone": "+1-620-555-0124",
+        "takeaway": "yes",
+        "website": "https://place24.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000025,
+      "lat": 38.4211496,
+      "lon": -96.2183721,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "350",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "alt_name": "Example alt name 25",
+        "amenity": "fast_food",
+        "brand": "Example Brand 12",
+        "brand:wikidata": "Q99999012",
+        "cuisine": "donut;coffee_shop",
+        "drive_through": "yes",
+        "name": "Example Brand 12",
+        "opening_hours": "Mo-Fr 05:00-19:00; Sa-Su 06:00-19:00",
+        "phone": "+1 620-555-0125",
+        "ref": "9025",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-12.example/locations/25/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000026,
+      "lat": 38.4063312,
+      "lon": -96.1795874,
+      "tags": {
+        "addr:housenumber": "360",
+        "addr:street": "Placeholder Road",
+        "amenity": "bar",
+        "min_age": "18",
+        "name": "Example Bar 26",
+        "outdoor_seating": "yes",
+        "website": "https://place26.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000027,
+      "lat": 38.4250574,
+      "lon": -96.178366,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "370",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "amenity": "fast_food",
+        "branch": "Example branch 27",
+        "brand": "Example Brand 13",
+        "brand:wikidata": "Q99999013",
+        "cuisine": "pizza",
+        "name": "Example Brand 13",
+        "opening_hours": "Su-We 10:30-23:00; Fr-Sa 10:30-00:00",
+        "phone": "+1 620-555-0127",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-13.example/locations/27/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000028,
+      "lat": 38.4022815,
+      "lon": -96.1815555,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "380",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "amenity": "restaurant",
+        "cuisine": "mexican",
+        "name": "Example Restaurant 28",
+        "opening_hours": "Su-Th 11:00-21:00; Fr-Sa 11:00-23:00",
+        "phone": "+1-620-555-0128"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000029,
+      "lat": 38.4145216,
+      "lon": -96.1702819,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "390",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "bar",
+        "name": "Example Bar 29",
+        "phone": "+1-620-555-0129"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000030,
+      "lat": 38.4032597,
+      "lon": -96.2064179,
+      "tags": {
+        "amenity": "fast_food",
+        "brand": "Example Brand 14",
+        "brand:wikidata": "Q99999014",
+        "cuisine": "burger",
+        "name": "Example Brand 14",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000031,
+      "lat": 38.4215332,
+      "lon": -96.1866531,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "410",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "addr:unit": "110",
+        "amenity": "bar",
+        "check_date": "2025-11-16",
+        "check_date:currency:XBT": "2025-11-16",
+        "currency:XBT": "yes",
+        "email": "info@place31.example",
+        "name": "Example Bar 31",
+        "opening_hours": "Tu-Sa 11:00-21:00",
+        "payment:lightning": "yes",
+        "payment:lightning:operator": "square",
+        "payment:lightning_contactless": "no",
+        "payment:onchain": "no",
+        "phone": "+1 620 555 0131",
+        "website": "https://place31.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000032,
+      "lat": 38.4156461,
+      "lon": -96.1763854,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "420",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "amenity": "restaurant",
+        "cuisine": "chinese",
+        "name": "Example Restaurant 32",
+        "website": "https://place32.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000033,
+      "lat": 38.4107463,
+      "lon": -96.1812012,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "430",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "restaurant",
+        "name": "Example Restaurant 33",
+        "website": "https://place33.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000034,
+      "lat": 38.4140731,
+      "lon": -96.1778841,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "440",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Placeholder Road",
+        "amenity": "restaurant",
+        "cuisine": "ramen",
+        "name": "Example Restaurant 34",
+        "website": "https://place34.example/"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000035,
+      "lat": 38.4099335,
+      "lon": -96.182956,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "450",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "addr:unit": "D",
+        "amenity": "fast_food",
+        "brand": "Example Brand 7",
+        "brand:wikidata": "Q99999007",
+        "cuisine": "sandwich",
+        "name": "Example Brand 7",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "node",
+      "id": 9100000036,
+      "lat": 38.4119368,
+      "lon": -96.1788792,
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "460",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "amenity": "fast_food",
+        "brand": "Example Brand 15",
+        "brand:wikidata": "Q99999015",
+        "cuisine": "donut",
+        "name": "Example Brand 15",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000037,
+      "center": {
+        "lat": 38.4087575,
+        "lon": -96.1750651
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "470",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "restaurant",
+        "building": "yes",
+        "cuisine": "mexican",
+        "name": "Example Restaurant 37",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000038,
+      "center": {
+        "lat": 38.4223631,
+        "lon": -96.2180086
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "480",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Placeholder Road",
+        "amenity": "fast_food",
+        "brand": "Example Brand 16",
+        "brand:wikidata": "Q99999016",
+        "building": "yes",
+        "cuisine": "tex-mex",
+        "name": "Example Brand 16",
+        "opening_hours": "Mo-Th 07:00-01:00; Fr 07:00-02:00; Sa 08:00-02:00; Su 11:00-01:00",
+        "phone": "+1 620-555-0138",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-16.example/locations/38/"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000039,
+      "center": {
+        "lat": 38.4071407,
+        "lon": -96.1952082
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "490",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Fixture Boulevard",
+        "amenity": "fast_food",
+        "brand": "Example Brand 16",
+        "brand:wikidata": "Q99999016",
+        "building": "yes",
+        "cuisine": "tex-mex",
+        "name": "Example Brand 16",
+        "opening_hours": "Mo-Th 07:00-01:00; Fr 07:00-02:00; Sa 08:00-02:00; Su 08:00-01:00",
+        "phone": "+1 620-555-0139",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-16.example/locations/39/"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000040,
+      "center": {
+        "lat": 38.4221832,
+        "lon": -96.2184557
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "500",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "air_conditioning": "yes",
+        "amenity": "fast_food",
+        "brand": "Example Brand 17",
+        "brand:wikidata": "Q99999017",
+        "building": "retail",
+        "cuisine": "ice_cream;burger",
+        "drive_through": "yes",
+        "name": "Example Brand 17",
+        "phone": "+1-620-555-0140",
+        "shop": "dairy",
+        "takeaway": "yes"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000041,
+      "center": {
+        "lat": 38.4203298,
+        "lon": -96.215589
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "510",
+        "addr:postcode": "66801-9041",
+        "addr:state": "KS",
+        "addr:street": "Sample Street",
+        "amenity": "fast_food",
+        "brand": "Example Brand 18",
+        "brand:wikidata": "Q99999018",
+        "building": "yes",
+        "cuisine": "burger",
+        "delivery": "yes",
+        "drive_through": "yes",
+        "internet_access": "wlan",
+        "name": "Example Brand 18",
+        "opening_hours": "06:00-22:00",
+        "phone": "+1 620-555-0141",
+        "ref": "9041",
+        "takeaway": "yes",
+        "website": "https://www.example-brand-18.example/locations/41/"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000042,
+      "center": {
+        "lat": 38.4269613,
+        "lon": -96.2145979
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "520",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Placeholder Road",
+        "amenity": "restaurant",
+        "brand": "Example Brand 19",
+        "brand:wikidata": "Q99999019",
+        "building": "yes",
+        "check_date": "2024-09-15",
+        "cuisine": "breakfast;pancake",
+        "name": "Example Brand 19",
+        "opening_hours": "Mo-Th,Su 06:00-22:00; Fr,Sa 06:00-24:00",
+        "phone": "+1 620-555-0142",
+        "source": "official website",
+        "website": "https://www.example-brand-19.example/locations/42/"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000043,
+      "center": {
+        "lat": 38.421736,
+        "lon": -96.2215802
+      },
+      "tags": {
+        "amenity": "restaurant",
+        "brand": "Example Brand 20",
+        "brand:wikidata": "Q99999020",
+        "building": "yes",
+        "cuisine": "pizza",
+        "name": "Example Brand 20",
+        "source": "microsoft/BuildingFootprints"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000044,
+      "center": {
+        "lat": 38.4251395,
+        "lon": -96.2180404
+      },
+      "tags": {
+        "addr:city": "Emporia",
+        "addr:housenumber": "540",
+        "addr:postcode": "66801",
+        "addr:state": "KS",
+        "addr:street": "Example Avenue",
+        "amenity": "restaurant",
+        "brand": "Example Brand 21",
+        "brand:wikidata": "Q99999021",
+        "building": "yes",
+        "cuisine": "pizza",
+        "name": "Example Brand 21",
+        "phone": "+1 620-555-0144",
+        "source": "microsoft/BuildingFootprints",
+        "website": "https://www.example-brand-21.example/locations/44/"
+      }
+    },
+    {
+      "type": "way",
+      "id": 910000045,
+      "center": {
+        "lat": 38.403373,
+        "lon": -96.1956365
+      },
+      "tags": {
+        "amenity": "fast_food",
+        "brand": "Example Brand 17",
+        "brand:wikidata": "Q99999017",
+        "building": "yes",
+        "cuisine": "ice_cream;burger",
+        "name": "Example Brand 17",
+        "shop": "dairy",
+        "source": "microsoft/BuildingFootprints",
+        "takeaway": "yes"
+      }
+    }
+  ]
+}

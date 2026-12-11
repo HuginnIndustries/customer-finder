@@ -203,6 +203,25 @@ Agents never see your API keys, cannot change settings, the business profile or 
 trash, restore a backup or undo an import. **Everything a tool returns is sent by your agent to its own model provider:** see
 [`docs/privacy.md`](docs/privacy.md#mcp-clients-ai-agents).
 
+## Data sources
+
+customer-finder ships no data. It downloads each source from its publisher when you ask for it, and records the
+source and vintage on every record:
+
+| Source | Publisher | Where | Licence / terms |
+|---|---|---|---|
+| OpenStreetMap extracts (per state) | Geofabrik | <https://download.geofabrik.de/north-america/us.html> | © OpenStreetMap contributors, [ODbL-1.0](https://www.openstreetmap.org/copyright) |
+| Nominatim (place lookup) | OpenStreetMap Foundation | <https://nominatim.openstreetmap.org/> | ODbL-1.0; [usage policy](https://operations.osmfoundation.org/policies/nominatim/) |
+| Overpass API (opt-in) | Overpass API operators | <https://overpass-api.de/> | ODbL-1.0; fair-use limits |
+| Public and private schools, districts (CCD, EDGE, PSS) | NCES | <https://nces.ed.gov/ccd/files.asp>, <https://nces.ed.gov/programs/edge/Geographic/SchoolLocations>, <https://nces.ed.gov/surveys/pss/pssdata.asp> | U.S. federal public data |
+| Colleges (IPEDS HD) | NCES | <https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx> | U.S. federal public data |
+| Exempt organisations (EO BMF), Form 990-N | IRS | <https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf>, <https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads> | U.S. federal public data |
+| Structures (fire, police, post offices, …) | USGS The National Map | <https://carto.nationalmap.gov/arcgis/rest/services/structures/MapServer> | U.S. federal public data |
+| Healthcare organisations (opt-in) | CMS NPPES NPI Registry | <https://npiregistry.cms.hhs.gov/api-page> | [NPPES terms](https://npiregistry.cms.hhs.gov/) |
+
+The exact files and endpoints are pinned in `src/adapters/datasets/index.ts`; [`docs/privacy.md`](docs/privacy.md)
+lists every request.
+
 ## Responsible use
 
 customer-finder collects publicly available information about organisations so that you can contact them. You are
@@ -272,7 +291,8 @@ reproduces them; they never ship (D025).
 | `src/adapters/sqlite/migrations/0001_init.sql` | Final schema incl. source registry, type → source mappings, import runs, source records with FTS5 + R*Tree; verified by a 132-case probe (`test/fixtures/probes/probe.py`, runs in place against this file) |
 | `test/fixtures/prompts/` | v1 oracle texts (`v1/`), v1 prompt templates, shipped templates (incl. `suggest_types@1`), golden renders and v1→v2 diffs |
 | `test/fixtures/probes/spec-toolchain/` | pnpm 12.9.1 install probe behind the build-script policy (`allowBuilds`) of the spec |
-| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/`. `live/` holds trimmed real captures of the public sources with every field about an individual replaced by synthetic values (`live/scrub.py`, see `live/README.md`) |
+| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/`. `shapes/` reproduces the layouts measured against the live sources, with invented values (`shapes/README.md`) |
+| `scripts/live-capture/` | Opt-in check of the parsers against your own local download of the real datasets (git-ignored output; never committed) |
 
 ## License
 
