@@ -371,8 +371,8 @@ describe("MS18 type suggestions (spec-M50)", () => {
     expect([b.label, b.pluralLabel, b.origin]).toEqual(["Yoga studio", "Yoga studios", "suggested"]);
     expect(t.catalogue.list().some((x) => x.id === "bakeries")).toBe(false);
     expect(t.ops.list().some((o) => o.kind === "reclassify")).toBe(true);
-    // the extract mapping classified the seeded fitness centre (Prairie Yoga) under the new type
-    expect(t.store.repos.records.query({ typeIds: ["yoga_studios"] }).map((x) => x.name)).toEqual(["Prairie Yoga"]);
+    // the extract mapping classified the seeded fitness centre (Example Yoga) under the new type
+    expect(t.store.repos.records.query({ typeIds: ["yoga_studios"] }).map((x) => x.name)).toEqual(["Example Yoga"]);
     // an approval that fails validation saves nothing
     const e = await errOf(() => t.suggest.approve([{ ...items[2], web_queries: ["bad {{x}}"] }]));
     expect(e.httpStatus).toBe(422);

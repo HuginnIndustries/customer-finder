@@ -50,7 +50,7 @@ const NODE_TAGS: Record<number, Record<string, string>> = {
   1002: {
     amenity: "place_of_worship",
     religion: "christian",
-    name: "First Community Church",
+    name: "Example Community Church",
     website: "https://firstchurch.example/",
     phone: "+1-620-555-0101",
     "addr:city": "Emporia",
@@ -59,22 +59,22 @@ const NODE_TAGS: Record<number, Record<string, string>> = {
   1004: { amenity: "bench" },
   1005: {
     shop: "hairdresser",
-    name: "Shear Joy Salon",
-    "contact:website": "https://shearjoy.example",
+    name: "Sample Shears Salon",
+    "contact:website": "https://sampleshears.example",
     "contact:phone": "+1 620 555 0102",
   },
-  1006: { leisure: "fitness_centre", sport: "yoga", name: "Prairie Yoga", email: "hello@prairieyoga.example" },
+  1006: { leisure: "fitness_centre", sport: "yoga", name: "Example Yoga", email: "hello@exampleyoga.example" },
   1007: { "disused:amenity": "school", name: "Old Rinker School" },
   1008: {
     craft: "plumber",
-    name: "Flint Hills Plumbing",
-    url: "https://flinthillsplumbing.example",
+    name: "Example Plumbing",
+    url: "https://exampleplumbing.example",
     "contact:mobile": "+1-620-555-0103",
   },
   1009: { amenity: "school", name: "Emporia High School", website: "https://ehs.example/" },
-  1014: { place: "farm", name: "Cottonwood Farm" },
+  1014: { place: "farm", name: "Example Farm" },
   1015: { place: "town", name: "Emporia" },
-  1016: { man_made: "works", name: "Prairie Mill" },
+  1016: { man_made: "works", name: "Example Mill" },
   1017: { man_made: "tower", name: "Water Tower" },
 };
 
@@ -100,11 +100,11 @@ describe("source domain, pure (MS17)", () => {
     const rec = (id: number) =>
       osmElementToRecord("osm_extract", "node", id, NODE_TAGS[id] as Record<string, string>, { lat: 38.4, lon: -96.2 });
     const r1005 = rec(1005);
-    expect(r1005.website).toBe("https://shearjoy.example/");
+    expect(r1005.website).toBe("https://sampleshears.example/");
     expect(r1005.phone).toBe("+16205550102");
-    expect(rec(1006).email).toBe("hello@prairieyoga.example");
+    expect(rec(1006).email).toBe("hello@exampleyoga.example");
     const r1008 = rec(1008);
-    expect(r1008.website).toBe("https://flinthillsplumbing.example/");
+    expect(r1008.website).toBe("https://exampleplumbing.example/");
     expect(r1008.phone).toBe("+16205550103");
     expect(rec(1001).verifyFlag).toBe(true);
     expect(rec(1001).chainFlag).toBe(false);
@@ -268,13 +268,13 @@ describe("source domain, pure (MS17)", () => {
       expect(validateSelector(m.sourceId, m.selector), `${m.orgTypeId}/${m.sourceId}`).toMatchObject({ ok: true });
     const cases: [SourceId, Record<string, string | number>, string, string[]][] = [
       ["osm_extract", { amenity: "school" }, "Emporia High School", ["school"]],
-      ["osm_extract", { leisure: "fitness_centre", sport: "yoga" }, "Prairie Yoga", ["fitness", "studio"]],
+      ["osm_extract", { leisure: "fitness_centre", sport: "yoga" }, "Example Yoga", ["fitness", "studio"]],
       ["osm_extract", { amenity: "fast_food", "brand:wikidata": "Q1" }, "Burger Chain", ["food_drink"]],
       ["osm_extract", { shop: "vacant" }, "Empty Store", []],
-      ["osm_extract", { shop: "hairdresser" }, "Shear Joy", ["retail", "salon_beauty"]],
+      ["osm_extract", { shop: "hairdresser" }, "Sample Shears", ["retail", "salon_beauty"]],
       ["osm_extract", { amenity: "community_centre" }, "Rotary Hall", ["civic_club", "government"]],
-      ["osm_extract", { craft: "plumber" }, "Flint Hills Plumbing", ["trades"]],
-      ["osm_extract", { place: "farm" }, "Cottonwood Farm", ["farm"]],
+      ["osm_extract", { craft: "plumber" }, "Example Plumbing", ["trades"]],
+      ["osm_extract", { place: "farm" }, "Example Farm", ["farm"]],
       ["nces_ccd", { file: "lea" }, "Emporia USD", ["school_district"]],
       [
         "irs_bmf",

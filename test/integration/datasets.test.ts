@@ -251,7 +251,7 @@ describe("MS18 datasets", () => {
     const seeded = seedRecords(t.store);
     const node = t.store.repos.records.findByKey("osm_extract", "node/1002");
     const p2 = t.pipeline.create({
-      name: "First Community Church",
+      name: "Example Community Church",
       type: "church",
       website: "https://firstchurch.example/",
     }).id;

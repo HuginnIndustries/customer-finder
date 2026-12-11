@@ -133,7 +133,7 @@ describe("MS21b MCP read tools (§8.1)", () => {
   it("records_search: text / source / type / area filters; area.resolved instead of a resolve flag", async () => {
     const { h } = await seeded();
     const church = (await h.ok("records_search", { q: "church" })).data as { items: Item[] };
-    expect(church.items.map((i) => i.name)).toEqual(["First Community Church"]);
+    expect(church.items.map((i) => i.name)).toEqual(["Example Community Church"]);
     expect(church.items[0]).toMatchObject({
       sourceId: "osm_extract",
       osm: { label: "OSM node 1002", url: "https://www.openstreetmap.org/node/1002" },

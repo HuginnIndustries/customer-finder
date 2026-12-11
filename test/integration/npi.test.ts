@@ -28,7 +28,7 @@ const CLINIC_JSON = readFileSync(
 );
 /** Live capture 2026-10-06: `?version=2.1&enumeration_type=NPI-2&city=Emporia&state=KS&taxonomy_description=Dentist&limit=200&skip=0`. */
 const LIVE_DENTIST = readFileSync(
-  path.resolve(import.meta.dirname, "../fixtures/sources/live/npi_registry/api-emporia-ks-dentist.json"),
+  path.resolve(import.meta.dirname, "../fixtures/sources/shapes/npi_registry/api-emporia-ks-dentist.json"),
   "utf8",
 );
 const RESOLVED = toResolvedLocation(nominatimFixture()[0] as Parameters<typeof toResolvedLocation>[0]);
@@ -120,14 +120,14 @@ describe("MS20c NPI Registry (spec-M46)", () => {
     expect(a.requests).toHaveLength(1); // 9 < 200: one page
     expect(out.truncated).toBe(false);
     expect(out.records).toHaveLength(9);
-    const cas = out.records.find((x) => x.sourceKey === "1053514521");
+    const cas = out.records.find((x) => x.sourceKey === "1999000000");
     expect(cas).toMatchObject({
-      name: "CAS DDS PA",
-      street: "710 COMMERCIAL ST",
+      name: "EXAMPLE DENTAL GROUP PA",
+      street: "100 EXAMPLE ST",
       city: "EMPORIA",
       state: "KS",
       postcode: "66801",
-      contactName: "REDACTED",
+      contactName: "ALEX SAMPLE",
       contactTitle: "Dentist",
       codes: { taxonomy_query: "Dentist", taxonomy_code: "1223G0001X" },
     });

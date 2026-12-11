@@ -7,7 +7,7 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: v1 feature-complete on `build/v0`, awaiting owner review** (version `1.0.0-rc.1`, not published).
+> **Status: v1 release candidate** (version `1.0.0-rc.1`, not published to npm).
 > Every spec milestone is done (MS0–MS20 and review amendments A02–A04; see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)).
 > That covers the key-free sources, contacts, outreach drafts, the CLI, the hardened local web UI and your own AI
 > provider through `@earendil-works/pi-ai` 1.0.4 (MS1 gate passed). Before a release, two manual checks remain:
@@ -16,10 +16,10 @@ optional. Everything is stored on your machine.
 
 ## Install (one line, from the repository)
 
-You need Node.js ≥ 22.19 (corepack ships with Node), git, and access to the private repository:
+You need Node.js ≥ 22.19 (corepack ships with Node) and git:
 
 ```bash
-git clone -b build/v0 https://github.com/HuginnIndustries/customer-finder.git && cd customer-finder && corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build && npm install -g .
+git clone https://github.com/HuginnIndustries/customer-finder.git && cd customer-finder && corepack pnpm@12.9.1 install --frozen-lockfile && corepack pnpm@12.9.1 build && npm install -g .
 ```
 
 The command installs the exact locked dependency tree with no install scripts and no compiler, builds `dist/`, and
@@ -203,13 +203,58 @@ Agents never see your API keys, cannot change settings, the business profile or 
 trash, restore a backup or undo an import. **Everything a tool returns is sent by your agent to its own model provider:** see
 [`docs/privacy.md`](docs/privacy.md#mcp-clients-ai-agents).
 
+## Data sources
+
+customer-finder ships no data. It downloads each source from its publisher when you ask for it, and records the
+source and vintage on every record:
+
+| Source | Publisher | Where | Licence / terms |
+|---|---|---|---|
+| OpenStreetMap extracts (per state) | Geofabrik | <https://download.geofabrik.de/north-america/us.html> | © OpenStreetMap contributors, [ODbL-1.0](https://www.openstreetmap.org/copyright) |
+| Nominatim (place lookup) | OpenStreetMap Foundation | <https://nominatim.openstreetmap.org/> | ODbL-1.0; [usage policy](https://operations.osmfoundation.org/policies/nominatim/) |
+| Overpass API (opt-in) | Overpass API operators | <https://overpass-api.de/> | ODbL-1.0; fair-use limits |
+| Public and private schools, districts (CCD, EDGE, PSS) | NCES | <https://nces.ed.gov/ccd/files.asp>, <https://nces.ed.gov/programs/edge/Geographic/SchoolLocations>, <https://nces.ed.gov/surveys/pss/pssdata.asp> | U.S. federal public data |
+| Colleges (IPEDS HD) | NCES | <https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx> | U.S. federal public data |
+| Exempt organisations (EO BMF), Form 990-N | IRS | <https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf>, <https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads> | U.S. federal public data |
+| Structures (fire, police, post offices, …) | USGS The National Map | <https://carto.nationalmap.gov/arcgis/rest/services/structures/MapServer> | U.S. federal public data |
+| Healthcare organisations (opt-in) | CMS NPPES NPI Registry | <https://npiregistry.cms.hhs.gov/api-page> | FOIA-disclosable public data ([CMS](https://www.cms.gov/medicare/regulations-guidance/administrative-simplification/data-dissemination)); hourly query limit, bulk use goes through the monthly file |
+
+The exact files and endpoints are pinned in `src/adapters/datasets/index.ts`; [`docs/privacy.md`](docs/privacy.md)
+lists every request.
+
+## Responsible use
+
+customer-finder collects publicly available information about organisations so that you can contact them. You are
+responsible for how you use it:
+
+- **Websites.** Contact finding fetches an organisation's homepage plus at most `budgets.contactPages` same-site pages
+  (default 6, max 10), up to `budgets.concurrency` (default 3) at a time, only when you start it. Requests carry an
+  identifying User-Agent (`customer-finder/<version> (+local install)`). The app does **not** read or honour
+  `robots.txt`; respect a site's terms and opt-outs yourself, and keep the budgets low.
+- **Rate limits.** Nominatim is limited to one request per second and runs only on an explicit button press.
+  Overpass and the NPI Registry are off until you opt in and acknowledge their usage policies; Overpass runs a
+  rate-limit preflight and has daily caps. The NPI Registry limits queries per hour and asks bulk users to download
+  its monthly file instead; the app sends one city and taxonomy at a time, at most 6 pages of 200, one second apart. Set `network.contact` so public OpenStreetMap services can reach you.
+- **Consent and outreach.** The app never sends e-mail; outreach stops at copy, `mailto:` or "mark sent". The laws
+  on unsolicited messages are yours to follow (for example CAN-SPAM in the US; GDPR / PECR and similar rules for
+  people in the EU and UK): identify yourself, honour opt-outs, and don't contact people who asked not to be.
+  Contacts named in public datasets (990-N officers, IPEDS chief administrators, NPI authorized officials) are
+  stored as unverified.
+- **Data licences.** OpenStreetMap data is © OpenStreetMap contributors under ODbL-1.0: keep the attribution that
+  exports add (`ATTRIBUTION.txt`), and share-alike applies if you publish a derived database. U.S. federal datasets
+  (NCES, IPEDS, IRS, USGS, CMS NPPES) are public data. CMS publishes NPPES records as FOIA-disclosable data with no
+  reuse terms, but they describe real practices and their officials: the outreach rules above apply in full. Each
+  record shows its source and vintage.
+
+Details of every request the app makes: [`docs/privacy.md`](docs/privacy.md).
+
 ## Origin
 
 A standalone port of the "Customer Finder" feature from Aimbroidery
 (`TheAmericanMaker/Aimbroidery` @ `afa2416`). The feature was mapped with a CodeCartographer
 `full-with-deep-audit` run (7/7 phases), then amended (A01: key-free data sources and an expandable type
-catalogue). The analysis workspace, with all findings, probes, research notes and evidence, lives at
-`<analysis workspace>/.codecarto/`.
+catalogue). The analysis workspace (findings, probes, evidence) is kept outside this repository; the research notes
+the spec cites are in [`docs/research/`](docs/research/).
 
 No Aimbroidery code is copied. The four v1 prompt texts appear only as test fixtures
 (`test/fixtures/prompts/v1/`, extracted byte-for-byte by the analysis probe) that prove the new template engine
@@ -229,7 +274,7 @@ reproduces them; they never ship (D025).
 | Licensing | "© OpenStreetMap contributors" (ODbL) credit and export notices; dataset publisher and vintage shown per record |
 | Scope v1 | Sources → prospects → contacts → outreach drafts (copy / `mailto:` / mark sent), pipeline, trash, CSV/JSON export. No email sending, no chat assistant, single user. Roadmap: state business registries, self-hosted SearXNG, more datasets |
 | AI | Bring your own provider via `@earendil-works/pi-ai@1.0.4` (exact pin) behind an internal `LlmClient`: Anthropic, OpenAI, OpenRouter, Groq, xAI, Mistral, DeepSeek or any OpenAI-compatible endpoint (local models included); Gemini via OpenRouter |
-| Repository | `HuginnIndustries/customer-finder` (private) |
+| Repository | `HuginnIndustries/customer-finder` |
 
 ## Repository contents
 
@@ -248,7 +293,8 @@ reproduces them; they never ship (D025).
 | `src/adapters/sqlite/migrations/0001_init.sql` | Final schema incl. source registry, type → source mappings, import runs, source records with FTS5 + R*Tree; verified by a 132-case probe (`test/fixtures/probes/probe.py`, runs in place against this file) |
 | `test/fixtures/prompts/` | v1 oracle texts (`v1/`), v1 prompt templates, shipped templates (incl. `suggest_types@1`), golden renders and v1→v2 diffs |
 | `test/fixtures/probes/spec-toolchain/` | pnpm 12.9.1 install probe behind the build-script policy (`allowBuilds`) of the spec |
-| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/` |
+| `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/`. `shapes/` reproduces the layouts measured against the live sources, with invented values (`shapes/README.md`) |
+| `scripts/live-capture/` | Opt-in check of the parsers against your own local download of the real datasets (git-ignored output; never committed) |
 
 ## License
 

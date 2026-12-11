@@ -8,8 +8,11 @@ there first.
 ## Reporting a vulnerability
 
 Report vulnerabilities privately. Do **not** open a public issue. Use GitHub's private vulnerability reporting
-(**Security → Report a vulnerability**) on `HuginnIndustries/customer-finder`, or e-mail the maintainers at the
-address in the repository profile. Please include:
+(**Security → Report a vulnerability**) on
+[`HuginnIndustries/customer-finder`](https://github.com/HuginnIndustries/customer-finder/security/advisories/new).
+This is the only reporting channel.
+
+Please include:
 
 - the version (`customer-finder --version`), the OS and the Node.js version;
 - the steps to reproduce, and what you expected instead;

@@ -4,3 +4,6 @@ coverage/
 *.db
 *.db-*
 .env
+
+# Local captures of the real public datasets (scripts/live-capture/): never commit
+test/fixtures/sources/live-capture/

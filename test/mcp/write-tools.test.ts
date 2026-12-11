@@ -193,7 +193,7 @@ describe("MS21c MCP local write tools (§8.2)", () => {
     );
     // the source / legal name stays on the record link; records_search still finds the record behind the prospect
     expect((after.records as Item[])[0]).toMatchObject({ sourceKey: "node/1002" });
-    const rec = (await e.h.ok("records_search", { q: "First Community Church" })).data.items as Item[];
+    const rec = (await e.h.ok("records_search", { q: "Example Community Church" })).data.items as Item[];
     expect(rec[0]?.linkedProspectId).toBe(e.ids.osm);
     // OSM-backed: the result carries the ODbL attribution
     expect((r.sc.attribution as Item[]).map((a) => a.source)).toEqual(["osm_extract"]);
@@ -413,7 +413,9 @@ describe("MS21c MCP local write tools (§8.2)", () => {
     const schools = (await e.h.ok("records_search", { typeIds: ["school"], limit: 200 })).data.items as Item[];
     const free = schools.filter((s) => s.linkedProspectId === null);
     expect(free.length).toBeGreaterThan(1);
-    const church = ((await e.h.ok("records_search", { q: "First Community Church" })).data.items as Item[])[0] as Item;
+    const church = (
+      (await e.h.ok("records_search", { q: "Example Community Church" })).data.items as Item[]
+    )[0] as Item;
     const { r, results } = await e.batch("records_promote", { recordIds: [free[0]?.id, church.id, 999_999] });
     expect(results[0]?.value).toEqual({ recordId: free[0]?.id, prospectId: expect.any(Number) });
     expect(results[1]?.error).toMatchObject({ kind: "duplicate", details: { existingId: e.ids.osm } });

@@ -614,7 +614,7 @@ describe("A05 review R9: attribution where record-backed values appear (T-MCP-11
     const file = path.join(h.base, "match.csv");
     writeFileSync(
       file,
-      "name,website\nFirst Community Church,https://firstchurch.example/\nNew Place,https://new.example/\n",
+      "name,website\nExample Community Church,https://firstchurch.example/\nNew Place,https://new.example/\n",
     );
     const dry = await h.ok("csv_import", { path: file });
     expect(dry.data.matches).toEqual([expect.objectContaining({ prospectId: ids.osm, by: "website" })]);

@@ -177,7 +177,7 @@ describe("MS20a OSM offline extract", () => {
     const r = await importRegion(s);
     expect(r.report.status, JSON.stringify(r.report)).toBe("succeeded");
     expect(runOf(s.t)).toMatchObject({ vintage: "2026-10-04T20:20:21Z", dataTimestamp: "2026-10-04T20:20:21Z" });
-    const view = s.t.sources.browse({ q: "Prairie Yoga" })[0];
+    const view = s.t.sources.browse({ q: "Example Yoga" })[0];
     expect(view?.statement.text).toContain("OpenStreetMap contributors (extract by Geofabrik)");
     expect(view?.statement.text).toContain("ODbL-1.0");
     expect(view?.statement.text).toContain("2026-10-04T20:20:21Z");
@@ -267,7 +267,7 @@ describe("MS20a OSM offline extract", () => {
     servePbf(s.host, KANSAS, PBF);
     expect((await importRegion(s)).report.status).toBe("succeeded");
     const node = s.t.store.repos.records.findByKey("osm_extract", "node/1002");
-    const pid = s.t.pipeline.create({ name: "First Community Church", type: "church" }).id;
+    const pid = s.t.pipeline.create({ name: "Example Community Church", type: "church" }).id;
     s.t.store.repos.prospects.linkRecords(pid, [{ recordId: node?.id ?? -1, role: "primary" }], s.t.c.clock.nowIso());
     servePbf(s.host, KANSAS, PBF_NO1002, { lastModified: "Mon, 05 Oct 2026 21:00:00 GMT" });
     const r = await importRegion(s);
@@ -278,7 +278,7 @@ describe("MS20a OSM offline extract", () => {
       "node/1002",
     );
     expect(s.t.store.repos.prospects.recordsOf(pid).map((l) => l.sourceKey)).toEqual(["node/1002"]);
-    expect(s.t.store.repos.prospects.get(pid)?.name).toBe("First Community Church");
+    expect(s.t.store.repos.prospects.get(pid)?.name).toBe("Example Community Church");
     // the same file again: up to date by Last-Modified, no GET, no new run
     const runs = s.t.store.repos.importRuns.list({ sourceId: "osm_extract", limit: 10 }).length;
     const gets = s.host.count("GET");

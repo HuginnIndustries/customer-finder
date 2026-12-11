@@ -174,7 +174,7 @@ describe("MS21b MCP server process (dist/mcp/main.js)", () => {
       "Pat Baker",
       "pat@bakery.example",
       "Acme Signs",
-      "First Community Church",
+      "Example Community Church",
       "Sam Agent",
       "CSV Org",
       MCP_SECRET,

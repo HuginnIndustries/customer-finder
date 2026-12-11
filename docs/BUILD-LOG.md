@@ -1191,8 +1191,9 @@ The first live end-to-end run of the built CLI (`dist/cli/main.js`) against the 
 in a throw-away data directory (`CUSTOMER_FINDER_HOME=$TMPDIR/cf-live`, `secret backend file`, `network.contact` set),
 sequential, one download per artefact (plus one capture download each for the fixtures). No paid search API was called
 (no keys). Overpass and NPI were opted in for one tiny query each and switched off again. Tests still never touch the
-network: the captures are trimmed into `test/fixtures/sources/live/` (README there: URLs, date, trimming) and replayed
-offline.
+network: the captures were trimmed into `test/fixtures/sources/live/` and replayed offline. *(Public-release prep,
+D083: those captures were replaced by synthetic files with the same layouts in `test/fixtures/sources/shapes/`;
+`scripts/live-capture/` re-checks the real files locally, opt-in.)*
 
 | Source | Before fix: rows in / upserted / rejected | After fix | Time | Issue → fix |
 |---|---|---|---|---|

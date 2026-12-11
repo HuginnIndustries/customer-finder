@@ -20,7 +20,7 @@ date_utc: 2026-10-06
 | Field | Value |
 |---|---|
 | **Project name** | `customer-finder` (repository and npm package name; D028) |
-| **Repository** | `github.com/HuginnIndustries/customer-finder` (private; D040, supersedes the location part of D028); local clone `<local clone>`; pushes only with the user's approval |
+| **Repository** | `github.com/HuginnIndustries/customer-finder` (D040, supersedes the location part of D028); pushes only with the user's approval |
 | **CLI command** | `customer-finder` (subcommands in §CLI command surface; `customer-finder serve` starts the local web app) |
 | **Primary language / runtime** | TypeScript (ES2023 target, ESM only) on **Node.js ≥ 22.19.0** (`engines.node: ">=22.19.0"`, floor set by pi-ai 1.0.4 and undici 8.11.2); development pin `.nvmrc` = `24.21.0` (Node 24 LTS "Krypton", 2026-09-07); CI matrix 22.19.0 + 24.21.0 |
 | **Form factor** | **FF:B** local web app: one Node process, HTTP server bound to `127.0.0.1` only, browser UI; **FF:C** CLI built first as the test shell (D024) |
@@ -72,8 +72,8 @@ templates over a business profile, v1 text reproducible byte-for-byte as a test 
 provider normalisation mapping, the official-site scorer, the contact-page strategy and the pipeline data model.
 The 63 recorded defects (bundle §Defect Synthesis) are designed out and each "fix before porting" / "port
 differently" row is a named test (§Defect traceability). As shipped, the Aimbroidery feature is non-functional for
-every BYO provider (missing `apiKey`, *observed fact*, mechanical 1.1, spike arch-OQ1) and its fetch gate is
-bypassable (*observed fact*, sem-4.1); neither may survive into this build.
+every BYO provider (missing `apiKey`, *observed fact*, mechanical 1.1, spike arch-OQ1) and its URL guard
+falls short of §FetchGate (*observed fact*, sem-4.1); neither may survive into this build.
 
 ## Spec Conventions
 
@@ -204,20 +204,20 @@ A01 version re-read with `npm view` on 2026-10-06 and installed + executed by th
 
 | Dependency | Committed Choice | Rationale | Stance (vs source) |
 |---|---|---|---|
-| Runtime | Node.js ≥ 22.19.0; `.nvmrc` 24.21.0 | pi-ai 1.0.4 and undici 8.11.2 both declare `>=22.19.0` (*observed fact*); Node 24 is the current LTS line for development; CI proves the floor | replace (Tauri/webview) |
+| Runtime | Node.js ≥ 22.19.0; `.nvmrc` 24.21.0 | pi-ai 1.0.4 and undici 8.11.2 (now 8.14.1, D083) both declare `>=22.19.0` (*observed fact*); Node 24 is the current LTS line for development; CI proves the floor | replace (Tauri/webview) |
 | LLM library | `@earendil-works/pi-ai` **1.0.4** via `createModels()` + `createProvider()` (not `/compat`), behind `LlmClient` | D029/D019. The stable API exposes an app-owned `CredentialStore` and an `AuthContext` whose `env()`/`fileExists()` the app supplies (*observed fact*, `dist/models.d.ts:200-247`, `dist/auth/types.d.ts:57-93`), so ambient env/AWS/ADC credentials can be locked out; `resolve.d.ts` documents "a stored credential owns the provider: ambient/env is consulted only when nothing is stored". Runtime semantics are **not yet executed** → MS1 gate | wrap (replaces `@mariozechner/pi-ai ^0.73.1`, deprecated) |
-| HTTP client | `undici` **8.11.2** | `Agent({connect:{lookup}})` gives DNS-pinned connects for the fetch gate; `MockAgent` intercepts the fixed provider hosts in tests without network; `maxRedirections: 0` | replace (reqwest via Tauri commands) |
-| HTTP server | `hono` **4.13.13** + `@hono/node-server` **2.1.3** | Small, zero-dependency, Web-standard `Request/Response`, built-in SSE helper and middleware composition for the port-H3 checks; MIT. Fastify was rejected as heavier than needed for ~40 local routes; raw `node:http` would re-implement routing/body limits | new (FF:B) |
+| HTTP client | `undici` **8.14.1** (was 8.11.2; security bump D083) | `Agent({connect:{lookup}})` gives DNS-pinned connects for the fetch gate; `MockAgent` intercepts the fixed provider hosts in tests without network; `maxRedirections: 0` | replace (reqwest via Tauri commands) |
+| HTTP server | `hono` **4.13.24** + `@hono/node-server` **2.1.11** (D083) | Small, zero-dependency, Web-standard `Request/Response`, built-in SSE helper and middleware composition for the port-H3 checks; MIT. Fastify was rejected as heavier than needed for ~40 local routes; raw `node:http` would re-implement routing/body limits | new (FF:B) |
 | SQLite driver | `better-sqlite3` **13.0.3** (+ `@types/better-sqlite3` **9.6.0**, dev — typed for the 9.x API; any newer method we call gets a local augmentation in `src/adapters/sqlite/better-sqlite3.d.ts`, review F28) | Synchronous transactions (`db.transaction`) match the "one transaction per batch" rule; online `db.backup()`; the 13.0.3 tarball **ships N-API prebuilds for 8 targets and declares no install script** (*observed fact*, `npm pack`: `gypfile:false`, `prebuilds/**`), so `pnpm install`/`npx` need no compiler for it (the build-script approvals the full tree does need are in the Build-script policy row [revised per A01 review F02]). `node:sqlite` rejected for now: on Node 22 it still prints `ExperimentalWarning` (*observed fact*, Node 22.22.3, porting evidence §3) and our floor is 22.19; swappable later behind `Store` | replace (tauri-plugin-sql) |
 | Secret storage | `@napi-rs/keyring` **2.1.0** (macOS Keychain, Windows Credential Manager, Secret Service); explicit-opt-in `0600` JSON file fallback | Prebuilt per-platform optional dependencies, no install script (*observed fact*, `npm view … optionalDependencies`); `keytar` upstream archived (*external claim*, bundle). Passphrase-encrypted file rejected for v1: it needs a prompt on every launch of a local web app and adds no protection against same-user malware beyond file permissions; the `0600` file is disclosed as plaintext-at-rest and must be chosen explicitly (spec-R021) | replace (credentialVault + plaintext `web_search_api_key`, M6.1) |
-| Schema validation | `zod` **4.6.5** | One schema per provider response, per prompt output, per API body, per config version; rewritten, not copied from v3 (port-H7) | replace (zod ^3.23.8, permissive passthrough) |
+| Schema validation | `zod` **4.6.7** (D083) | One schema per provider response, per prompt output, per API body, per config version; rewritten, not copied from v3 (port-H7) | replace (zod ^3.23.8, permissive passthrough) |
 | HTML parsing | `htmlparser2` **12.0.0** | Streaming tokenizer callbacks (no DOM build), linear time; used in a worker with byte cap + time budget (R-SEM-05) | replace (regex extraction, sem-3.2) |
 | IP classification | `ipaddr.js` **2.5.0** | Range tables for IPv4/IPv6 incl. IPv4-mapped; tested by the P6 table (T-DOM-12, T-GATE-01) | replace (`host_str()` bracket bug, H3) |
 | Web UI | `preact` **10.29.8** (dev; bundled), `@preact/preset-vite` **2.10.6** + `@babel/core` **7.29.7** (dev; preset peer is `7.x`), `vite` **8.3.2** (dev) | Small runtime (bundled into static assets, so zero runtime deps), familiar JSX, escapes text by default (spec-R170). Preact 11.0.0 is brand new; 10.x chosen for maturity | replace (React 19 + Tailwind in host) |
 | Build-script policy (review F02) | `pnpm-workspace.yaml`: `allowBuilds: { "@google/genai": false, protobufjs: false, fsevents: false }`; no package is approved (`true`) | *observed fact* (`.codecarto/scratch/probes/spec-toolchain/`, pnpm 12.9.1 installing exactly these pins): the full tree has three dependency lifecycle scripts — `protobufjs@7.6.6` `postinstall` (only prints a version-scheme warning) and `@google/genai@2.21.0` `preinstall` (`echo 'preinstall: no-op'`), both pulled in by pi-ai, plus `fsevents@2.3.3` `install: node-gyp rebuild` (macOS-only optional dev dependency that ships a prebuilt `fsevents.node`). Without the map `pnpm install --frozen-lockfile` fails with `ERR_PNPM_IGNORED_BUILDS` (pnpm ≥ 11 blocks unreviewed build scripts); with it the install succeeds and `pnpm ignored-builds` lists the three as explicitly denied. All three are **denied**: none produces anything we use, and denying keeps "no lifecycle script runs" true under pnpm. pnpm 12 also enforces a default `minimumReleaseAge` (*observed*: 24 h): pins younger than that are rejected until they age; the repo commits **no** age override | new |
 | Lint / format | `@biomejs/biome` **2.5.15** | One fast tool for lint + format; rule set includes a ban on `dangerouslySetInnerHTML` | new |
 | Type checking / build | `typescript` **7.0.2** (`tsc -p tsconfig.build.json` emits `dist/`) | Current `latest`; if MS0 finds an emit regression, fall back to the newest 6.x and record a DECISIONS.md entry (spec-SP7) | new |
-| Tests | `vitest` **5.0.3**, `happy-dom` **20.14.5** (web component tests), `@types/node` **22.20.5** | User preference (vitest); `@types/node` 22 matches the runtime floor so newer-Node APIs fail typecheck | new |
+| Tests | `vitest` **5.0.3**, `happy-dom` **21.0.4** (D083) (web component tests), `@types/node` **22.20.5** | User preference (vitest); `@types/node` 22 matches the runtime floor so newer-Node APIs fail typecheck | new |
 | CLI parsing | `node:util.parseArgs` | Zero dependency | new |
 | Logging | own JSONL writer (M19) | Rotation 5 × 5 MB; redaction always on | replace (debugLog ring buffer) |
 | OSM PBF parser (A01) | `osm-pbf-parser-node` **1.1.4** (MIT; ESM; one dependency `pbf ^3.2.1`, resolved to 3.3.0 in the lockfile; no install script) | Pure JS streaming parser recommended by [osm §5.2] and benchmarked there (Kansas 116 MB: 19.3 s, 355 MB RSS); *observed fact* (spec-sources probe): it parses the synthetic fixture correctly and **throws an uncaught exception from `_transform` on non-zlib blobs**, hence the worker-thread rule (spec-R225). Last publish 2024-06-04, single maintainer (PH19); `@osmix/pbf` 0.0.10 is watched as a successor; native `osmium` rejected (C++ addon) | new |
@@ -3132,7 +3132,7 @@ runtime** until spec-PP3 (sem-OQ1).
 | M2.2 search test ignores `ok:false` | T-SET-02 | M2.7 UI handlers stuck | T-WEB-06, T-SRV-11 |
 | M2.3 byte-index panic | T-DOM-03, T-CONT-11 | M2.8 contact delete FK | T-CONT-09 |
 | M1.6 unvalidated JSON | T-DEC-01..03, T-DISC-09 | M6.2 Google without cx | T-SET-03 |
-| M1.7 URL throw aborts scoring | T-DOM-06 | sem-4.1 SSRF gate bypass | T-GATE-01..06 |
+| M1.7 URL throw aborts scoring | T-DOM-06 | sem-4.1 URL-guard gaps | T-GATE-01..06 |
 | M1.8 prefix same-origin | T-DOM-02, T-CONT-06 | sem-5.1 AI test certifies unusable config | T-SET-07, T-LLM-11 |
 | M1.9 feed sniff on markdown | T-DOM-07 | sem-3.2 quadratic extraction | T-DOM-10, T-OPS-04 |
 | M1.10 modal reopen / trashed lookups | T-TRASH-01, T-WEB-03, T-CONT-15 | sem-3.3 caps after buffering | T-GATE-07, T-SRCH-11 |
@@ -3142,7 +3142,7 @@ runtime** until spec-PP3 (sem-OQ1).
 | LG8 (sem-3.5, sem-3.8) ownership, stale lookups | T-CONT-14, T-WEB-03 | sem-4.8 untrusted URL opening | T-WEB-02 |
 | sem-5.8 draft without contact | T-OUT-01 | sem-5.9 contact prompt fields without schema | T-PRM-06 (D-P2.3/2.4 hunks), T-CONT-17 |
 
-**Port differently → named tests:** M6.1 plaintext search key → T-SEC-02, T-SEC-05; M6.3 Crawl4AI endpoint →
+**Port differently → named tests:** M6.1 search-key storage → T-SEC-02, T-SEC-05; M6.3 Crawl4AI endpoint →
 T-SET-06 (postponed; v2 T-C4A-*); sem-3.1 unbounded fan-out → T-DISC-13, T-DISC-14; sem-4.2 keys in errors →
 T-DOM-11, T-SEC-07; sem-4.3 untrusted prompts / auto-fetch → T-PRM-09, T-DISC-19, T-CONT-10; sem-4.5 location leak →
 T-LOC-01, T-LOC-09; sem-5.3 remove neither restores nor deletes → T-TRASH-01..04; sem-5.4 preview spends (assistant

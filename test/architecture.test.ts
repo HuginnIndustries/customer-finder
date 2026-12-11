@@ -38,15 +38,15 @@ function sourceFiles(): SourceFile[] {
   return [...walk("src", [".ts", ".tsx"]), ...walk("web", [".ts", ".tsx"])].map((p) => ({ path: p, source: read(p) }));
 }
 
-/** Locked Stack runtime dependencies (spec §Locked Stack: 12, + the MCP SDK server of A05 D050 = 13). */
+/** Locked Stack runtime dependencies (spec §Locked Stack: 12, + the MCP SDK server of A05 D050 = 13; security bumps D083). */
 const LOCKED_RUNTIME: Record<string, string> = {
   "@earendil-works/pi-ai": "1.0.4",
-  undici: "8.11.2",
-  hono: "4.13.13",
-  "@hono/node-server": "2.1.3",
+  undici: "8.14.1",
+  hono: "4.13.24",
+  "@hono/node-server": "2.1.11",
   "better-sqlite3": "13.0.3",
   "@napi-rs/keyring": "2.1.0",
-  zod: "4.6.5",
+  zod: "4.6.7",
   htmlparser2: "12.0.0",
   "ipaddr.js": "2.5.0",
   "osm-pbf-parser-node": "1.1.4",

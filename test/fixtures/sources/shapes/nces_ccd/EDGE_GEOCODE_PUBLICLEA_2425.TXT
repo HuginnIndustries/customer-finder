@@ -1,0 +1,4 @@
+0199901|Sample City|01|100 Example Ave|Albertville|AL|35950|01|01095|Marshall County|34.280853|-86.224960|10700|Albertville, AL|2|290|Huntsville-Decatur-Albertville, AL-TN|0104|01026|01009|2024-2025|32|0|0|0|0|0|0|0|100|0|0|0|0
+2099902|Example Special Ed. Cooperative|20|110 Example Ave|Emporia|KS|66801|20|20111|Lyon County|38.408076|-96.201017|21380|Emporia, KS|2|N|N|2002|20060|20017|2024-2025|33|-2|-2|-2|-2|-2|-2|-2|-2|-2|-2|-2|-2
+2099901|Example|20|120 Example Ave|Emporia|KS|66801|20|20111|Lyon County|38.410076|-96.199017|21380|Emporia, KS|2|N|N|2002|20060|20017|2024-2025|33|0|0|0|0|0|0|0|0|100|0|0|0
+5399901|"Example | Quoted Pipe Elementary"|53|130 Example Ave|Seattle|WA|98118|53|53033|King County|47.536129|-122.282904|42660|Seattle-Tacoma-Bellevue, WA|1|500|Seattle-Tacoma, WA|5309|53037|53037|2024-2025|11|100|0|0|0|0|0|0|0|0|0|0|0

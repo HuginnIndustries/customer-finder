@@ -15,7 +15,7 @@
   "bytes": 54,
   "layout": "as measured by research",
   "note": "tab-separated",
-  "sha256": "791f5fb90e238275f4cff799f922191a90133113f040d4cf3eb6e046fd768387"
+  "sha256": "a18597d2b50f494ef4f9cb27705c9eb826a24f1568aba2ef8580af1e62721789"
  },
  "datasets/ipeds_hd/hd2025_sample.csv": {
   "bytes": 507,
@@ -30,10 +30,10 @@
   "sha256": "4634f89f2e39d323ce50fbfba505701c222a5aa22e9206c537cc92cfca5e0834"
  },
  "datasets/irs_bmf/eo_ks_sample.csv": {
-  "bytes": 1128,
+  "bytes": 1130,
   "layout": "as measured by research",
   "note": "IRS EO BMF per-state CSV sample (28 measured columns)",
-  "sha256": "803092fe7e94deb685c5eb25f6b36a672d4a656962358e093942239cb9caf36b"
+  "sha256": "41db7fdb7679ae9864f7649016676ee10aff79acf0244a242006a9dd5492794a"
  },
  "datasets/nces_ccd/EDGE_GEOCODE_PUBLICSCH_drift.TXT": {
   "bytes": 166,
@@ -90,16 +90,16 @@
   "sha256": "6dd14136f596b9cd372a6bbcc8aac213dedb4be8cc2cdc43c4195c7004d9fd60"
  },
  "osm/emporia-synthetic.osm.pbf": {
-  "bytes": 1413,
+  "bytes": 1394,
   "layout": "as measured by research",
   "note": "17 nodes, 3 ways, 1 relation; header replication timestamp 2026-10-04T20:20:21Z",
-  "sha256": "957f93bb943094b435ec60e9d79da0e757352f070eb38d8ee1126e37d3f72541"
+  "sha256": "ac2ff8575c6614331ee208e00f0d9352302b70c486f7a095fe591327ed26be33"
  },
  "osm/raw-blob.osm.pbf": {
   "bytes": 1235,
   "layout": "as measured by research",
   "note": "OSMData blob stored raw (uncompressed) - the pinned parser inflates zlib_data only",
-  "sha256": "431187d7421baaadcc76c3a8851316ce2fa33d4bec6e42617ef6a40745afa2cb"
+  "sha256": "48cb63652e0bb1213113f81b021c986bff856e808a74b17ff6bb7079c912cd4b"
  },
  "overpass/interpreter-200.json": {
   "bytes": 983,

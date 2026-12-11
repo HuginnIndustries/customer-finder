@@ -1,0 +1,645 @@
+{
+  "selectionGroupModels": [
+    {
+      "fiscal": false,
+      "level": "District",
+      "schoolYear": "2025 - 2026",
+      "titleGroups": [
+        {
+          "fiscal": false,
+          "level": "District",
+          "schoolYear": "2025 - 2026",
+          "title": "Local Education Agency (School District) Universe Survey Data",
+          "versionOrder": 0,
+          "archiveURL": "",
+          "elementGroups": [
+            {
+              "fiscal": false,
+              "level": "District",
+              "schoolYear": "2025 - 2026",
+              "title": "Local Education Agency (School District) Universe Survey Data",
+              "versionId": 52,
+              "elementType": "Data File",
+              "versionOrder": 0,
+              "componentOrder": 0,
+              "componentGroups": [
+                {
+                  "fiscal": false,
+                  "level": "District",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Directory",
+                  "title": "Local Education Agency (School District) Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Data File",
+                  "componentOrder": 1,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6458,
+                      "level": "District",
+                      "elementType": "Data File",
+                      "fileURL": "https://nces.ed.gov/ccd/data/zip/ccd_lea_029_2526_w_0a_050626.zip",
+                      "archiveURL": null,
+                      "description": "Flat and Sas Files (26 MB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Local Education Agency (School District) Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Directory",
+                      "componentOrder": 1,
+                      "size": "26 MB"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "fiscal": false,
+              "level": "District",
+              "schoolYear": "2025 - 2026",
+              "title": "Local Education Agency (School District) Universe Survey Data",
+              "versionId": 52,
+              "elementType": "Documentation",
+              "versionOrder": 0,
+              "componentOrder": 0,
+              "componentGroups": [
+                {
+                  "fiscal": false,
+                  "level": "District",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Directory",
+                  "title": "Local Education Agency (School District) Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Documentation",
+                  "componentOrder": 1,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6459,
+                      "level": "District",
+                      "elementType": "Documentation",
+                      "fileURL": "https://nces.ed.gov/ccd/xls/SY_2025-26_LEA_Directory_Companion_2026-022.xlsx",
+                      "archiveURL": null,
+                      "description": "Companion File (75 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Local Education Agency (School District) Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Directory",
+                      "componentOrder": 1,
+                      "size": "75 KB"
+                    }
+                  ]
+                },
+                {
+                  "fiscal": false,
+                  "level": "District",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Online Documentation",
+                  "title": "Local Education Agency (School District) Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Documentation",
+                  "componentOrder": 99,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6460,
+                      "level": "District",
+                      "elementType": "Documentation",
+                      "fileURL": "https://nces.ed.gov/ccd/doc/SY_2025-26_Preliminary_Data_Release_CCD_Nonfiscal_Release_Notes.docx",
+                      "archiveURL": null,
+                      "description": "Release Notes (56 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Local Education Agency (School District) Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Online Documentation",
+                      "componentOrder": 99,
+                      "size": "56 KB"
+                    },
+                    {
+                      "fileId": 6461,
+                      "level": "District",
+                      "elementType": "Documentation",
+                      "fileURL": "https://nces.ed.gov/ccd/xls/SY_2025-26_0a_Preliminary_Directory_Data_Notes.xlsx",
+                      "archiveURL": null,
+                      "description": "State Data Notes (99 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Local Education Agency (School District) Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Online Documentation",
+                      "componentOrder": 99,
+                      "size": "99 KB"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "fiscal": false,
+              "level": "District",
+              "schoolYear": "2025 - 2026",
+              "title": "Local Education Agency (School District) Universe Survey Data",
+              "versionId": 52,
+              "elementType": "Program File",
+              "versionOrder": 0,
+              "componentOrder": 0,
+              "componentGroups": [
+                {
+                  "fiscal": false,
+                  "level": "District",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Directory",
+                  "title": "Local Education Agency (School District) Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Program File",
+                  "componentOrder": 1,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6462,
+                      "level": "District",
+                      "elementType": "Program File",
+                      "fileURL": "https://nces.ed.gov/ccd/data/txt/Code_to_create_LEA_Directory_File_2025-26_0a.txt",
+                      "archiveURL": null,
+                      "description": "SPSS Read Program (9 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Local Education Agency (School District) Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Directory",
+                      "componentOrder": 1,
+                      "size": "9 KB"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "fiscal": false,
+      "level": "School",
+      "schoolYear": "2025 - 2026",
+      "titleGroups": [
+        {
+          "fiscal": false,
+          "level": "School",
+          "schoolYear": "2025 - 2026",
+          "title": "Public Elementary/Secondary School Universe Survey Data",
+          "versionOrder": 0,
+          "archiveURL": "",
+          "elementGroups": [
+            {
+              "fiscal": false,
+              "level": "School",
+              "schoolYear": "2025 - 2026",
+              "title": "Public Elementary/Secondary School Universe Survey Data",
+              "versionId": 52,
+              "elementType": "Data File",
+              "versionOrder": 0,
+              "componentOrder": 0,
+              "componentGroups": [
+                {
+                  "fiscal": false,
+                  "level": "School",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Directory",
+                  "title": "Public Elementary/Secondary School Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Data File",
+                  "componentOrder": 1,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6463,
+                      "level": "School",
+                      "elementType": "Data File",
+                      "fileURL": "https://nces.ed.gov/ccd/data/zip/ccd_sch_029_2526_w_0a_050626.zip",
+                      "archiveURL": null,
+                      "description": "Flat and Sas Files (12.4 MB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Public Elementary/Secondary School Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Directory",
+                      "componentOrder": 1,
+                      "size": "12.4 MB"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "fiscal": false,
+              "level": "School",
+              "schoolYear": "2025 - 2026",
+              "title": "Public Elementary/Secondary School Universe Survey Data",
+              "versionId": 52,
+              "elementType": "Documentation",
+              "versionOrder": 0,
+              "componentOrder": 0,
+              "componentGroups": [
+                {
+                  "fiscal": false,
+                  "level": "School",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Directory",
+                  "title": "Public Elementary/Secondary School Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Documentation",
+                  "componentOrder": 1,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6464,
+                      "level": "School",
+                      "elementType": "Documentation",
+                      "fileURL": "https://nces.ed.gov/ccd/xls/SY_2025-26_School_Directory_Companion_2026-022.xlsx",
+                      "archiveURL": null,
+                      "description": "Companion File (73 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Public Elementary/Secondary School Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Directory",
+                      "componentOrder": 1,
+                      "size": "73 KB"
+                    }
+                  ]
+                },
+                {
+                  "fiscal": false,
+                  "level": "School",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Online Documentation",
+                  "title": "Public Elementary/Secondary School Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Documentation",
+                  "componentOrder": 99,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6465,
+                      "level": "School",
+                      "elementType": "Documentation",
+                      "fileURL": "https://nces.ed.gov/ccd/doc/SY_2025-26_Preliminary_Data_Release_CCD_Nonfiscal_Release_Notes.docx",
+                      "archiveURL": null,
+                      "description": "Release Notes (56 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Public Elementary/Secondary School Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Online Documentation",
+                      "componentOrder": 99,
+                      "size": "56 KB"
+                    },
+                    {
+                      "fileId": 6466,
+                      "level": "School",
+                      "elementType": "Documentation",
+                      "fileURL": "https://nces.ed.gov/ccd/xls/SY_2025-26_0a_Preliminary_Directory_Data_Notes.xlsx",
+                      "archiveURL": null,
+                      "description": "State Data Notes (99 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Public Elementary/Secondary School Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Online Documentation",
+                      "componentOrder": 99,
+                      "size": "99 KB"
+                    }
+                  ]
+                }
+              ]
+            },
+            {
+              "fiscal": false,
+              "level": "School",
+              "schoolYear": "2025 - 2026",
+              "title": "Public Elementary/Secondary School Universe Survey Data",
+              "versionId": 52,
+              "elementType": "Program File",
+              "versionOrder": 0,
+              "componentOrder": 0,
+              "componentGroups": [
+                {
+                  "fiscal": false,
+                  "level": "School",
+                  "schoolYear": "2025 - 2026",
+                  "component": "Directory",
+                  "title": "Public Elementary/Secondary School Universe Survey Data",
+                  "versionId": 52,
+                  "elementType": "Program File",
+                  "componentOrder": 1,
+                  "versionOrder": 0,
+                  "files": [
+                    {
+                      "fileId": 6467,
+                      "level": "School",
+                      "elementType": "Program File",
+                      "fileURL": "https://nces.ed.gov/ccd/data/txt/Code_to_create_SCH_Directory_File_2025-26_0a.txt",
+                      "archiveURL": null,
+                      "description": "SPSS Read Program (10 KB)",
+                      "order": 0,
+                      "fiscal": false,
+                      "schoolYear": "2025 - 2026",
+                      "title": "Public Elementary/Secondary School Universe Survey Data",
+                      "version": null,
+                      "versionId": 52,
+                      "versionOrder": 0,
+                      "component": "Directory",
+                      "componentOrder": 1,
+                      "size": "10 KB"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "lookupLists": {
+    "schoolYears": [
+      {
+        "schoolYearShort": null,
+        "id": 0,
+        "name": "Select a Year",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2025",
+        "id": 40,
+        "name": "2025 - 2026",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2024",
+        "id": 39,
+        "name": "2024 - 2025",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2023",
+        "id": 38,
+        "name": "2023 - 2024",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2022",
+        "id": 37,
+        "name": "2022 - 2023",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2021",
+        "id": 36,
+        "name": "2021 - 2022",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2020",
+        "id": 35,
+        "name": "2020 - 2021",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2019",
+        "id": 34,
+        "name": "2019 - 2020",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2018",
+        "id": 33,
+        "name": "2018 - 2019",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2017",
+        "id": 32,
+        "name": "2017 - 2018",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2016",
+        "id": 31,
+        "name": "2016 - 2017",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2015",
+        "id": 30,
+        "name": "2015 - 2016",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2014",
+        "id": 29,
+        "name": "2014 - 2015",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2013",
+        "id": 28,
+        "name": "2013 - 2014",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2012",
+        "id": 27,
+        "name": "2012 - 2013",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2011",
+        "id": 26,
+        "name": "2011 - 2012",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2010",
+        "id": 25,
+        "name": "2010 - 2011",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2009",
+        "id": 24,
+        "name": "2009 - 2010",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2008",
+        "id": 23,
+        "name": "2008 - 2009",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2007",
+        "id": 22,
+        "name": "2007 - 2008",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2006",
+        "id": 21,
+        "name": "2006 - 2007",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2005",
+        "id": 20,
+        "name": "2005 - 2006",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2004",
+        "id": 19,
+        "name": "2004 - 2005",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2003",
+        "id": 18,
+        "name": "2003 - 2004",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2002",
+        "id": 17,
+        "name": "2002 - 2003",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2001",
+        "id": 16,
+        "name": "2001 - 2002",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "2000",
+        "id": 15,
+        "name": "2000 - 2001",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1999",
+        "id": 14,
+        "name": "1999 - 2000",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1998",
+        "id": 13,
+        "name": "1998 - 1999",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1997",
+        "id": 12,
+        "name": "1997 - 1998",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1996",
+        "id": 11,
+        "name": "1996 - 1997",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1995",
+        "id": 10,
+        "name": "1995 - 1996",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1994",
+        "id": 9,
+        "name": "1994 - 1995",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1993",
+        "id": 8,
+        "name": "1993 - 1994",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1992",
+        "id": 7,
+        "name": "1992 - 1993",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1991",
+        "id": 6,
+        "name": "1991 - 1992",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1990",
+        "id": 5,
+        "name": "1990 - 1991",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1989",
+        "id": 4,
+        "name": "1989 - 1990",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1988",
+        "id": 3,
+        "name": "1988 - 1989",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1987",
+        "id": 2,
+        "name": "1987 - 1988",
+        "sortOrder": 0
+      },
+      {
+        "schoolYearShort": "1986",
+        "id": 1,
+        "name": "1986 - 1987",
+        "sortOrder": 0
+      }
+    ],
+    "levels": null
+  }
+}

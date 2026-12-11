@@ -3,7 +3,24 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — branches `feat/mcp-server` (amendment A05) and `feat/mcp-route-serve` (amendment A06)
+## [Unreleased] — branches `feat/mcp-server` (amendment A05), `feat/mcp-route-serve` (amendment A06) and `release/public-prep`
+
+### Security
+
+- Dependency bumps for public advisories: `undici` 8.14.1 (TLS certificate validation bypass and others), `zod` 4.6.7,
+  `hono` 4.13.24, `@hono/node-server` 2.1.11; dev `happy-dom` 21.0.4 and `vite` 8.3.8. `pnpm-workspace.yaml`
+  overrides pin the vulnerable transitive ranges (`undici`, `ws`, `zod`, `cross-spawn`, `vite`, `css-what`). D083.
+
+### Changed
+
+- Public-release prep (D083): the repository ships no copies of the public datasets. The trimmed live captures in
+  `test/fixtures/sources/live/` are replaced by synthetic fixtures with the same layouts (`shapes/`: invented
+  organisations, people, addresses and identifiers); `scripts/live-capture/` plus the opt-in
+  `test/integration/live-capture.test.ts` re-check the parsers against your own local download (git-ignored).
+  README: install from `main`, Data sources and Responsible-use sections (incl. the NPI Registry's query limits);
+  NOTICE: no bundled data; SECURITY.md: GitHub private vulnerability reporting as the reporting channel. The
+  synthetic OSM / BMF / CSV fixtures no longer use names of real private businesses (`build_fixtures.py`
+  regenerated; public institutions and places are kept). T-DOM-10 asserts its < 200 ms bound on the best of 3 runs.
 
 ### Added
 
@@ -151,7 +168,7 @@ versions follow [Semantic Versioning](https://semver.org/).
     and give back their share of the in-flight budget; a call refused as busy with a stalled body gets its 429 within
     the same 10 s. Before, a stalled body held its share for up to 5 minutes.
 
-## [1.0.0-rc.1] — unreleased (branch `build/v0`, awaiting owner review)
+## [1.0.0-rc.1] — unreleased
 
 First feature-complete build of v1 (spec milestones MS0–MS20 plus review amendments A02–A04). Not published to npm.
 

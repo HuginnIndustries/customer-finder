@@ -1,7 +1,7 @@
-// Live smoke 2026-10-06: regression tests on trimmed REAL-SHAPE captures of the key-free sources
-// (test/fixtures/sources/live/, README there). Each test pins a defect the first live run found against the
-// synthetic fixtures — the live shape is served through the FakeDownloader (no network) and imported through the
-// real DatasetsService, adapters and TabularReader.
+// Live smoke 2026-10-06: regression tests on SYNTHETIC fixtures that reproduce the shapes the first live run
+// measured (test/fixtures/sources/shapes/, README there: invented values, real layouts). Each test pins a defect the
+// live run found against the original synthetic fixtures — the shape is served through the FakeDownloader (no
+// network) and imported through the real DatasetsService, adapters and TabularReader.
 import { afterEach, describe, expect, it } from "vitest";
 import {
   bmfUrl,
@@ -27,7 +27,7 @@ afterEach(() => {
   for (const t of live.splice(0)) t.dispose();
 });
 
-const L = "live/";
+const L = "shapes/";
 /** The directory ZIP URLs the live 2025-26 listing names (lower-case `/ccd/data/zip/`, unlike `CCD_BASE`). */
 const LIVE_SCH = `https://nces.ed.gov/ccd/data/zip/${CCD_PINNED.school}`;
 const LIVE_LEA = `https://nces.ed.gov/ccd/data/zip/${CCD_PINNED.lea}`;
@@ -40,31 +40,31 @@ async function setup(): Promise<TestServices> {
   d.serve(ccdListingUrl(40), { fixture: `${L}nces_ccd/ccd-listing-40.json` });
   d.serve(LIVE_SCH, {
     bytes: zipStored({
-      "ccd_sch_029_2526_w_0a_050626.csv": fixtureBytes(`${L}nces_ccd/ccd_sch_029_2526_w_0a_050626.trimmed.csv`),
+      "ccd_sch_029_2526_w_0a_050626.csv": fixtureBytes(`${L}nces_ccd/ccd_sch_029_2526_w_0a_050626.csv`),
     }),
   });
   d.serve(LIVE_LEA, {
     bytes: zipStored({
-      "ccd_lea_029_2526_w_0a_050626.csv": fixtureBytes(`${L}nces_ccd/ccd_lea_029_2526_w_0a_050626.trimmed.csv`),
+      "ccd_lea_029_2526_w_0a_050626.csv": fixtureBytes(`${L}nces_ccd/ccd_lea_029_2526_w_0a_050626.csv`),
     }),
   });
   d.serve(EDGE_BASE + EDGE_PINNED.school, {
     bytes: zipStored({
-      "EDGE_GEOCODE_PUBLICSCH_2425.TXT": fixtureBytes(`${L}nces_ccd/EDGE_GEOCODE_PUBLICSCH_2425.trimmed.TXT`),
+      "EDGE_GEOCODE_PUBLICSCH_2425.TXT": fixtureBytes(`${L}nces_ccd/EDGE_GEOCODE_PUBLICSCH_2425.TXT`),
     }),
   });
   d.serve(EDGE_BASE + EDGE_PINNED.lea, {
     bytes: zipStored({
-      "EDGE_GEOCODE_PUBLICLEA_2425.TXT": fixtureBytes(`${L}nces_ccd/EDGE_GEOCODE_PUBLICLEA_2425.trimmed.TXT`),
+      "EDGE_GEOCODE_PUBLICLEA_2425.TXT": fixtureBytes(`${L}nces_ccd/EDGE_GEOCODE_PUBLICLEA_2425.TXT`),
     }),
   });
-  d.serve(PSS_URL, { bytes: zipStored({ "pss2324_pu.csv": fixtureBytes(`${L}nces_pss/pss2324_pu.trimmed.csv`) }) });
-  d.serve(IPEDS_URL, { bytes: zipStored({ "hd2025.csv": fixtureBytes(`${L}ipeds_hd/hd2025.trimmed.csv`) }) });
-  d.serve(bmfUrl("KS"), { fixture: `${L}irs_bmf/eo_ks.trimmed.csv`, lastModified: "Mon, 07 Sep 2026 04:12:24 GMT" });
+  d.serve(PSS_URL, { bytes: zipStored({ "pss2324_pu.csv": fixtureBytes(`${L}nces_pss/pss2324_pu.csv`) }) });
+  d.serve(IPEDS_URL, { bytes: zipStored({ "hd2025.csv": fixtureBytes(`${L}ipeds_hd/hd2025.csv`) }) });
+  d.serve(bmfUrl("KS"), { fixture: `${L}irs_bmf/eo_ks.csv`, lastModified: "Mon, 07 Sep 2026 04:12:24 GMT" });
   d.serve(EPOSTCARD_URL, {
     lastModified: "Mon, 05 Oct 2026 10:10:20 GMT",
     bytes: zipStored({
-      "data-download-epostcard.txt": fixtureBytes(`${L}irs_990n/data-download-epostcard.trimmed.txt`),
+      "data-download-epostcard.txt": fixtureBytes(`${L}irs_990n/data-download-epostcard.txt`),
     }),
   });
   for (const layer of USGS_LAYERS_V1) {
@@ -72,7 +72,7 @@ async function setup(): Promise<TestServices> {
       layer === 3
         ? `${L}usgs_structures/layer3_ks_offset0_count3.json`
         : layer === 16
-          ? `${L}usgs_structures/layer16_ks_emporia.json`
+          ? `${L}usgs_structures/layer16_ks_example.json`
           : undefined;
     d.serve(usgsQueryUrl(layer, "KS", 0), f ? { fixture: f } : { bytes: new TextEncoder().encode('{"features":[]}') });
   }
@@ -99,15 +99,15 @@ describe("live shapes (smoke 2026-10-06)", () => {
     expect(counts(t, "usgs_structures")).toEqual([7, 7, 0]);
     const all = recs(t, "usgs_structures");
     expect(all.map((x) => x.name).sort()).toEqual([
-      "Belle Plaine Post Office",
-      "Bennington Post Office",
-      "Emporia Fire Department Station 1",
-      "Emporia Fire Department Station 2",
-      "Linn Post Office",
-      "Mulvane Post Office",
-      "Protection Post Office",
+      "Example Fire Station 1",
+      "Example Fire Station 2",
+      "Example Post Office A",
+      "Example Post Office B",
+      "Example Post Office C",
+      "Example Post Office D",
+      "Example Post Office E",
     ]);
-    const fire = all.find((x) => x.name === "Emporia Fire Department Station 1");
+    const fire = all.find((x) => x.name === "Example Fire Station 1");
     expect(fire).toMatchObject({ city: "Emporia", state: "KS", postcode: "66801", codes: { layer: 16, fcode: 74026 } });
     expect(fire?.street).toBeTruthy();
     expect(fire?.lat).toBeCloseTo(38.4, 1);
@@ -129,13 +129,13 @@ describe("live shapes (smoke 2026-10-06)", () => {
     const all = recs(t, "nces_ccd");
     expect(all.every((x) => x.state === "KS")).toBe(true);
     expect(all.some((x) => /Palau|Marshall|Micronesia/.test(x.name))).toBe(false);
-    const usd = all.find((x) => x.sourceKey === "2005940");
-    expect(usd).toMatchObject({ name: "Emporia", city: "Emporia", countyFips: "20111" });
+    const usd = all.find((x) => x.sourceKey === "2099901");
+    expect(usd).toMatchObject({ name: "Example", city: "Emporia", countyFips: "20111" });
     expect(usd?.lat).toBeCloseTo(38.4, 1);
-    expect(usd?.website).toMatch(/^https?:\/\/www\.usd253\.org\//);
+    expect(usd?.website).toMatch(/^https?:\/\/www\.usd999\.example\//);
     expect(types(t, usd?.id ?? -1)).toEqual(["school_district"]);
-    const high = all.find((x) => x.sourceKey === "200594000226");
-    expect(high).toMatchObject({ name: "Emporia High", status: "open", countyFips: "20111" });
+    const high = all.find((x) => x.sourceKey === "209990190226");
+    expect(high).toMatchObject({ name: "Example High", status: "open", countyFips: "20111" });
     expect(high?.phone).toMatch(/^\+1620\d{7}$/);
     expect(types(t, high?.id ?? -1)).toEqual(["school"]);
   });
@@ -143,13 +143,13 @@ describe("live shapes (smoke 2026-10-06)", () => {
   it("LIVE-IPEDS-01 national file scoped on STABBR before normalising: rejects count only KS rows; IALIAS split on |", async () => {
     const t = await setup();
     expect((await imp(t, "ipeds_hd")).report.status).toBe("succeeded");
-    // trimmed file: 3 active KS, 1 inactive KS, 1 inactive CA, 3 FM / PW / MH. Before: [8, 6, 2] incl. the islands
+    // fixture: 3 active KS, 1 inactive KS, 1 inactive CA, 3 FM / PW / MH. Before: [8, 6, 2] incl. the islands
     expect(counts(t, "ipeds_hd")).toEqual([4, 3, 1]);
     const all = recs(t, "ipeds_hd");
-    expect(all.map((x) => x.sourceKey).sort()).toEqual(["154642", "155025", "155052"]);
-    const esu = all.find((x) => x.sourceKey === "155025");
-    expect(esu).toMatchObject({ name: "Emporia State University", city: "Emporia", state: "KS" });
-    expect(esu?.website).toMatch(/emporia\.edu/);
+    expect(all.map((x) => x.sourceKey).sort()).toEqual(["900102", "900103", "900104"]);
+    const esu = all.find((x) => x.sourceKey === "900103");
+    expect(esu).toMatchObject({ name: "Example State University", city: "Emporia", state: "KS" });
+    expect(esu?.website).toMatch(/example-state\.example/);
     expect(esu?.contactName).toBeTruthy();
     expect(types(t, esu?.id ?? -1)).toEqual(["college"]);
   });
@@ -174,7 +174,7 @@ describe("live shapes (smoke 2026-10-06)", () => {
     expect((await imp(t, "nces_pss")).report.status).toBe("succeeded");
     expect(counts(t, "nces_pss")).toEqual([2, 2, 0]);
     const names = recs(t, "nces_pss").map((x) => x.name);
-    expect(names.sort()).toEqual(["EMPORIA CHRISTIAN SCHOOL", "SACRED HEART SCHOOL"]);
+    expect(names.sort()).toEqual(["EXAMPLE CHRISTIAN SCHOOL", "EXAMPLE HEART SCHOOL"]);
     for (const x of recs(t, "nces_pss")) {
       expect(x.lat).toBeCloseTo(38.4, 1);
       expect(types(t, x.id)).toEqual(["school"]);
@@ -188,18 +188,18 @@ describe("live shapes (smoke 2026-10-06)", () => {
     expect(r.report.warnings).toEqual([]); // before: "join skipped (schema_drift: field count 27 != 26)"
     expect(counts(t, "irs_bmf")).toEqual([10, 10, 0]);
     const by = (ein: string) => t.store.repos.records.findByKey("irs_bmf", ein);
-    // a real 990-N website + principal officer
-    expect(by("204364310")).toMatchObject({
-      website: "https://ksathletictrainers.org/",
-      contactName: "REDACTED",
+    // a 990-N website + principal officer
+    expect(by("990000004")).toMatchObject({
+      website: "https://www.org3.example/",
+      contactName: "Jordan Sample",
       contactTitle: "Principal Officer",
     });
-    // junk in the website field ("N/A", "K of C 3067") is dropped, the officer is kept
-    expect(by("237086754")?.website).toBeUndefined();
-    expect(by("237086754")?.contactName).toBe("REDACTED");
-    expect(by("237542058")?.website).toBeUndefined();
+    // junk in the website field ("N/A", "K of C 9999") is dropped, the officer is kept
+    expect(by("990000006")?.website).toBeUndefined();
+    expect(by("990000006")?.contactName).toBe("MORGAN SAMPLE");
+    expect(by("990000007")?.website).toBeUndefined();
     // churches: X20 NTEE and blank NTEE with FOUNDATION 10
-    for (const ein of ["204152450", "431622001", "480623889"]) expect(types(t, by(ein)?.id ?? -1)).toContain("church");
+    for (const ein of ["990000003", "990000009", "990000010"]) expect(types(t, by(ein)?.id ?? -1)).toContain("church");
   });
 
   it("LIVE-REMOVE-01 remove then import re-imports unchanged files (was: 'Up to date' over an empty scope)", async () => {
@@ -218,7 +218,7 @@ describe("live shapes (smoke 2026-10-06)", () => {
     // the content-unchanged (sha) shortcut is also bypassed after a removal
     t.c.downloader.serve(EPOSTCARD_URL, {
       bytes: zipStored({
-        "data-download-epostcard.txt": fixtureBytes(`${L}irs_990n/data-download-epostcard.trimmed.txt`),
+        "data-download-epostcard.txt": fixtureBytes(`${L}irs_990n/data-download-epostcard.txt`),
       }),
     });
     expect(t.datasets.remove("irs_bmf", { states: ["KS"] }, { confirm: true })).toMatchObject({ removed: 10 });
@@ -255,16 +255,16 @@ describe("live shapes (smoke 2026-10-06)", () => {
     const t = await setup();
     expect((await imp(t, "usgs_structures")).report.status).toBe("succeeded");
     const usgs = recs(t, "usgs_structures");
-    const s1 = usgs.find((r) => r.name === "Emporia Fire Department Station 1");
-    const s2 = usgs.find((r) => r.name === "Emporia Fire Department Station 2");
+    const s1 = usgs.find((r) => r.name === "Example Fire Station 1");
+    const s2 = usgs.find((r) => r.name === "Example Fire Station 2");
     if (!s1?.lat || !s1.lon || !s2?.lat || !s2.lon) throw new Error("live USGS stations without coordinates");
     const node = (id: number, lat: number, lon: number, tags: Record<string, string>) =>
       osmElementToRecord("osm_extract", "node", id, tags, { lat, lon });
     // as seen live: the OSM copies (imported from GNIS) carry no address; one ≈ 90 m, one ≈ 140 m away
     seedRecords(t.store, [
-      node(9001, s1.lat + 0.0008, s1.lon, { amenity: "fire_station", name: "Emporia Fire Department Station 1" }),
-      node(9002, s2.lat, s2.lon + 0.0016, { amenity: "fire_station", name: "Emporia Fire Department Station 2" }),
-      node(9003, s1.lat + 0.00009, s1.lon, { amenity: "police", name: "Emporia Police Department" }),
+      node(9001, s1.lat + 0.0008, s1.lon, { amenity: "fire_station", name: "Example Fire Station 1" }),
+      node(9002, s2.lat, s2.lon + 0.0016, { amenity: "fire_station", name: "Example Fire Station 2" }),
+      node(9003, s1.lat + 0.00009, s1.lon, { amenity: "police", name: "Example Police Department" }),
     ]);
     const s = await t.discovery.run({
       location: "Emporia",
@@ -282,9 +282,9 @@ describe("live shapes (smoke 2026-10-06)", () => {
       return [p?.name, t.store.repos.prospects.recordsOf(id).length, p?.address ?? null];
     });
     expect(rows.sort()).toEqual([
-      ["Emporia Fire Department Station 1", 2, expect.stringContaining("120 East 5th Avenue")],
-      ["Emporia Fire Department Station 2", 2, expect.stringContaining("1427 Industrial Road")],
-      ["Emporia Police Department", 1, null],
+      ["Example Fire Station 1", 2, expect.stringContaining("100 Example Avenue")],
+      ["Example Fire Station 2", 2, expect.stringContaining("200 Example Road")],
+      ["Example Police Department", 1, null],
     ]);
   });
 });
