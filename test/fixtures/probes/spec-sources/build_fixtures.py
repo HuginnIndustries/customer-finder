@@ -96,22 +96,22 @@ def header_block():
 
 NODES = [
     (1001, 38.4300135, -96.2083300, {"amenity": "school", "name": "Lyndon Valley School", "gnis:feature_id": "477498", "ele": "347"}),
-    (1002, 38.4050000, -96.1800000, {"amenity": "place_of_worship", "religion": "christian", "name": "First Community Church",
+    (1002, 38.4050000, -96.1800000, {"amenity": "place_of_worship", "religion": "christian", "name": "Example Community Church",
                                      "website": "https://firstchurch.example/", "phone": "+1-620-555-0101", "addr:city": "Emporia"}),
     (1003, 38.4010000, -96.1900000, {"amenity": "fast_food", "name": "Burger Chain 123", "brand": "Burger Chain", "brand:wikidata": "Q000001"}),
     (1004, 38.4020000, -96.1910000, {"amenity": "bench"}),
-    (1005, 38.4030000, -96.1920000, {"shop": "hairdresser", "name": "Shear Joy Salon", "contact:website": "https://shearjoy.example",
+    (1005, 38.4030000, -96.1920000, {"shop": "hairdresser", "name": "Sample Shears Salon", "contact:website": "https://sampleshears.example",
                                      "contact:phone": "+1 620 555 0102"}),
-    (1006, 38.4040000, -96.1930000, {"leisure": "fitness_centre", "sport": "yoga", "name": "Prairie Yoga", "email": "hello@prairieyoga.example"}),
+    (1006, 38.4040000, -96.1930000, {"leisure": "fitness_centre", "sport": "yoga", "name": "Example Yoga", "email": "hello@exampleyoga.example"}),
     (1007, 38.4060000, -96.1940000, {"disused:amenity": "school", "name": "Old Rinker School"}),
-    (1008, 38.4070000, -96.1950000, {"craft": "plumber", "name": "Flint Hills Plumbing", "url": "https://flinthillsplumbing.example",
+    (1008, 38.4070000, -96.1950000, {"craft": "plumber", "name": "Example Plumbing", "url": "https://exampleplumbing.example",
                                      "contact:mobile": "+1-620-555-0103"}),
     (1009, 38.4218000, -96.2238000, {"amenity": "school", "name": "Emporia High School", "website": "https://ehs.example/"}),
     (1010, 38.4200000, -96.2250000, {}), (1011, 38.4237000, -96.2250000, {}),
     (1012, 38.4237000, -96.2226000, {}), (1013, 38.4200000, -96.2226000, {}),
-    (1014, 38.3500000, -96.2000000, {"place": "farm", "name": "Cottonwood Farm"}),
+    (1014, 38.3500000, -96.2000000, {"place": "farm", "name": "Example Farm"}),
     (1015, 38.4040054, -96.1816230, {"place": "town", "name": "Emporia"}),
-    (1016, 38.3900000, -96.1700000, {"man_made": "works", "name": "Prairie Mill"}),
+    (1016, 38.3900000, -96.1700000, {"man_made": "works", "name": "Example Mill"}),
     (1017, 38.3950000, -96.1750000, {"man_made": "tower", "name": "Water Tower"}),
 ]
 WAYS = [
@@ -266,7 +266,7 @@ BMF_H = ["EIN", "NAME", "ICO", "STREET", "CITY", "STATE", "ZIP", "GROUP", "SUBSE
 def bmf(ein, name, sub, cls, fnd, freq, ntee, street="1 Main St"):
     return [ein, name, "", street, "EMPORIA", "KS", "66801-0000", "0000", sub, "3", cls, "199001", "1", fnd, "000000000", "1",
             "01", "202312", "1", "1", freq, "0", "12", "1000", "1000", "1000", ntee, ""]
-BMF = [bmf("480000001", "FIRST COMMUNITY CHURCH", "03", "7", "10", "06", "X21"),
+BMF = [bmf("480000001", "EXAMPLE COMMUNITY CHURCH", "03", "7", "10", "06", "X21"),
        bmf("480000002", "GRACE FELLOWSHIP", "03", "7", "10", "06", ""),
        bmf("480000003", "EMPORIA LIONS CLUB", "04", "1", "00", "02", "S80"),
        bmf("480000004", "EMPORIA YOUTH BASEBALL", "03", "1", "15", "02", "N63"),
@@ -329,7 +329,7 @@ put("csv/user-list-utf8-bom.csv",
 put("csv/user-list-cp1252.csv",
     csv_bytes(["Company", "Homepage", "Postcode"], [["Café Olé", "cafeole.example", "66801"], ["Bäckerei Prairie", "", "66801"]],
               delim=";", encoding="cp1252"), "windows-1252, semicolon", True)
-put("csv/user-list.tsv", csv_bytes(["name", "url", "zip"], [["Prairie Yoga", "prairieyoga.example", "66801"]], delim="\t"),
+put("csv/user-list.tsv", csv_bytes(["name", "url", "zip"], [["Example Yoga", "exampleyoga.example", "66801"]], delim="\t"),
     "tab-separated", True)
 
 (FX / "MANIFEST.json").write_text(json.dumps(manifest, indent=1, sort_keys=True) + "\n", encoding="utf-8")

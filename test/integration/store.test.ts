@@ -221,7 +221,7 @@ describe("repositories (MS6)", () => {
     const school = s.repos.records.query({ typeIds: ["school"] }).map((r) => r.sourceKey);
     expect(school).toEqual(["node/1001", "node/1009", "way/2001"]);
     expect(s.repos.records.typesOf(recordIds[4] as number).map((t) => t.orgTypeId)).toEqual(["fitness", "studio"]);
-    expect(s.repos.records.query({ q: "yoga" }).map((r) => r.name)).toEqual(["Prairie Yoga"]);
+    expect(s.repos.records.query({ q: "yoga" }).map((r) => r.name)).toEqual(["Example Yoga"]);
     const emporia = {
       label: "Emporia, KS",
       state: "KS",

@@ -18,7 +18,7 @@ export const EMPORIA_NODES: readonly (readonly [number, number, number, OsmTags]
     {
       amenity: "place_of_worship",
       religion: "christian",
-      name: "First Community Church",
+      name: "Example Community Church",
       website: "https://firstchurch.example/",
       phone: "+1-620-555-0101",
       "addr:city": "Emporia",
@@ -37,8 +37,8 @@ export const EMPORIA_NODES: readonly (readonly [number, number, number, OsmTags]
     -96.192,
     {
       shop: "hairdresser",
-      name: "Shear Joy Salon",
-      "contact:website": "https://shearjoy.example",
+      name: "Sample Shears Salon",
+      "contact:website": "https://sampleshears.example",
       "contact:phone": "+1 620 555 0102",
     },
   ],
@@ -46,7 +46,7 @@ export const EMPORIA_NODES: readonly (readonly [number, number, number, OsmTags]
     1006,
     38.404,
     -96.193,
-    { leisure: "fitness_centre", sport: "yoga", name: "Prairie Yoga", email: "hello@prairieyoga.example" },
+    { leisure: "fitness_centre", sport: "yoga", name: "Example Yoga", email: "hello@exampleyoga.example" },
   ],
   [1007, 38.406, -96.194, { "disused:amenity": "school", name: "Old Rinker School" }],
   [
@@ -55,8 +55,8 @@ export const EMPORIA_NODES: readonly (readonly [number, number, number, OsmTags]
     -96.195,
     {
       craft: "plumber",
-      name: "Flint Hills Plumbing",
-      url: "https://flinthillsplumbing.example",
+      name: "Example Plumbing",
+      url: "https://exampleplumbing.example",
       "contact:mobile": "+1-620-555-0103",
     },
   ],
@@ -65,9 +65,9 @@ export const EMPORIA_NODES: readonly (readonly [number, number, number, OsmTags]
   [1011, 38.4237, -96.225, {}],
   [1012, 38.4237, -96.2226, {}],
   [1013, 38.42, -96.2226, {}],
-  [1014, 38.35, -96.2, { place: "farm", name: "Cottonwood Farm" }],
+  [1014, 38.35, -96.2, { place: "farm", name: "Example Farm" }],
   [1015, 38.4040054, -96.181623, { place: "town", name: "Emporia" }],
-  [1016, 38.39, -96.17, { man_made: "works", name: "Prairie Mill" }],
+  [1016, 38.39, -96.17, { man_made: "works", name: "Example Mill" }],
   [1017, 38.395, -96.175, { man_made: "tower", name: "Water Tower" }],
 ];
 

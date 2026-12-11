@@ -65,8 +65,9 @@ No cookies are stored or sent anywhere.
        queried through the ArcGIS REST API with your state code and paging offsets.
    - **CMS NPI Registry** (`npiregistry.cms.hhs.gov`, off by default). It is used only after you opt in, and only
      during a discovery run that includes a type mapped to an NPI taxonomy (healthcare, dental, …). It sends the city, the state and the NPI taxonomy
-     description (e.g. `Dentist`), with `enumeration_type=NPI-2` (organisations only) and paging. Records of
-     individual practitioners are never requested or stored.
+     description (e.g. `Dentist`), with `enumeration_type=NPI-2` (organisations only) and paging (at most 6 pages of
+     200, one second apart; the registry limits queries per hour and directs bulk use to its monthly file). Records
+     of individual practitioners are never requested or stored.
 
 None of these hosts receives your prospects, contacts, notes or drafts.
 
@@ -230,7 +231,8 @@ write at the same time. Read tools keep running in the MCP server.
 - Outreach is yours to send. Follow the rules on unsolicited messages where your recipients are (CAN-SPAM in the
   US; GDPR / PECR and similar in the EU and UK): identify yourself and honour opt-outs.
 - Keep the licence terms of the data you use: ODbL attribution (and share-alike for a published database) for
-  OpenStreetMap values, and each publisher's terms for the U.S. federal datasets and the NPI Registry. See the
+  OpenStreetMap values, and each publisher's terms for the U.S. federal datasets (CMS publishes NPPES records as
+  FOIA-disclosable data without reuse terms). See the
   README's *Responsible use* section.
 
 ## What is never sent

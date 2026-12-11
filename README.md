@@ -217,7 +217,7 @@ source and vintage on every record:
 | Colleges (IPEDS HD) | NCES | <https://nces.ed.gov/ipeds/datacenter/DataFiles.aspx> | U.S. federal public data |
 | Exempt organisations (EO BMF), Form 990-N | IRS | <https://www.irs.gov/charities-non-profits/exempt-organizations-business-master-file-extract-eo-bmf>, <https://www.irs.gov/charities-non-profits/tax-exempt-organization-search-bulk-data-downloads> | U.S. federal public data |
 | Structures (fire, police, post offices, …) | USGS The National Map | <https://carto.nationalmap.gov/arcgis/rest/services/structures/MapServer> | U.S. federal public data |
-| Healthcare organisations (opt-in) | CMS NPPES NPI Registry | <https://npiregistry.cms.hhs.gov/api-page> | [NPPES terms](https://npiregistry.cms.hhs.gov/) |
+| Healthcare organisations (opt-in) | CMS NPPES NPI Registry | <https://npiregistry.cms.hhs.gov/api-page> | FOIA-disclosable public data ([CMS](https://www.cms.gov/medicare/regulations-guidance/administrative-simplification/data-dissemination)); hourly query limit, bulk use goes through the monthly file |
 
 The exact files and endpoints are pinned in `src/adapters/datasets/index.ts`; [`docs/privacy.md`](docs/privacy.md)
 lists every request.
@@ -233,7 +233,8 @@ responsible for how you use it:
   `robots.txt`; respect a site's terms and opt-outs yourself, and keep the budgets low.
 - **Rate limits.** Nominatim is limited to one request per second and runs only on an explicit button press.
   Overpass and the NPI Registry are off until you opt in and acknowledge their usage policies; Overpass runs a
-  rate-limit preflight and has daily caps. Set `network.contact` so public OpenStreetMap services can reach you.
+  rate-limit preflight and has daily caps. The NPI Registry limits queries per hour and asks bulk users to download
+  its monthly file instead; the app sends one city and taxonomy at a time, at most 6 pages of 200, one second apart. Set `network.contact` so public OpenStreetMap services can reach you.
 - **Consent and outreach.** The app never sends e-mail; outreach stops at copy, `mailto:` or "mark sent". The laws
   on unsolicited messages are yours to follow (for example CAN-SPAM in the US; GDPR / PECR and similar rules for
   people in the EU and UK): identify yourself, honour opt-outs, and don't contact people who asked not to be.
@@ -241,8 +242,9 @@ responsible for how you use it:
   stored as unverified.
 - **Data licences.** OpenStreetMap data is © OpenStreetMap contributors under ODbL-1.0: keep the attribution that
   exports add (`ATTRIBUTION.txt`), and share-alike applies if you publish a derived database. U.S. federal datasets
-  (NCES, IPEDS, IRS, USGS, CMS NPPES) are public data; check each publisher's terms before reusing them for
-  marketing, especially the NPI Registry. Each record shows its source and vintage.
+  (NCES, IPEDS, IRS, USGS, CMS NPPES) are public data. CMS publishes NPPES records as FOIA-disclosable data with no
+  reuse terms, but they describe real practices and their officials: the outreach rules above apply in full. Each
+  record shows its source and vintage.
 
 Details of every request the app makes: [`docs/privacy.md`](docs/privacy.md).
 

@@ -38,7 +38,7 @@ check("POI relation counted and skipped (v1 imports nodes and ways only)", v["pb
 check("way centre = bbox centre of its resolved node refs (Overpass `out center` semantics)",
       [round(x, 6) for x in v["pbf"]["way2001_center"]] == [38.42185, -96.2238])
 check("dense-node coordinates decoded at 1e-7 granularity", abs(v["pbf"]["node1001_lat"] - 38.4300135) < 1e-9)
-check("contact:* tags survive for the website/phone fallback chain", v["pbf"]["node1005_tags"].get("contact:website") == "https://shearjoy.example")
+check("contact:* tags survive for the website/phone fallback chain", v["pbf"]["node1005_tags"].get("contact:website") == "https://sampleshears.example")
 rb = v["raw_blob"]
 check(f"non-zlib OSMData blob: parser throws ({rb.get('message')!r}); contained only because it ran in a worker thread",
       rb.get("threw") and rb.get("contained_in_worker"))

@@ -137,7 +137,7 @@ export function tabularReaderContract(name: string, make: () => TabularReader): 
       const tsv = await all(
         make().rows(fx("csv/user-list.tsv"), { url: "file:///u.tsv", kind: "csv", raw: true, delimiter: "\t" }, sig()),
       );
-      expect(tsv[1]).toEqual(["Prairie Yoga", "prairieyoga.example", "66801"]);
+      expect(tsv[1]).toEqual(["Example Yoga", "exampleyoga.example", "66801"]);
     });
 
     it("T-DS-14 every fixture parses with the pinned libraries: row × field counts of spec-sources-output.txt", async () => {

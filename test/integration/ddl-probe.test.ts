@@ -484,13 +484,13 @@ describe("T-DB-02 spec-ddl probe cases through the real store", () => {
       classifyRecord(s, codes, name, mappingRows);
     const cases: [SourceId, Record<string, string | number>, string, string[]][] = [
       ["osm_extract", { amenity: "school" }, "Emporia High School", ["school"]],
-      ["osm_extract", { leisure: "fitness_centre", sport: "yoga" }, "Prairie Yoga", ["fitness", "studio"]],
+      ["osm_extract", { leisure: "fitness_centre", sport: "yoga" }, "Example Yoga", ["fitness", "studio"]],
       ["osm_extract", { amenity: "fast_food", "brand:wikidata": "Q1" }, "Burger Chain", ["food_drink"]],
       ["osm_extract", { shop: "vacant" }, "Empty Store", []],
-      ["osm_extract", { shop: "hairdresser" }, "Shear Joy", ["retail", "salon_beauty"]],
+      ["osm_extract", { shop: "hairdresser" }, "Sample Shears", ["retail", "salon_beauty"]],
       ["osm_extract", { amenity: "community_centre" }, "Rotary Hall", ["civic_club", "government"]],
-      ["osm_extract", { craft: "plumber" }, "Flint Hills Plumbing", ["trades"]],
-      ["osm_extract", { place: "farm" }, "Cottonwood Farm", ["farm"]],
+      ["osm_extract", { craft: "plumber" }, "Example Plumbing", ["trades"]],
+      ["osm_extract", { place: "farm" }, "Example Farm", ["farm"]],
       ["nces_ccd", { file: "lea" }, "Emporia USD", ["school_district"]],
       [
         "irs_bmf",

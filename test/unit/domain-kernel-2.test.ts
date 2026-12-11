@@ -136,9 +136,14 @@ describe("domain kernel II (MS3)", () => {
     const input = html("malformed-100k.html");
     expect(input.length).toBe(100_000);
     htmlToText(input, { maxChars: 10_000 }); // warm-up (JIT)
-    const t0 = performance.now();
-    const out = htmlToText(input, { maxChars: 10_000 });
-    const ms = performance.now() - t0;
+    // Best of 3: the bound is on the extractor's cost, not on one run that a busy CI runner happens to deschedule.
+    let ms = Number.POSITIVE_INFINITY;
+    let out = htmlToText("", { maxChars: 10_000 });
+    for (let i = 0; i < 3; i++) {
+      const t0 = performance.now();
+      out = htmlToText(input, { maxChars: 10_000 });
+      ms = Math.min(ms, performance.now() - t0);
+    }
     expect(ms).toBeLessThan(200);
     expect(Array.from(out.text).length).toBeLessThanOrEqual(10_000);
     // Deep nesting: htmlparser2 12.0.0 keeps its open-element stack with Array#unshift, which is superlinear on

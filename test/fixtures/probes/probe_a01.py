@@ -105,13 +105,13 @@ def classify(source, codes, name=""):
     return sorted({t for t, s_, j in maps if s_ == source and matches(source, json.loads(j), codes, name)})
 cases = [  # (source, codes, name, expected types) — codes from the research mapping tables
     ("osm_extract", {"amenity": "school"}, "Emporia High School", ["school"]),
-    ("osm_extract", {"leisure": "fitness_centre", "sport": "yoga"}, "Prairie Yoga", ["fitness", "studio"]),
+    ("osm_extract", {"leisure": "fitness_centre", "sport": "yoga"}, "Example Yoga", ["fitness", "studio"]),
     ("osm_extract", {"amenity": "fast_food", "brand:wikidata": "Q1"}, "Burger Chain", ["food_drink"]),
     ("osm_extract", {"shop": "vacant"}, "Empty Store", []),
-    ("osm_extract", {"shop": "hairdresser"}, "Shear Joy", ["retail", "salon_beauty"]),
+    ("osm_extract", {"shop": "hairdresser"}, "Sample Shears", ["retail", "salon_beauty"]),
     ("osm_extract", {"amenity": "community_centre"}, "Rotary Hall", ["civic_club", "government"]),
-    ("osm_extract", {"craft": "plumber"}, "Flint Hills Plumbing", ["trades"]),
-    ("osm_extract", {"place": "farm"}, "Cottonwood Farm", ["farm"]),
+    ("osm_extract", {"craft": "plumber"}, "Example Plumbing", ["trades"]),
+    ("osm_extract", {"place": "farm"}, "Example Farm", ["farm"]),
     ("nces_ccd", {"file": "lea"}, "Emporia USD", ["school_district"]),
     ("irs_bmf", {"ntee": "X21", "subsection": "03", "classification": "7", "foundation": "10"}, "", ["church", "nonprofit"]),
     ("irs_bmf", {"ntee": "", "subsection": "03", "classification": "7", "foundation": "10"}, "", ["church", "nonprofit"]),
