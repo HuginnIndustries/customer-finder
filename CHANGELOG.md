@@ -21,6 +21,8 @@ versions follow [Semantic Versioning](https://semver.org/).
   NOTICE: no bundled data; SECURITY.md: GitHub private vulnerability reporting as the reporting channel. The
   synthetic OSM / BMF / CSV fixtures no longer use names of real private businesses (`build_fixtures.py`
   regenerated; public institutions and places are kept). T-DOM-10 asserts its < 200 ms bound on the best of 3 runs.
+- CI runs the full Linux/macOS/Windows matrix on pushes too (D084; the D043 reduction is lifted now that the
+  repository is public).
 
 ### Added
 
