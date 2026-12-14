@@ -3,7 +3,13 @@
 All notable changes are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 versions follow [Semantic Versioning](https://semver.org/).
 
-## [Unreleased] — branches `feat/mcp-server` (amendment A05), `feat/mcp-route-serve` (amendment A06) and `release/public-prep`
+## [Unreleased]
+
+## [1.0.0-rc.1] — 2026-12-10
+
+First public release candidate (not published to npm). It is the feature-complete build described under
+*Feature-complete build* below, plus the MCP server (amendments A05, A06) and the public-release prep (D083, D084)
+listed first.
 
 ### Security
 
@@ -170,11 +176,11 @@ versions follow [Semantic Versioning](https://semver.org/).
     and give back their share of the in-flight budget; a call refused as busy with a stalled body gets its 429 within
     the same 10 s. Before, a stalled body held its share for up to 5 minutes.
 
-## [1.0.0-rc.1] — unreleased
+### Feature-complete build (spec milestones MS0–MS20, review amendments A02–A04)
 
 First feature-complete build of v1 (spec milestones MS0–MS20 plus review amendments A02–A04). Not published to npm.
 
-### Added
+#### Added
 
 - **Key-free discovery** from local data:
   - OpenStreetMap regional extracts (Geofabrik), imported per state into SQLite with FTS5 and R*Tree.
@@ -202,7 +208,7 @@ First feature-complete build of v1 (spec milestones MS0–MS20 plus review amend
   strict CSP.
 - **Docs:** `docs/privacy.md` (every egress and when), `docs/architecture.md`, `SECURITY.md`.
 
-### Security
+#### Security
 
 - Local server hardening: Host allowlist, launch token → `HttpOnly; SameSite=Strict` session, CSRF + Origin +
   Sec-Fetch-Site checks, no CORS, strict CSP, body caps, redacted error envelopes, session expiry.
@@ -213,7 +219,7 @@ First feature-complete build of v1 (spec milestones MS0–MS20 plus review amend
 - Supply chain: exact pins, frozen lockfile, pnpm's 24 h release-age window respected with no override, every
   dependency lifecycle script reviewed and denied, no native compilation at install.
 
-### Known limitations
+#### Known limitations
 
 - Google Gemini cannot be used directly (its client refuses the app's redirect-safe fetch); use it through
   OpenRouter.
