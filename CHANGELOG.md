@@ -5,9 +5,15 @@ versions follow [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- Distribution is GitHub-only for now (D085): releases are git tags, there is no npm package and none is planned,
+  and the README's new *Distribution* note says so.
+
 ## [1.0.0-rc.1] — 2026-12-10
 
-First public release candidate (not published to npm). It is the feature-complete build described under
+First public release candidate, distributed from GitHub only (not published to npm; `private: true` keeps it that
+way, D085). It is the feature-complete build described under
 *Feature-complete build* below, plus the MCP server (amendments A05, A06) and the public-release prep (D083, D084)
 listed first.
 
