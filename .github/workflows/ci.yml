@@ -1,8 +1,7 @@
 name: CI
 
-# D043: pushes run Linux x Node 22.19.0/24.21.0 only (conserve private-repo Actions minutes);
-# pull requests and manual runs use the full Linux/macOS/Windows matrix (spec §Implementation Sequence, PH1/PH2).
-# Once the repository is public (free minutes), the push reduction can go: use the full matrix for every event.
+# Every event runs the full Linux/macOS/Windows matrix (spec §Implementation Sequence, PH1/PH2). D084 lifted the
+# D043 push reduction when the repository went public.
 # Third-party actions are pinned to commit SHAs (tag in the trailing comment).
 on:
   push:
@@ -24,7 +23,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
         node: ["22.19.0", "24.21.0"]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -54,7 +53,6 @@ jobs:
   # known no-op scripts of protobufjs / @google/genai may run under npm), `--version`, `mcp` over stdio in both
   # protocol eras (A05 §12: serverInfo + the 37 tools), then `serve --no-open` and the launch link + /api/v1/session;
   # the temp data dirs use the file secret backend (no keychain). Needs the registry, so it is a CI job, not a test.
-  # Push: Linux only; PR / manual runs: every OS.
   install-check:
     name: install-check (${{ matrix.os }})
     needs: check
@@ -63,7 +61,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(github.event_name == 'push' && '["ubuntu-latest"]' || '["ubuntu-latest","macos-latest","windows-latest"]') }}
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
