@@ -301,6 +301,20 @@ reproduces them; they never ship (D025).
 | `test/fixtures/sources/` | Synthetic offline fixtures for the source adapters (tiny `.osm.pbf`, Overpass/Nominatim responses, NCES/IPEDS/IRS/USGS/NPI samples, user CSV lists) with `MANIFEST.json`; parsed by the pinned parsers in `test/fixtures/probes/spec-sources/`. `shapes/` reproduces the layouts measured against the live sources, with invented values (`shapes/README.md`) |
 | `scripts/live-capture/` | Opt-in check of the parsers against your own local download of the real datasets (git-ignored output; never committed) |
 
+## How It Was Built
+
+customer-finder was designed, specified, and reviewed by James Sesler, who also owns its testing and releases.
+AI coding agents wrote much of the implementation, working from the written build spec
+[`docs/spec/reimplementation-spec.md`](docs/spec/reimplementation-spec.md) and its amendments in
+[`docs/spec/`](docs/spec/). Each milestone, with its deviations and how they were resolved, is recorded in
+[`docs/BUILD-LOG.md`](docs/BUILD-LOG.md), and cross-cutting rulings in
+[`docs/decisions/DECISIONS.md`](docs/decisions/DECISIONS.md). Independent reviews of the spec and of the code were
+applied as written fixes: F01–F29 in the spec, and amendments
+[A02](docs/spec/amendment-A02-review-fixes.md) and [A04](docs/spec/amendment-A04-review-fixes.md). CI
+([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs Biome lint, typecheck and the Vitest suite on Linux,
+macOS and Windows, plus a packaged install check; changes reach `main` only through pull requests, and the Linux and
+Windows checks must pass before merge.
+
 ## License
 
 Apache-2.0.
