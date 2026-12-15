@@ -7,7 +7,8 @@ downloads into a local SQLite file, plus any lists you import. It then finds dec
 organisations' own websites and uses **your own** AI provider to draft outreach emails. A paid web-search key is
 optional. Everything is stored on your machine.
 
-> **Status: v1 release candidate** (version `1.0.0-rc.1`, not published to npm).
+> **Status: v1 release candidate** (version `1.0.0-rc.1`, distributed from this repository only: there is no npm
+> package and none is planned, and `private: true` in `package.json` makes `npm publish` fail).
 > Every spec milestone is done (MS0–MS20 and review amendments A02–A04; see [`docs/BUILD-LOG.md`](docs/BUILD-LOG.md)).
 > That covers the key-free sources, contacts, outreach drafts, the CLI, the hardened local web UI and your own AI
 > provider through `@earendil-works/pi-ai` 1.0.4 (MS1 gate passed). Before a release, two manual checks remain:
@@ -27,6 +28,10 @@ links the `customer-finder` command to the clone, so keep the folder. If `npm in
 system, run `npm install -g --prefix ~/.local .` instead and make sure `~/.local/bin` is on your `PATH`.
 `npm uninstall -g customer-finder` removes the command. To update, run `git pull` and repeat the install and build
 steps.
+
+**Distribution.** Releases are git tags in this repository (`v1.0.0-rc.1` is the current one); there is no npm
+package, no GitHub Release and no other channel. Installing from a clone is not a workaround: the one-line install
+links the command to the clone's locked dependency tree, so updates arrive with `git pull`. See decision D085.
 
 ## Quick start
 

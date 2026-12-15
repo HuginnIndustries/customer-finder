@@ -1497,7 +1497,7 @@ transport-failure names) are adapter work, which the trigger rule excludes.
 ## MS16 — Release hardening — gate closed (T-REL-01, T-REL-03, T-PRM-11 on dist/; T-REL-02 scripted + CI job)
 
 **Packaging:** `package.json` — version `1.0.0-rc.1` (release candidate; nothing published, `private: true` kept so
-`npm publish` refuses until the owner decides, D028), `bin` `customer-finder` → `dist/cli/main.js` (node shebang;
+`npm publish` refuses until the owner decides, D028; D085: GitHub-only for now), `bin` `customer-finder` → `dist/cli/main.js` (node shebang;
 `dist/server/main.js` too), `engines.node >=22.19.0`, `files` = `dist` (minus `*.map`), `LICENSE`, `NOTICE`,
 `README.md`, `CHANGELOG.md`, `SECURITY.md`, `docs/privacy.md`; `repository`, `keywords`. `pnpm build` now removes
 `dist/` first (a stale `dist/adapters/llm-unavailable/` from before MS1 was found in the local build), then `tsc`, the
@@ -1541,7 +1541,7 @@ lifecycle scripts at all. The one-line install of the README (clone → frozen p
 3. *One-line install* links the global command to the clone (`npm install -g .`), so the runtime dependency tree is
    pnpm's frozen lockfile tree (no registry re-resolution, no install scripts). Installing the packed tarball with npm
    (T-REL-02) resolves the runtime dependencies from the registry without our lockfile (exact top-level pins,
-   transitive ranges float); an `npm-shrinkwrap.json` would pin those too — left for the owner (publishing decision).
+   transitive ranges float); an `npm-shrinkwrap.json` would pin those too — not needed while distribution stays GitHub-only (D085).
 4. *Manual checks before a release (spec MS16 row):* **T-DS-15** (live layouts, one real download per v1 dataset,
    KS scope) was done in the 2026-10-06 live smoke (§Live smoke: every dataset, USGS paging, NPI fields, 990-N order;
    captures committed as fixtures) — considered done. **T-OSM-09**: the Kansas run is recorded there (38.5 s wall
