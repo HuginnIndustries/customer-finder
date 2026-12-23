@@ -49,7 +49,7 @@
     "@napi-rs/keyring": "2.1.0",
     "better-sqlite3": "13.0.3",
     "csv-parse": "7.0.3",
-    "hono": "4.13.24",
+    "hono": "4.13.26",
     "htmlparser2": "12.0.0",
     "ipaddr.js": "2.5.0",
     "osm-pbf-parser-node": "1.1.4",
